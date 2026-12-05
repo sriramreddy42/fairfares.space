@@ -19833,16 +19833,24 @@ def people_map_city_pool(viewer_id: int, city: object, company_or_school: object
             # city.  A company/school value is a relevance signal only: it
             # prioritizes and labels matching people, but must never hide a
             # person who works or studies somewhere else.
+            # A housing post can supply a city only when the member has not
+            # saved either a current or moving city. This makes existing
+            # listings discoverable without overriding a member's profile.
             eligibility_where = """guest_account = 0 AND is_verified = 1
                 AND suspended_at IS NULL AND (
-                  (id = ?
-                    AND (map_city(local_city) = map_city(?) OR map_city(relocation_city) = map_city(?)))
-                  OR
-                  (id != ?
-                    AND (map_city(local_city) = map_city(?)
-                      OR map_city(relocation_city) = map_city(?)))
+                  map_city(local_city) = map_city(?)
+                  OR map_city(relocation_city) = map_city(?)
+                  OR (
+                    trim(local_city) = '' AND trim(relocation_city) = ''
+                    AND EXISTS (
+                      SELECT 1 FROM accommodation_posts AS map_listing
+                      WHERE map_listing.user_id = users.id
+                        AND map_listing.visibility_status = 'ACTIVE'
+                        AND map_city(map_listing.city) = map_city(?)
+                    )
+                  )
                 )"""
-            args = (int(viewer_id or 0), target_city, target_city, int(viewer_id or 0), target_city, target_city)
+            args = (target_city, target_city, target_city)
             count_row = con.execute(
                 f"""SELECT COUNT(*) AS total,
                     SUM(CASE WHEN map_company(relocation_company) = ? AND ? != '' THEN 1 ELSE 0 END) AS company_matches
@@ -19914,16 +19922,35 @@ def people_map_company_pool(viewer_id: int, company_or_school: object, offset: i
     with db() as con:
         con.create_function("map_company", 1, people_map_company_key, deterministic=True)
         # A company-only search includes the viewer as a city-level "You" pin.
+        # An active housing listing is a fallback city only for profiles which
+        # have not yet saved a current or moving city.
         eligibility_where = """guest_account = 0 AND is_verified = 1
             AND suspended_at IS NULL AND map_company(relocation_company) = ?
-            AND (id = ? OR id != ?)
-            AND (trim(local_city) != '' OR trim(relocation_city) != '')"""
-        query_args = (affiliation, int(viewer_id or 0), int(viewer_id or 0))
+            AND (
+              trim(local_city) != '' OR trim(relocation_city) != ''
+              OR EXISTS (
+                SELECT 1 FROM accommodation_posts AS map_listing
+                WHERE map_listing.user_id = users.id
+                  AND map_listing.visibility_status = 'ACTIVE'
+                  AND trim(map_listing.city) != ''
+              )
+            )"""
+        query_args = (affiliation,)
         total = int(row_value(con.execute(f"SELECT COUNT(*) AS total FROM users WHERE {eligibility_where}", query_args).fetchone(), "total") or 0)
         rows = con.execute(
             f"""SELECT id, name, profile_photo_url, relocation_company, local_city,
                        relocation_city, relocation_discoverable, people_discoverable,
-                       people_discovery_configured
+                       people_discovery_configured,
+                       (SELECT city FROM accommodation_posts AS map_listing
+                         WHERE map_listing.user_id = users.id
+                           AND map_listing.visibility_status = 'ACTIVE'
+                           AND trim(map_listing.city) != ''
+                         ORDER BY datetime(map_listing.created_at) DESC, map_listing.id DESC LIMIT 1) AS housing_city,
+                       (SELECT post_mode FROM accommodation_posts AS map_listing
+                         WHERE map_listing.user_id = users.id
+                           AND map_listing.visibility_status = 'ACTIVE'
+                           AND trim(map_listing.city) != ''
+                         ORDER BY datetime(map_listing.created_at) DESC, map_listing.id DESC LIMIT 1) AS housing_intent
                 FROM users WHERE {eligibility_where}
                 ORDER BY name COLLATE NOCASE, id LIMIT 48 OFFSET ?""",
             (*query_args, offset),
@@ -19932,6 +19959,8 @@ def people_map_company_pool(viewer_id: int, company_or_school: object, offset: i
     for row in rows:
         moving = bool(clean_text_value(row_value(row, "relocation_city"), 120))
         member_city = clean_text_value(row_value(row, "relocation_city" if moving else "local_city"), 120)
+        if not member_city:
+            member_city = clean_text_value(row_value(row, "housing_city"), 120)
         location = member_city_map_location(member_city)
         if not location.get("latitude") and not location.get("longitude"):
             continue
@@ -19946,7 +19975,7 @@ def people_map_company_pool(viewer_id: int, company_or_school: object, offset: i
             "fromCity": clean_text_value(row_value(row, "local_city"), 120) if moving else "",
             "companyMatch": True,
             "companyName": clean_text_value(row_value(row, "relocation_company"), 80),
-            "housingIntent": "",
+            "housingIntent": clean_text_value(row_value(row, "housing_intent"), 30).upper() if clean_text_value(row_value(row, "housing_intent"), 30).upper() in {"HAVE_PLACE", "NEED_PLACE", "NEED_ROOMMATE"} else "",
             "housingBudget": 0.0,
         })
     focus = people[0] if people else {"latitude": 0.0, "longitude": 0.0}
@@ -19966,10 +19995,34 @@ def people_map_overview_pool(viewer_id: int) -> dict[str, object]:
             """SELECT id, name, profile_photo_url, relocation_company, local_city,
                       relocation_city, relocation_discoverable,
                       local_connection_discoverable, people_discoverable,
-                      people_discovery_configured
+                      people_discovery_configured,
+                      (SELECT city FROM accommodation_posts AS map_listing
+                        WHERE map_listing.user_id = users.id
+                          AND map_listing.visibility_status = 'ACTIVE'
+                          AND trim(map_listing.city) != ''
+                        ORDER BY datetime(map_listing.created_at) DESC, map_listing.id DESC LIMIT 1) AS housing_city,
+                      (SELECT post_mode FROM accommodation_posts AS map_listing
+                        WHERE map_listing.user_id = users.id
+                          AND map_listing.visibility_status = 'ACTIVE'
+                          AND trim(map_listing.city) != ''
+                        ORDER BY datetime(map_listing.created_at) DESC, map_listing.id DESC LIMIT 1) AS housing_intent,
+                      (SELECT CASE WHEN rent_max > 0 THEN rent_max WHEN rent_min > 0 THEN rent_min ELSE 0 END
+                        FROM accommodation_posts AS map_listing
+                        WHERE map_listing.user_id = users.id
+                          AND map_listing.visibility_status = 'ACTIVE'
+                          AND trim(map_listing.city) != ''
+                        ORDER BY datetime(map_listing.created_at) DESC, map_listing.id DESC LIMIT 1) AS housing_budget
                  FROM users
                 WHERE guest_account = 0 AND is_verified = 1 AND suspended_at IS NULL
-                  AND (trim(local_city) != '' OR trim(relocation_city) != '')
+                  AND (
+                    trim(local_city) != '' OR trim(relocation_city) != ''
+                    OR EXISTS (
+                      SELECT 1 FROM accommodation_posts AS map_listing
+                      WHERE map_listing.user_id = users.id
+                        AND map_listing.visibility_status = 'ACTIVE'
+                        AND trim(map_listing.city) != ''
+                    )
+                  )
                 ORDER BY id
                 LIMIT 500"""
         ).fetchall()
@@ -19984,6 +20037,10 @@ def people_map_overview_pool(viewer_id: int) -> dict[str, object]:
             cities.append((local_city, False))
         if relocation_city:
             cities.append((relocation_city, True))
+        if not cities:
+            housing_city = clean_text_value(row_value(row, "housing_city"), 120)
+            if housing_city:
+                cities.append((housing_city, False))
         for member_city, moving in cities:
             location = member_city_map_location(member_city)
             if not location.get("latitude") and not location.get("longitude"):
@@ -19998,8 +20055,8 @@ def people_map_overview_pool(viewer_id: int) -> dict[str, object]:
                 "fromCity": local_city if moving else "",
                 "companyMatch": False,
                 "companyName": clean_text_value(row_value(row, "relocation_company"), 80),
-                "housingIntent": "",
-                "housingBudget": 0.0,
+                "housingIntent": clean_text_value(row_value(row, "housing_intent"), 30).upper() if clean_text_value(row_value(row, "housing_intent"), 30).upper() in {"HAVE_PLACE", "NEED_PLACE", "NEED_ROOMMATE"} else "",
+                "housingBudget": float(row_value(row, "housing_budget") or 0),
             })
     return {"city": "", "latitude": 0.0, "longitude": 0.0, "total": len(people), "companyMatches": 0, "people": people, "nextOffset": None}
 

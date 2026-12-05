@@ -172,6 +172,33 @@ class HousingMoveTest(unittest.TestCase):
         self.assertEqual(overview["total"], 2)
         self.assertEqual({person["city"] for person in overview["people"]}, {"Houston, TX", "Denver, CO"})
 
+    def test_active_housing_city_is_map_fallback_when_profile_has_no_city(self):
+        """Existing listings remain discoverable before their owner completes a profile."""
+        with app.db() as con:
+            con.execute(
+                "UPDATE users SET local_city = '', relocation_city = '', relocation_company = 'Acme' WHERE id = ?",
+                (self.uid,),
+            )
+            con.execute(
+                """INSERT INTO accommodation_posts
+                   (public_id, user_id, post_mode, city, created_at, visibility_status)
+                   VALUES ('indy-fallback', ?, 'HAVE_PLACE', 'Indianapolis, IN', '2026-12-05', 'ACTIVE')""",
+                (self.uid,),
+            )
+        points = {
+            "Indianapolis, IN": {"city": "Indianapolis, IN", "latitude": 39.7684, "longitude": -86.1581},
+        }
+        with mock.patch.object(app, "member_city_map_location", side_effect=lambda city: points.get(city, {"city": "", "latitude": 0.0, "longitude": 0.0})):
+            city_pool = app.people_map_city_pool(0, "Indianapolis, IN", "Acme")
+            overview = app.people_map_overview_pool(0)
+            company_pool = app.people_map_company_pool(0, "Acme")
+        self.assertEqual(city_pool["total"], 1)
+        self.assertEqual(city_pool["people"][0]["housingIntent"], "HAVE_PLACE")
+        self.assertEqual(overview["total"], 1)
+        self.assertEqual(overview["people"][0]["city"], "Indianapolis, IN")
+        self.assertEqual(company_pool["total"], 1)
+        self.assertEqual(company_pool["people"][0]["city"], "Indianapolis, IN")
+
     def test_map_pages_are_unique_with_full_total(self):
         with app.db() as con:
             for i in range(30):
