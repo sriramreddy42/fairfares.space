@@ -575,7 +575,11 @@ function normalizedCityKey(value: string) {
 }
 function normalizedLocationLabel(value: string) {
   let parts = value.split(",").map((part) => part.trim()).filter(Boolean);
-  if (/^(?:IN|India)$/i.test(parts[parts.length - 1] || "")) {
+  // A two-part label such as "Indianapolis, IN" is a US city/state label.
+  // Only treat IN as India when an Indian state is also present (for example
+  // "Mumbai, MH, IN"). Checking India first previously turned Indiana into
+  // the country name in the People Map city picker.
+  if (parts.length >= 3 && /^(?:IN|India)$/i.test(parts[parts.length - 1] || "")) {
     const city = parts[0] || "";
     const rawState = parts.length >= 3 ? parts[1] || "" : "";
     const code = indiaStateCodes[rawState.toUpperCase()] || indiaStateNameCodes.get(rawState.toLocaleLowerCase()) || rawState;
