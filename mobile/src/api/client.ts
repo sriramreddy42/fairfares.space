@@ -3518,6 +3518,8 @@ export type FairFaresContact = {
   id: number;
   name: string;
   photoUrl: string;
+  companyName?: string;
+  housingIntent?: "HAVE_PLACE" | "NEED_PLACE" | "NEED_ROOMMATE" | "";
   city: string;
   latitude: number;
   longitude: number;
@@ -3736,6 +3738,7 @@ export type PeopleSuggestion = {
   id: number;
   name: string;
   photoUrl: string;
+  companyName?: string;
   reason: string;
   ratingSummary: { average: number; count: number; label: string };
   city: string;

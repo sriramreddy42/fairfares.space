@@ -4,7 +4,7 @@ import * as Contacts from "expo-contacts";
 import * as Location from "expo-location";
 import { VideoView, useVideoPlayer } from "expo-video";
 import {
-  AccessibilityInfo, ActivityIndicator, Alert, Animated, AppState, FlatList, Image, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, Share,
+  AccessibilityInfo, ActivityIndicator, Alert, Animated, AppState, Easing, FlatList, Image, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, Pressable, RefreshControl, ScrollView, Share,
   StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View,
 } from "react-native";
 import {
@@ -54,6 +54,7 @@ type Props = {
   onProfileUpdated: (user: BootstrapPayload["user"]) => void;
   onBottomTabsHiddenChange?: (hidden: boolean) => void;
   onBottomTabsCompactChange?: (compact: boolean) => void;
+  bottomTabsCompact?: boolean;
   appearance?: "light" | "dark";
   initialPostId?: string;
   onInitialPostOpened?: () => void;
@@ -65,7 +66,6 @@ const categories = ["ALL", "GENERAL", "NEED_ROOMMATE", "NEED_PLACE", "HAVE_PLACE
 const popularTopics = [
   { value: "HOUSING", image: require("../../assets/ask-topic-housing.png"), title: "Housing", subtitle: "Ask or share", color: "#d8edff" },
   { value: "RIDES", image: require("../../assets/ask-topic-carpool.png"), title: "Carpool", subtitle: "Find or offer", color: "#d9ffe7" },
-  { value: "ALL", image: require("../../assets/ask-topic-general.png"), title: "Feed", subtitle: "All local posts", color: "#eee4ff" },
   { value: "RENTALS", image: require("../../assets/ask-topic-rental.png"), title: "Car Rental", subtitle: "Find a car", color: "#ffeadb" },
 ] as const;
 const communityHeroPoster = require("../../assets/ask-community-logo-transparent.png");
@@ -76,6 +76,15 @@ const categoryLabels: Record<string, string> = {
   LOCAL: "Local", PLACES: "Places", STUDENT: "Students", SERVICES: "Services", SAFETY: "Safety",
 };
 const categoryIcons: Record<string, string> = { GENERAL: "💬", NEED_ROOMMATE: "👥", NEED_PLACE: "🔑", HAVE_PLACE: "🏠", CARPOOL_RIDE: "🚗" };
+// Keep the People Map card smooth in every existing development build. 96 very
+// fine tonal stops are visually continuous, without requiring a new native view.
+const peopleDiscoverySheenStops = Array.from({ length: 96 }, (_, index) => {
+  const progress = index / 95;
+  const red = Math.round(52 + (5 - 52) * progress);
+  const green = Math.round(56 + (6 - 56) * progress);
+  const blue = Math.round(55 + (6 - 55) * progress);
+  return `rgb(${red}, ${green}, ${blue})`;
+});
 const relocationReasons = [
   { value: "NEW_JOB", label: "New job" },
   { value: "SCHOOL_COLLEGE", label: "School / college" },
@@ -180,8 +189,6 @@ const CommunityReviewCard = React.memo(function CommunityReviewCard({ reviews, c
   const reviewCount = reviews.length;
   const [activeReviewIndex, setActiveReviewIndex] = useState(0);
   const featuredReview = reviews[activeReviewIndex % reviewCount] || communityReviewFallback;
-  const visibleReviewDots = Math.min(reviewCount, 5);
-  const activeDotIndex = activeReviewIndex % visibleReviewDots;
   const rating = Math.max(1, Math.min(5, Math.round(Number(featuredReview.rating || 5))));
   const photoUrl = featuredReview.photoUrl ? absoluteAssetUrl(featuredReview.photoUrl) : "";
 
@@ -198,8 +205,8 @@ const CommunityReviewCard = React.memo(function CommunityReviewCard({ reviews, c
   }, [reviewCount]);
 
   return (
-    <View style={[styles.communityReviewCard, isLight && styles.communityReviewCardLight]}>
-      <View style={styles.communityReviewAvatarWrap}>
+    <View style={[styles.communityReviewCard, styles.communityReviewCardUber]}>
+      <View style={[styles.communityReviewAvatarWrap, styles.communityReviewAvatarWrapUber]}>
         <UserAvatar
           photoUrl={photoUrl}
           style={styles.communityReviewAvatar}
@@ -215,13 +222,6 @@ const CommunityReviewCard = React.memo(function CommunityReviewCard({ reviews, c
         <Text style={styles.communityReviewLocation} numberOfLines={1}>📍 {featuredReview.city || city || "FairFares community"}</Text>
         <Text style={[styles.communityReviewQuote, isLight && styles.textPrimaryLight]} numberOfLines={2}>“{String(featuredReview.message || communityReviewFallback.message).replace(/^“|”$/g, "")}”</Text>
       </View>
-      {reviewCount > 1 ? (
-        <View style={styles.communityReviewDots} pointerEvents="none">
-          {reviews.slice(0, visibleReviewDots).map((review, index) => (
-            <View key={`${review.id || index}-dot`} style={[styles.communityReviewDot, index === activeDotIndex && styles.communityReviewDotActive]} />
-          ))}
-        </View>
-      ) : <View style={styles.communityReviewPill} />}
     </View>
   );
 });
@@ -275,6 +275,13 @@ const PeopleDiscoveryBubbles = React.memo(function PeopleDiscoveryBubbles() {
 
 function peopleSuggestionTag(reason: string, city = "", housingIntent = "") {
   const normalized = reason.toLowerCase();
+  // The most actionable context belongs first: an active housing need, then
+  // location, then shared work/school. This keeps the reason useful even when
+  // a person has several things in common with the viewer.
+  if (housingIntent === "NEED_PLACE") return "Looking for accommodation";
+  if (housingIntent === "NEED_ROOMMATE") return "Looking for a roommate";
+  if (housingIntent === "HAVE_PLACE") return "Has a place available";
+  if (city) return `Lives in ${city.split(",")[0].trim()}`;
   const companyMatch = reason.match(/same company:\s*(.+?)(?:\s*·|$)/i);
   if (companyMatch?.[1]) return `Works at ${companyMatch[1].trim()} like you`;
   const schoolMatch = reason.match(/same school:\s*(.+?)(?:\s*·|$)/i);
@@ -285,10 +292,6 @@ function peopleSuggestionTag(reason: string, city = "", housingIntent = "") {
   if (normalized.includes("mutual")) return "Mutual connection";
   const sharedMatch = reason.match(/(\d+) shared communit/i);
   if (sharedMatch?.[1]) return `${sharedMatch[1]} shared ${sharedMatch[1] === "1" ? "community" : "communities"}`;
-  const location = city || reason.match(/near you in\s+(.+?)(?:\s*·|$)/i)?.[1]?.trim() || "your area";
-  if (housingIntent === "NEED_PLACE") return `Looking for a place in ${location}`;
-  if (housingIntent === "NEED_ROOMMATE") return `Looking for a roommate in ${location}`;
-  if (housingIntent === "HAVE_PLACE") return `Has a place in ${location}`;
   const cityMatch = reason.match(/near you in\s+(.+?)(?:\s*·|$)/i);
   if (cityMatch?.[1]) return `Lives in ${cityMatch[1].trim()}`;
   return "Near you";
@@ -299,10 +302,23 @@ type FloatingPersonSuggestion = {
   name: string;
   photoUrl: string;
   tag: string;
+  city?: string;
+  companyName?: string;
+  housingIntent?: "HAVE_PLACE" | "NEED_PLACE" | "NEED_ROOMMATE" | "";
   ratingLabel?: string;
   canDismiss?: boolean;
   sourceSuggestion?: PeopleSuggestion;
 };
+
+function peopleDiscoveryLocationTags(person?: FloatingPersonSuggestion) {
+  const suggestion = person?.sourceSuggestion;
+  const company = suggestion?.companyName?.trim() || person?.companyName?.trim() || suggestion?.reason.match(/same company:\s*(.+?)(?:\s*·|$)/i)?.[1]?.trim();
+  const school = suggestion?.reason.match(/same school:\s*(.+?)(?:\s*·|$)/i)?.[1]?.trim();
+  const city = (suggestion?.city || person?.city || "").split(",")[0]?.trim();
+  const housingIntent = suggestion?.housingIntent || person?.housingIntent || "";
+  const housingLabel = housingIntent === "NEED_PLACE" ? "Needs a place" : housingIntent === "NEED_ROOMMATE" ? "Needs a roommate" : housingIntent === "HAVE_PLACE" ? "Has a place" : "";
+  return [company ? `Works at ${company}` : school ? `Studies at ${school}` : "", city ? `Lives in ${city}` : "", housingLabel].filter(Boolean);
+}
 
 function floatingPersonBadge(tag: string) {
   const value = tag.toLowerCase();
@@ -839,15 +855,24 @@ function SharedLinkCard({ url }: { url: string }) {
   );
 }
 
-export function CommunityScreen({ user, city, cars, testimonials = [], onRequireLogin, onRequireSignup, onRequestGuestNotifications, onOpenHousing, onOpenRides, onOpenRentalCars, onOpenRentalBooking, onOpenGas, gasPriceRefreshKey = 0, onOpenCommunity, onOpenUserChat, onProfileUpdated, onBottomTabsHiddenChange, onBottomTabsCompactChange, appearance, initialPostId = "", onInitialPostOpened, initialHousingMatchRequest, onInitialHousingMatchOpened }: Props) {
+export function CommunityScreen({ user, city, cars, testimonials = [], onRequireLogin, onRequireSignup, onRequestGuestNotifications, onOpenHousing, onOpenRides, onOpenRentalCars, onOpenRentalBooking, onOpenGas, gasPriceRefreshKey = 0, onOpenCommunity, onOpenUserChat, onProfileUpdated, onBottomTabsHiddenChange, onBottomTabsCompactChange, bottomTabsCompact = false, appearance, initialPostId = "", onInitialPostOpened, initialHousingMatchRequest, onInitialHousingMatchOpened }: Props) {
   const layout = useResponsiveLayout();
   const { width: viewportWidth } = useWindowDimensions();
   const compactPostActions = !layout.isTablet && viewportWidth < 390;
   // The topic strip stays on one line, so give the icon priority and scale
   // labels to the available device width rather than truncating the last tab.
-  const topicIconSize = viewportWidth < 380 ? 24 : 28;
-  const topicLabelSize = viewportWidth < 380 ? 10.5 : viewportWidth < 450 ? 11.5 : 13;
+  // Match the familiar Uber-style category rail: generous icon/label pairs
+  // that scroll horizontally instead of compressing every title to fit.
+  const topicIconSize = viewportWidth < 380 ? 28 : 32;
+  const topicLabelSize = viewportWidth < 380 ? 14 : 16;
   const safeAreaInsets = useSafeAreaInsets();
+  const notificationDockMotion = useRef(new Animated.Value(bottomTabsCompact ? 1 : 0)).current;
+  const expandedNotificationDockBottom = Math.max(6, layout.navBottomInset - 10) + 62 + layout.navVisualOverlap + 4;
+  const compactNotificationDockBottom = 5 + 48 + layout.navVisualOverlap + 4;
+  const notificationDockBottom = notificationDockMotion.interpolate({ inputRange: [0, 1], outputRange: [expandedNotificationDockBottom, compactNotificationDockBottom] });
+  useEffect(() => {
+    Animated.timing(notificationDockMotion, { toValue: bottomTabsCompact ? 1 : 0, duration: 180, useNativeDriver: false }).start();
+  }, [bottomTabsCompact, notificationDockMotion]);
   // React Native's Android page-sheet Modal can report a zero top inset even
   // when the device has a centered camera cutout. Keep the whole action row
   // below that system region instead of only making the row taller.
@@ -890,14 +915,29 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const [peopleMapFiltersExpanded, setPeopleMapFiltersExpanded] = useState(true);
   const [peopleMapMoreBusy, setPeopleMapMoreBusy] = useState(false);
   const [peopleMapCityPool, setPeopleMapCityPool] = useState<PeopleMapCityPool | null>(null);
+  // A map pan should extend the explored area, not replace it. Keep every
+  // city pool loaded during this map session so earlier pins stay visible and
+  // returning to a city is instant.
+  const [peopleMapLoadedPools, setPeopleMapLoadedPools] = useState<Record<string, PeopleMapCityPool>>({});
   const [peopleMapOverview, setPeopleMapOverview] = useState(false);
+  const [peopleMapFollowFocus, setPeopleMapFollowFocus] = useState(true);
   const [peopleMapMember, setPeopleMapMember] = useState<MemberProfileTarget | null>(null);
   const [peopleMapContact, setPeopleMapContact] = useState<PeopleMapMember | null>(null);
   const [peopleMapMemberProfile, setPeopleMapMemberProfile] = useState<Awaited<ReturnType<typeof getCommunityUserProfile>> | null>(null);
   const [peopleMapMemberLoading, setPeopleMapMemberLoading] = useState(false);
   const peopleMapViewportKeyRef = useRef("");
   const peopleMapViewportRequestRef = useRef(0);
+  // Reverse geocoding is a convenience, not the source of truth for map
+  // discovery. Keep a small backend-provided city index as a session cache so
+  // a pan can still attach the nearest FairFares city if native geocoding is
+  // unavailable or names an area where there are no members.
+  const peopleMapKnownCitiesRef = useRef<Array<{ city: string; latitude: number; longitude: number }>>([]);
   const peopleMapMemberRequestRef = useRef(0);
+  const cachePeopleMapPool = useCallback((pool: PeopleMapCityPool, replace = false, select = true) => {
+    const key = normalizedCityKey(pool.city) || pool.city.trim().toLocaleLowerCase();
+    if (select) setPeopleMapCityPool(pool);
+    setPeopleMapLoadedPools((current) => replace ? { [key]: pool } : { ...current, [key]: pool });
+  }, []);
   const peopleMapPlannerEntrance = useRef(new Animated.Value(0)).current;
   const peopleMapPlannerPulse = useRef(new Animated.Value(0)).current;
   const peopleMapPromptPulse = useRef(new Animated.Value(0)).current;
@@ -1060,7 +1100,10 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     return () => subscription.remove();
   }, []);
   const lastFeedScrollOffset = useRef(0);
-  const pullOffset = useRef(new Animated.Value(0)).current;
+  const pullReveal = useRef(new Animated.Value(0)).current;
+  const askLogoPull = useRef(new Animated.Value(0)).current;
+  const askLogoReturnTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const askLogoIsPulled = useRef(false);
   const heroEntrance = useRef(new Animated.Value(0)).current;
   const gasIconScale = useRef(new Animated.Value(1)).current;
   const gasIconShake = useRef(new Animated.Value(0)).current;
@@ -1116,11 +1159,30 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const [housingMatchCity, setHousingMatchCity] = useState("");
   const [housingMatchArea, setHousingMatchArea] = useState("");
   const [housingMatchIndex, setHousingMatchIndex] = useState(0);
+  const [deferHousingMatchPill, setDeferHousingMatchPill] = useState(false);
   const [expandedHousingMatchId, setExpandedHousingMatchId] = useState("");
   const housingMatchSwipeX = useRef(new Animated.Value(0)).current;
   const hydratedHousingMatchRequestRef = useRef("");
-  const housingMatchLabel = housingMatchKind === "renters" ? "renting people" : housingMatchKind === "roommates" ? "roommates" : "places";
-  const housingMatchSingularLabel = housingMatchKind === "renters" ? "renting person" : housingMatchKind === "roommates" ? "roommate" : "place";
+  // Name results from the member's point of view. A host should see people
+  // seeking a place; a renter should see available places; a roommate seeker
+  // should see other roommate seekers.
+  const housingMatchLabel = housingMatchKind === "renters"
+    ? "people who need a place"
+    : housingMatchKind === "roommates"
+      ? "people who need a roommate"
+      : "available places";
+  const housingMatchSingularLabel = housingMatchKind === "renters"
+    ? "person who needs a place"
+    : housingMatchKind === "roommates"
+      ? "person who needs a roommate"
+      : "available place";
+  // The dock is intentionally compact. Keep its copy scannable and reserve
+  // the complete explanation for the match sheet after the member taps View.
+  const housingMatchPillLabel = housingMatchKind === "renters"
+    ? "renter matches"
+    : housingMatchKind === "roommates"
+      ? "roommate matches"
+      : "place matches";
   const [videoUploadProgress, setVideoUploadProgress] = useState<number | null>(null);
   const [videoUploadPath, setVideoUploadPath] = useState<"preparing" | "direct-r2" | "relay" | null>(null);
   const [communityVideoProgress, setCommunityVideoProgress] = useState<Record<string, number>>({});
@@ -1163,6 +1225,9 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         id: suggestion.id,
         name: suggestion.name,
         photoUrl: suggestion.photoUrl,
+        city: suggestion.city,
+        companyName: suggestion.companyName,
+        housingIntent: suggestion.housingIntent,
         tag: "In your contacts",
       })),
       ...peopleSuggestions
@@ -1171,6 +1236,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           id: suggestion.id,
           name: suggestion.name,
           photoUrl: suggestion.photoUrl,
+          companyName: suggestion.companyName,
+          housingIntent: suggestion.housingIntent,
           tag: peopleSuggestionTag(suggestion.reason, suggestion.city, suggestion.housingIntent),
           ratingLabel: suggestion.ratingSummary?.count ? suggestion.ratingSummary.label : undefined,
           canDismiss: true,
@@ -1178,17 +1245,21 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         })),
     ].slice(0, floatingPersonPositions.length);
   }, [contactSuggestions, peopleSuggestions]);
+  const peopleDiscoveryPrimaryTags = useMemo(() => peopleDiscoveryLocationTags(peopleDiscoveryMembers[0]), [peopleDiscoveryMembers]);
   const peopleMapMembers = useMemo<PeopleMapMember[]>(() => {
     if (peopleMapCityPool) {
-      const cityPeople = peopleMapCityPool.people.map((person) => ({
+      const loadedPools = Object.values(peopleMapLoadedPools);
+      const pools = loadedPools.length ? loadedPools : [peopleMapCityPool];
+      const cityPeople = pools.flatMap((pool) => pool.people.map((person) => ({
         ...person,
         source: "MUTUAL" as const,
-        areaTotal: peopleMapCityPool.total,
-        companyMatchCount: peopleMapCityPool.companyMatches,
+        areaTotal: pool.total,
+        companyMatchCount: pool.companyMatches,
         boosted: person.companyMatch,
-      }));
+      }))).filter((person, index, people) => people.findIndex((candidate) => candidate.id === person.id) === index);
       const intentFiltered = peopleMapHousingFilter ? cityPeople.filter((person) => person.housingIntent === peopleMapHousingFilter) : cityPeople;
-      return [...intentFiltered, ...savedContactMapPins.filter((contact) => normalizedCityKey(contact.city) === normalizedCityKey(peopleMapCityPool.city))];
+      const loadedCities = new Set(pools.map((pool) => normalizedCityKey(pool.city)));
+      return [...intentFiltered, ...savedContactMapPins.filter((contact) => loadedCities.has(normalizedCityKey(contact.city)))];
     }
     const contactIds = new Set(contactSuggestions.map((suggestion) => suggestion.id));
     return [
@@ -1204,7 +1275,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         source: "MUTUAL" as const,
       })),
     ];
-  }, [contactSuggestions, peopleMapCityPool, peopleMapHousingFilter, peopleSuggestions, savedContactMapPins]);
+  }, [contactSuggestions, peopleMapCityPool, peopleMapHousingFilter, peopleMapLoadedPools, peopleSuggestions, savedContactMapPins]);
   const peopleMapIntentCounts = useMemo(() => ({
     needPlace: peopleMapCityPool?.people.filter((person) => person.housingIntent === "NEED_PLACE").length || 0,
     havePlace: peopleMapCityPool?.people.filter((person) => person.housingIntent === "HAVE_PLACE").length || 0,
@@ -1252,7 +1323,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       setContactSuggestions([]);
       return () => { cancelled = true; };
     }
-    const cacheKey = `fairfares:people-contact-suggestions:v1:${user.id}`;
+    const cacheKey = `fairfares:people-contact-suggestions:v2:${user.id}`;
     void AsyncStorage.getItem(cacheKey).then((stored) => {
       if (cancelled || !stored) return;
       try {
@@ -1447,7 +1518,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           const candidate = activity.find((post) => (
             post.status === "ACTIVE"
             && post.expiryLabel !== "Expired"
-            && /need.*place/i.test(`${post.modeLabel} ${post.categoryLabel}`)
+            && /(need.*place|need.*roommate|have.*place)/i.test(`${post.modeLabel} ${post.categoryLabel}`)
           ));
           if (!candidate || hydratedHousingMatchRequestRef.current === candidate.id) return;
           hydratedHousingMatchRequestRef.current = candidate.id;
@@ -1457,16 +1528,26 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           if (!requestCity) return;
           const requestedArea = String(request.area || "").trim();
           const requestBudget = String(request.rentMax || request.rentMin || "");
-          let listings = await getHousing(requestCity, requestedArea, "need_place", "", "", requestBudget);
+          const requestType = `${candidate.modeLabel} ${candidate.categoryLabel}`.toLowerCase();
+          const matchKind = requestType.includes("have")
+            ? "renters"
+            : requestType.includes("roommate")
+              ? "roommates"
+              : "places";
+          const searchNeed = matchKind === "roommates" ? "need_roommates" : matchKind === "renters" ? "have_place" : "need_place";
+          let listings = await getHousing(requestCity, requestedArea, searchNeed, "", "", requestBudget);
           const usedArea = requestedArea && listings.length ? requestedArea : "";
           if (requestedArea && !listings.length) {
-            listings = await getHousing(requestCity, "", "need_place", "", "", requestBudget);
+            listings = await getHousing(requestCity, "", searchNeed, "", "", requestBudget);
           }
-          const matches = listings
-            .filter((listing) => listing.mode === "HAVE_PLACE" || listing.category === "HAVE_PLACE")
-            .slice(0, 12);
+          const matches = listings.filter((listing) => matchKind === "roommates"
+            ? listing.roommateIntent
+            : matchKind === "renters"
+              ? listing.mode === "NEED_PLACE" || listing.category === "NEED_PLACE"
+              : listing.mode === "HAVE_PLACE" || listing.category === "HAVE_PLACE").slice(0, 12);
           if (cancelled || !matches.length) return;
           setHousingMatches(matches);
+          setHousingMatchKind(matchKind);
           setHousingMatchCity(normalizedLocationLabel(requestCity).split(",")[0].trim());
           setHousingMatchArea(usedArea);
           setHousingMatchIndex(0);
@@ -1504,6 +1585,64 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     return undefined;
   }, [actionNotice?.id, actionNoticeMotion, setActionNoticeVisibility]);
 
+  // Do not stack two notices above the navigation. If a time-sensitive ride
+  // or rental update and saved housing matches arrive together, let the
+  // actionable update have the dock for ten seconds, then hand the same slot
+  // to the member's matching places.
+  useEffect(() => {
+    if (!actionNotice || !housingMatches.length || housingMatchesOpen) {
+      setDeferHousingMatchPill(false);
+      return undefined;
+    }
+    setDeferHousingMatchPill(true);
+    const timer = setTimeout(() => setDeferHousingMatchPill(false), 10_000);
+    return () => clearTimeout(timer);
+  }, [actionNotice?.id, housingMatches.length, housingMatchesOpen]);
+
+  const finishAskPull = useCallback(() => {
+    if (!askLogoIsPulled.current) return;
+    askLogoIsPulled.current = false;
+    askLogoReturnTimer.current = setTimeout(() => {
+      askLogoReturnTimer.current = null;
+      Animated.parallel([
+        Animated.timing(askLogoPull, {
+          toValue: 0,
+          duration: 720,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pullReveal, {
+          toValue: 0,
+          duration: 480,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    }, 3000);
+  }, [askLogoPull, pullReveal]);
+
+  const askPullResponder = useMemo(() => PanResponder.create({
+    // Do not use the scroll view's native rubber band: it moves every card.
+    // Capture a downward gesture only at the top and animate the Ask mark.
+    onMoveShouldSetPanResponderCapture: (_event, gesture) => lastFeedScrollOffset.current <= 0
+      && gesture.dy > 9 && Math.abs(gesture.dy) > Math.abs(gesture.dx) * 1.25,
+    onPanResponderMove: (_event, gesture) => {
+      if (gesture.dy <= 0) return;
+      if (askLogoReturnTimer.current) {
+        clearTimeout(askLogoReturnTimer.current);
+        askLogoReturnTimer.current = null;
+      }
+      askLogoIsPulled.current = true;
+      pullReveal.stopAnimation();
+      askLogoPull.stopAnimation();
+      pullReveal.setValue(Math.min(138, gesture.dy));
+      askLogoPull.setValue(Math.min(46, gesture.dy * 0.42));
+    },
+    onPanResponderRelease: finishAskPull,
+    onPanResponderTerminate: finishAskPull,
+    onPanResponderTerminationRequest: () => true,
+  }), [askLogoPull, finishAskPull, pullReveal]);
+
   const handleFeedScroll = useCallback((offset: number) => {
     const currentOffset = Math.max(0, offset);
     const delta = currentOffset - lastFeedScrollOffset.current;
@@ -1517,6 +1656,10 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       lastFeedScrollOffset.current = currentOffset;
     }
   }, [actionNotice?.action, onBottomTabsCompactChange, setActionNoticeVisibility]);
+
+  useEffect(() => () => {
+    if (askLogoReturnTimer.current) clearTimeout(askLogoReturnTimer.current);
+  }, []);
 
   const openMemberProfile = useCallback((author: MemberProfileTarget) => {
     if (!author.id) return;
@@ -1621,16 +1764,15 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
 
   const openPeopleMap = useCallback(async () => {
     if (!user?.id) { onRequireLogin(); return; }
-    // A people map is useful immediately. Start at the member's saved current
-    // area; filters remain available on the map instead of blocking it with
-    // an onboarding questionnaire.
-    // The map follows the city currently selected in Ask. Saved profile cities
-    // are only fallbacks when Ask has not chosen an area yet.
-    const initialCity = groupSuggestionCity || city || user.localCity || user.relocationCity;
-    // A feed city is useful for centering the map, but it is not profile data.
-    // Do not silently save or present it as the member's current location.
-    setRelocationCityDraft(user.localCity || user.relocationCity || "");
-    setRelocationCompanyDraft(user.relocationCompany || "");
+    // Start at the member's saved city so their own city-level pin is the
+    // default. Ask/feed city is only a fallback if no profile city is saved.
+    const initialCity = user.localCity || user.relocationCity || city || groupSuggestionCity;
+    // Saved profile data is shown in the header; it must not prefill filters.
+    setRelocationCityDraft("");
+    setRelocationCompanyDraft("");
+    // Start every new map visit with the full people pool. Housing intent is
+    // an explicit optional filter, never an inferred/default selection.
+    setPeopleMapHousingFilter("");
     setPeopleMapListOpen(false);
     setPeopleMapFiltersExpanded(true);
     // Keep the filters in the map canvas from the first paint. This makes the
@@ -1644,31 +1786,29 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     setPeopleMapSetupStep(1);
     setPeopleMapSetupOpen(needsLocationSetup);
     setPeopleMapOpen(true);
+    setPeopleMapFollowFocus(true);
     setPeopleMapCityPool(null);
+    setPeopleMapLoadedPools({});
     setPeopleMapOverview(false);
     setPeopleMapInitialFocus(null);
     // Ask once when the map is opened, rather than hiding contacts in a
     // separate screen. The permission prompt remains entirely OS-controlled.
     if (!contactSuggestionsChecked && !contactSuggestionsLoading) void findPeopleFromContacts();
     try {
-      // Default to the whole Friends Map. It groups members into city count
-      // pins (Dayton, St. Louis, Denver, etc.) until the user selects a city.
-      const overview = await getPeopleMapOverview();
-      setPeopleMapCityPool(overview);
-      setPeopleMapOverview(true);
-      setPeopleMapInitialFocus(null);
-    } catch {
-      // Keep the map useful even if an overview request is temporarily down.
       if (initialCity) {
-        try {
-          const area = await getPeopleMapCityPool(normalizedLocationLabel(initialCity));
-          setPeopleMapCityPool(area);
-          setPeopleMapOverview(false);
-          setPeopleMapInitialFocus({ latitude: area.latitude, longitude: area.longitude });
-        } catch { /* The inline filters remain available. */ }
+        const area = await getPeopleMapCityPool(normalizedLocationLabel(initialCity));
+        cachePeopleMapPool(area, true);
+        setPeopleMapOverview(false);
+        setPeopleMapInitialFocus({ latitude: area.latitude, longitude: area.longitude });
+      } else {
+        const overview = await getPeopleMapOverview();
+        setPeopleMapCityPool(overview);
+        setPeopleMapOverview(true);
       }
+    } catch {
+      // The map can still be searched if the initial city cannot load.
     }
-  }, [city, contactSuggestionsChecked, contactSuggestionsLoading, findPeopleFromContacts, user?.id, user?.localCity, user?.relocationCity, user?.relocationCompany, groupSuggestionCity, onRequireLogin]);
+  }, [cachePeopleMapPool, city, contactSuggestionsChecked, contactSuggestionsLoading, findPeopleFromContacts, user?.id, user?.localCity, user?.relocationCity, user?.relocationCompany, groupSuggestionCity, onRequireLogin]);
 
   const savePeopleMapSetup = useCallback(async () => {
     if (!user?.id) { onRequireLogin(); return; }
@@ -1698,7 +1838,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     } finally {
       setRelocationSaving(false);
     }
-  }, [dismissAffiliationPrompt, movingCityDraft, onProfileUpdated, onRequireLogin, peopleMapSetupStep, relocationCityDraft, user?.id]);
+  }, [dismissAffiliationPrompt, movingCityDraft, onProfileUpdated, onRequireLogin, peopleMapSetupStep, relocationCityDraft, relocationCompanyDraft, user?.id]);
 
   const openPostPhoto = (post: CommunityPost, images: string[], index: number) => {
     const openedFromPostSheet = detail?.id === post.id;
@@ -1792,15 +1932,15 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       heroEntrance.setValue(0);
       return;
     }
-    const animation = Animated.spring(heroEntrance, {
-      toValue: 1,
-      damping: 18,
-      stiffness: 105,
-      mass: 0.9,
-      restDisplacementThreshold: 0.5,
-      restSpeedThreshold: 0.5,
-      useNativeDriver: true,
-    });
+    const animation = Animated.sequence([
+      Animated.delay(120),
+      Animated.timing(heroEntrance, {
+        toValue: 1,
+        duration: 720,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
     animation.start();
     return () => animation.stop();
   }, [heroEntrance, loading]);
@@ -1960,7 +2100,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   }, [movingCityDraft, peopleMapCityInputFocused, peopleMapOpen, peopleMapPlannerOpen, peopleMapSetupOpen, peopleMapSetupStep, relocationCityDraft, relocationPlannerOpen]);
 
   useEffect(() => {
-    if (!peopleMapOpen || !peopleMapFiltersExpanded || !peopleMapCompanyInputFocused || relocationCompanyDraft.trim().length < 2) {
+    if (!peopleMapOpen || (!peopleMapFiltersExpanded && !peopleMapSetupOpen) || !peopleMapCompanyInputFocused || relocationCompanyDraft.trim().length < 2) {
       setPeopleMapCompanyOptions([]);
       return;
     }
@@ -1971,15 +2111,15 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         .catch(() => { if (!cancelled) setPeopleMapCompanyOptions([]); });
     }, 180);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [peopleMapCompanyInputFocused, peopleMapFiltersExpanded, peopleMapOpen, relocationCityDraft, relocationCompanyDraft]);
+  }, [peopleMapCompanyInputFocused, peopleMapFiltersExpanded, peopleMapOpen, peopleMapSetupOpen, relocationCityDraft, relocationCompanyDraft]);
 
   useEffect(() => {
-    if (relocationPlannerOpen || peopleMapPlannerOpen) return;
+    if (peopleMapOpen || relocationPlannerOpen || peopleMapPlannerOpen) return;
     setRelocationCityDraft(user?.localCity || user?.relocationCity || city || "");
     setRelocationMonthDraft(user?.relocationCity ? user.relocationMonth || "" : "");
     setRelocationCompanyDraft(user?.relocationCompany || "");
     setRelocationReasonDraft(user?.relocationCity ? user.relocationReason || "" : "");
-  }, [city, peopleMapPlannerOpen, relocationPlannerOpen, user?.id, user?.localCity, user?.relocationCity, user?.relocationCompany, user?.relocationMonth, user?.relocationReason]);
+  }, [city, peopleMapOpen, peopleMapPlannerOpen, relocationPlannerOpen, user?.id, user?.localCity, user?.relocationCity, user?.relocationCompany, user?.relocationMonth, user?.relocationReason]);
 
   const searchPeopleMap = useCallback(async () => {
     if (!user?.id) { onRequireLogin(); return; }
@@ -2014,7 +2154,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         Alert.alert("No people found", `No visible FairFares members match “${companyQuery}” yet.`);
         return;
       }
-      setPeopleMapCityPool(pool);
+      setPeopleMapFollowFocus(true);
+      cachePeopleMapPool(pool, true);
       setPeopleMapOverview(false);
       setPeopleMapListOpen(false);
       setPeopleMapFiltersExpanded(false);
@@ -2022,7 +2163,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     } catch (error) {
       Alert.alert("Could not load city", error instanceof Error ? error.message : "Please try again.");
     } finally { setRelocationSaving(false); }
-  }, [city, groupSuggestionCity, onRequireLogin, peopleMapCityPool?.city, relocationCityDraft, relocationCompanyDraft, user?.id, user?.localCity, user?.relocationCity]);
+  }, [cachePeopleMapPool, city, groupSuggestionCity, onRequireLogin, peopleMapCityPool?.city, relocationCityDraft, relocationCompanyDraft, user?.id, user?.localCity, user?.relocationCity]);
 
   const loadMoreMapPeople = async () => {
     if (!peopleMapCityPool || peopleMapCityPool.nextOffset == null || peopleMapMoreBusy) return;
@@ -2030,16 +2171,21 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     setPeopleMapMoreBusy(true);
     try {
       const next = await getPeopleMapCityPool(pool.city, peopleMapCompany, pool.nextOffset ?? 0);
-      setPeopleMapCityPool((current) => current === pool ? {
+      const mergedPool = {
         ...next, people: [...pool.people, ...next.people.filter((person) => !pool.people.some((existing) => existing.id === person.id))],
-      } : current);
+      };
+      setPeopleMapCityPool((current) => current === pool ? mergedPool : current);
+      setPeopleMapLoadedPools((current) => ({ ...current, [normalizedCityKey(pool.city) || pool.city.trim().toLocaleLowerCase()]: mergedPool }));
     } catch (error) {
       Alert.alert("Could not load more people", error instanceof Error ? error.message : "Please try again.");
     } finally { setPeopleMapMoreBusy(false); }
   };
 
   const loadPeopleForMapViewport = useCallback(async (region: PeopleMapRegion) => {
-    if (!peopleMapOpen || !user?.id || peopleMapPlannerOpen || peopleMapOverview || region.latitudeDelta > 3 || region.longitudeDelta > 3) return;
+    // The footprint-aware pin layout intentionally zooms out for a dense
+    // city. Do not mistake that valid city-level viewport for a world view
+    // and skip loading the next area when the user pans there.
+    if (!peopleMapOpen || !user?.id || peopleMapPlannerOpen || peopleMapOverview || region.latitudeDelta > 5 || region.longitudeDelta > 5) return;
     // Keep an explicit company/school-only result set intact while the map
     // fits its multiple city centres.
     if (!peopleMapCityPool?.city && peopleMapCompany) return;
@@ -2048,22 +2194,59 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     peopleMapViewportKeyRef.current = viewportKey;
     const requestId = peopleMapViewportRequestRef.current + 1;
     peopleMapViewportRequestRef.current = requestId;
+    // This is a manual map movement. Preserve the visible viewport while the
+    // newly reached city is fetched and merged into the existing pin cache.
+    setPeopleMapFollowFocus(false);
     try {
-      const [address] = await Location.reverseGeocodeAsync({ latitude: region.latitude, longitude: region.longitude });
-      const city = String(address?.city || address?.subregion || "").trim();
-      const state = String(address?.region || "").trim();
-      if (!city) return;
-      const destination = normalizedLocationLabel(state ? `${city}, ${state}` : city);
-      if (!destination || normalizedCityKey(destination) === normalizedCityKey(peopleMapCityPool?.city || "")) return;
-      const pool = await getPeopleMapCityPool(destination, peopleMapCompany);
+      let reverseDestination = "";
+      try {
+        const [address] = await Location.reverseGeocodeAsync({ latitude: region.latitude, longitude: region.longitude });
+        const city = String(address?.city || address?.subregion || "").trim();
+        const state = String(address?.region || "").trim();
+        reverseDestination = normalizedLocationLabel(state ? `${city}, ${state}` : city);
+      } catch {
+        // Fall through to the member-city index below.
+      }
       if (peopleMapViewportRequestRef.current !== requestId) return;
-      setPeopleMapCityPool(pool);
-      setPeopleMapListOpen(false);
+      if (!peopleMapKnownCitiesRef.current.length) {
+        const overview = await getPeopleMapOverview();
+        peopleMapKnownCitiesRef.current = overview.people
+          .filter((person) => person.city && Number.isFinite(person.latitude) && Number.isFinite(person.longitude))
+          .map((person) => ({ city: person.city, latitude: person.latitude, longitude: person.longitude }));
+      }
+      const latitudeLimit = Math.max(.2, region.latitudeDelta * .58);
+      const longitudeLimit = Math.max(.2, region.longitudeDelta * .58);
+      const nearestVisibleCity = peopleMapKnownCitiesRef.current
+        .filter((candidate) => Math.abs(candidate.latitude - region.latitude) <= latitudeLimit && Math.abs(candidate.longitude - region.longitude) <= longitudeLimit)
+        .sort((left, right) => {
+          const leftDistance = Math.hypot(left.latitude - region.latitude, (left.longitude - region.longitude) * Math.cos(region.latitude * Math.PI / 180));
+          const rightDistance = Math.hypot(right.latitude - region.latitude, (right.longitude - region.longitude) * Math.cos(region.latitude * Math.PI / 180));
+          return leftDistance - rightDistance;
+        })[0]?.city || "";
+      // Try the geographic name first, then the nearest actual FairFares city
+      // that is visible in this viewport. A no-member city never replaces or
+      // clears the pins already on screen.
+      const destinations = [reverseDestination, nearestVisibleCity]
+        .map((value) => normalizedLocationLabel(value))
+        .filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
+      for (const destination of destinations) {
+        const cacheKey = normalizedCityKey(destination) || destination.trim().toLocaleLowerCase();
+        // This candidate is already attached; still try the next nearby city
+        // because reverse geocoding can return a broad metro label.
+        if (peopleMapLoadedPools[cacheKey]) continue;
+        const pool = await getPeopleMapCityPool(destination, peopleMapCompany);
+        if (peopleMapViewportRequestRef.current !== requestId) return;
+        if (!pool.people.length) continue;
+        // Cache-only: keep the user's pan and merge these new pins with every
+        // previously explored city rather than replacing anything.
+        cachePeopleMapPool(pool, false, false);
+        setPeopleMapListOpen(false);
+        return;
+      }
     } catch {
-      // The map remains usable if reverse geocoding is unavailable; a city can
-      // still be chosen directly from the search sheet.
+      // The current pins remain intact; the next pan can retry the city index.
     }
-  }, [peopleMapCityPool?.city, peopleMapCompany, peopleMapOpen, peopleMapOverview, peopleMapPlannerOpen, user?.id]);
+  }, [cachePeopleMapPool, peopleMapCityPool?.city, peopleMapCompany, peopleMapLoadedPools, peopleMapOpen, peopleMapOverview, peopleMapPlannerOpen, user?.id]);
 
   const closePeopleMap = useCallback(() => {
     // Invalidate reverse-geocoding and city-pool work started by the map before
@@ -2165,7 +2348,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       });
       onProfileUpdated(result.user);
       const mapPool = await getPeopleMapCityPool(destination, relocationCompanyDraft.trim());
-      setPeopleMapCityPool(mapPool);
+      setPeopleMapFollowFocus(true);
+      cachePeopleMapPool(mapPool, true);
       setRelocationPlannerOpen(false);
       setPeopleMapPlannerOpen(false);
     } catch (error) {
@@ -2173,7 +2357,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     } finally {
       setRelocationSaving(false);
     }
-  }, [onProfileUpdated, onRequireLogin, relocationCityDraft, relocationCompanyDraft, relocationMonthDraft, relocationReasonDraft, user?.id]);
+  }, [cachePeopleMapPool, onProfileUpdated, onRequireLogin, relocationCityDraft, relocationCompanyDraft, relocationMonthDraft, relocationReasonDraft, user?.id]);
 
   const chooseFeedCity = (value: string) => {
     const nextCity = normalizedLocationLabel(value);
@@ -2614,7 +2798,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     let preparedVideo: CommunityVideoFile | null = null;
     const hasQueuedVideo = form.media.some((item) => item.pendingVideo);
     let openedHousingMatches = false;
-    let matchRequest: { city: string; budget: string; area: string } | null = null;
+    let matchRequest: { city: string; budget: string; area: string; kind: "places" | "renters" | "roommates" } | null = null;
     setPublishing(true);
     try {
       // A video post remains private to its author until R2 verifies the
@@ -2684,7 +2868,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         }));
         void load(true);
       } else {
-        const shouldShowMatches = isNewHousingPost && ["NEED_PLACE", "NEED_ROOMMATE"].includes(form.category);
+        const shouldShowMatches = isNewHousingPost && ["NEED_PLACE", "NEED_ROOMMATE", "HAVE_PLACE"].includes(form.category);
         const matchCity = normalizedLocationLabel(listingCity);
         const matchBudget = form.details.budget.trim();
         const result = await createCommunityPost({ ...form, housingLocation, media, city: isNewHousingPost ? normalizedLocationLabel(listingCity) : groupSuggestionCity, title: nextTitle, body: nextBody, area: form.area.trim(), linkUrl: nextLinkUrl });
@@ -2692,7 +2876,12 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         if (result.user) onProfileUpdated(result.user);
         if (shouldShowMatches) {
           openedHousingMatches = true;
-          matchRequest = { city: matchCity, budget: matchBudget, area: form.area.trim() };
+          matchRequest = {
+            city: matchCity,
+            budget: matchBudget,
+            area: form.area.trim(),
+            kind: form.category === "HAVE_PLACE" ? "renters" : form.category === "NEED_ROOMMATE" ? "roommates" : "places",
+          };
         }
       }
       const emptyForm = emptyCommunityPostForm();
@@ -2706,7 +2895,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         // continuous animation keeps an interaction active indefinitely and
         // would prevent this lookup from ever starting.
         const request = matchRequest;
-        setTimeout(() => void findHousingMatches(request.city, request.budget, request.area), 280);
+        setTimeout(() => void findHousingMatches(request.city, request.budget, request.area, request.kind), 280);
       }
       if (!openedHousingMatches) Alert.alert(editingPostId ? "Post updated" : "Posted", editingPostId ? "Your changes are live." : "Your post is now live in Ask Community.");
       setEditingPostId("");
@@ -2981,14 +3170,29 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     }
   };
 
+  const referralLeadSuggestions = peopleSuggestions.filter((person) => Boolean(person.companyName?.trim()) || /same (company|school)/i.test(person.reason)).slice(0, 6);
   const renderCommunitySuggestions = () => suggestedCommunities.length ? (
-    <View style={[styles.inlineCommunities, isLight && styles.inlineCommunitiesLight]}>
-      <View style={styles.inlineCommunityHead}><View><Text style={styles.inlineCommunityEyebrow}>NEAR {groupSuggestionCity.split(",", 1)[0].toUpperCase()}</Text><Text style={styles.inlineCommunityTitle}>Join communities</Text></View><View style={styles.inlineCommunitySwipe}><Text style={styles.inlineCommunitySwipeText}>Swipe</Text><Text style={styles.inlineCommunitySwipeArrow}>→</Text></View></View>
+    <>
+    <View style={[styles.inlineCommunities, styles.inlineCommunitiesFeatured, isLight && styles.inlineCommunitiesLight]}>
+      <View style={styles.inlineCommunityHead}><View><Text style={styles.inlineCommunityEyebrow}>SUGGESTED · {groupSuggestionCity.split(",", 1)[0].toUpperCase()}</Text><Text style={styles.inlineCommunityTitle}>Join communities</Text></View><View style={styles.inlineCommunitySwipe}><Text style={styles.inlineCommunitySwipeText}>Swipe</Text><Text style={styles.inlineCommunitySwipeArrow}>→</Text></View></View>
       <Text style={styles.inlineCommunityBody}>Connect with local members and conversations near you.</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.inlineCommunityRail}>
-        {suggestedCommunities.map((group) => <View key={group.id} style={[styles.inlineCommunityCard, isLight && styles.inlineCommunityCardLight]}><UserAvatar photoUrl={group.photoUrl} style={styles.inlineCommunityPhoto} imageStyle={styles.inlineCommunityPhotoImage} fallback={<Text style={styles.inlineCommunityPhotoGlyph}>🏘️</Text>} /><Text style={styles.inlineCommunityName} numberOfLines={2}>{group.name}</Text><Text style={styles.inlineCommunityMeta} numberOfLines={1}>{group.area || group.suggestionCity || groupSuggestionCity}</Text><Text style={styles.inlineCommunityMembers}>{group.memberCount} members</Text><TouchableOpacity style={[styles.inlineJoinButton, group.joined && styles.inlineJoinedButton]} disabled={Boolean(groupBusyId)} accessibilityRole="button" accessibilityLabel={`${group.joined ? "Open" : "Join"} ${group.name}`} onPress={() => void joinSuggestedCommunity(group)}><Text style={[styles.inlineJoinText, group.joined && styles.inlineJoinedText]}>{groupBusyId === group.id ? "…" : group.joined ? "Open" : "Join"}</Text></TouchableOpacity></View>)}
+        {suggestedCommunities.map((group) => <View key={group.id} style={[styles.inlineCommunityCard, styles.inlineCommunityCardFeatured, isLight && styles.inlineCommunityCardLight]}><UserAvatar photoUrl={group.photoUrl} style={styles.inlineCommunityPhoto} imageStyle={styles.inlineCommunityPhotoImage} fallback={<Text style={styles.inlineCommunityPhotoGlyph}>🏘️</Text>} /><Text style={styles.inlineCommunityName} numberOfLines={2}>{group.name}</Text><Text style={styles.inlineCommunityMeta} numberOfLines={1}>{group.area || group.suggestionCity || groupSuggestionCity}</Text><Text style={styles.inlineCommunityMembers}>{group.memberCount} members</Text><TouchableOpacity style={[styles.inlineJoinButton, group.joined && styles.inlineJoinedButton]} disabled={Boolean(groupBusyId)} accessibilityRole="button" accessibilityLabel={`${group.joined ? "Open" : "Join"} ${group.name}`} onPress={() => void joinSuggestedCommunity(group)}><Text style={[styles.inlineJoinText, group.joined && styles.inlineJoinedText]}>{groupBusyId === group.id ? "…" : group.joined ? "Open" : "Join"}</Text></TouchableOpacity></View>)}
       </ScrollView>
     </View>
+    {referralLeadSuggestions.length ? <View style={[styles.referralLeads, isLight && styles.referralLeadsLight]}>
+      <View style={styles.referralLeadsHead}><View><Text style={styles.inlineCommunityEyebrow}>YOUR NETWORK</Text><Text style={styles.referralLeadsTitle}>Ask for leads</Text></View><Text style={styles.referralLeadsHint}>Swipe →</Text></View>
+      <Text style={styles.referralLeadsBody}>Find people who may help with a referral or local advice.</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.referralLeadsRail}>
+        {referralLeadSuggestions.map((person) => <View key={`lead-${person.id}`} style={[styles.referralLeadCard, isLight && styles.referralLeadCardLight]}>
+          <UserAvatar photoUrl={person.photoUrl} style={styles.referralLeadAvatar} imageStyle={styles.referralLeadAvatarImage} fallback={<Text style={styles.referralLeadInitials}>{initials(person.name)}</Text>} />
+          <Text style={styles.referralLeadName} numberOfLines={1}>{person.name}</Text>
+          <Text style={styles.referralLeadReason} numberOfLines={1}>{person.companyName ? `Works at ${person.companyName}` : person.reason}</Text>
+          <TouchableOpacity style={styles.referralLeadAsk} onPress={() => onOpenUserChat(person.id)} accessibilityRole="button" accessibilityLabel={`Ask ${person.name} for a lead`}><Text style={styles.referralLeadAskText}>Ask</Text></TouchableOpacity>
+        </View>)}
+      </ScrollView>
+    </View> : null}
+    </>
   ) : null;
 
   const communityInsertIndex = Math.min(3, posts.length - 1);
@@ -3218,6 +3422,22 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
 
   return <View style={styles.screen}>
     {expandedReactionTarget && !detail ? <Pressable style={styles.reactionDismissLayer} onPress={() => { reactionLongPressTarget.current = ""; setExpandedReactionTarget(""); }} accessibilityLabel="Close reactions" /> : null}
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.pullRentalPromo,
+        {
+          top: safeAreaInsets.top + 8,
+          opacity: pullReveal.interpolate({ inputRange: [0, 46, 130], outputRange: [0, 0.82, 1], extrapolate: "clamp" }),
+          transform: [{ translateY: pullReveal.interpolate({ inputRange: [0, 46, 130], outputRange: [22, 10, 0], extrapolate: "clamp" }) }, { scale: pullReveal.interpolate({ inputRange: [0, 46, 130], outputRange: [0.94, 0.97, 1], extrapolate: "clamp" }) }],
+        },
+      ]}
+      accessibilityElementsHidden
+    >
+      <Text style={styles.pullRentalPromoScript}>Rent a car</Text>
+      <Text style={styles.pullRentalPromoOffer}>from $25/day</Text>
+      <Text style={styles.pullRentalPromoTerms}>Taxes & fees may apply</Text>
+    </Animated.View>
     <Animated.FlatList
       data={loading ? [] : feedRows}
       keyExtractor={(item) => item.key}
@@ -3230,23 +3450,19 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       removeClippedSubviews={Platform.OS === "android"}
       onViewableItemsChanged={onFeedViewableItemsChanged}
       viewabilityConfig={feedVideoViewabilityConfig}
-      contentContainerStyle={[styles.content, isLight && styles.contentLight, { maxWidth: layout.contentMaxWidth, paddingBottom: layout.navClearance }]}
-      alwaysBounceVertical
+      {...askPullResponder.panHandlers}
+      contentContainerStyle={[styles.content, isLight && styles.contentLight, { maxWidth: layout.contentMaxWidth, paddingTop: safeAreaInsets.top + 12, paddingBottom: layout.navClearance }]}
+      bounces={false}
+      alwaysBounceVertical={false}
       scrollEventThrottle={16}
-      onScroll={Animated.event(
-        [{ nativeEvent: { contentOffset: { y: pullOffset } } }],
-        {
-          useNativeDriver: true,
-          listener: (event: { nativeEvent: { contentOffset: { y: number } } }) => handleFeedScroll(event.nativeEvent.contentOffset.y),
-        }
-      )}
+      onScroll={(event) => handleFeedScroll(event.nativeEvent.contentOffset.y)}
       refreshControl={<RefreshControl refreshing={refreshing} tintColor={theme.colors.brand} onRefresh={() => { setRefreshing(true); setActionNoticeRefreshKey((current) => current + 1); void load(true); }} />}
       ListHeaderComponent={<>
       <Animated.View
         style={[styles.heroPosterFrame, {
           opacity: heroEntrance.interpolate({ inputRange: [0, 0.45, 1], outputRange: [0.25, 0.9, 1] }),
           transform: [{
-            translateY: pullOffset.interpolate({ inputRange: [-140, 0], outputRange: [54, 0], extrapolate: "clamp" })
+            translateY: askLogoPull
           }, {
             translateY: heroEntrance.interpolate({ inputRange: [0, 1], outputRange: [64, 0] })
           }]
@@ -3260,68 +3476,59 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         <TactilePressable style={[styles.composerPrompt, isLight && styles.composerPromptLight]} onPress={openComposer} accessibilityRole="button" accessibilityLabel="Write a community post"><Text style={[styles.composerPromptText, isLight && styles.textSecondaryLight]}>Write something…</Text></TactilePressable>
         <TactilePressable style={styles.composerAsk} onPress={openComposer} pressScale={0.94} accessibilityRole="button" accessibilityLabel="Ask community"><Text style={styles.composerAskText}>＋ Ask</Text></TactilePressable>
       </View>
-      <View style={styles.popularTopicsSection}><View style={styles.sectionRow}><Text style={[styles.sectionTitle, isLight && styles.textPrimaryLight]}>Popular topics</Text><TouchableOpacity onPress={() => { setSelectedGroup(""); setCategory("ALL"); }}><Text style={styles.manageLink}>View all  ›</Text></TouchableOpacity></View><View style={styles.topicGrid}>{popularTopics.map((item) => <TactilePressable accessibilityRole="button" accessibilityLabel={`${item.title}. ${item.subtitle}`} key={item.value} pressScale={0.94} style={[styles.topicCard, isLight && styles.topicCardLight, !isLight && styles.topicCardDark, category === item.value && styles.topicSelected]} onPress={() => { if (item.value === "HOUSING") { onOpenHousing(); return; } if (item.value === "RIDES") { onOpenRides(); return; } if (item.value === "RENTALS") { onOpenRentalCars(); return; } setSelectedGroup(""); setCategory(item.value); }}><View style={styles.topicInlineLabel}><Text style={[styles.topicInlineIcon, { fontSize: topicIconSize, lineHeight: topicIconSize + 4 }]}>{item.value === "HOUSING" ? "🏠" : item.value === "RIDES" ? "🚙" : item.value === "RENTALS" ? "🚕" : "💬"}</Text><Text style={[styles.topicTitle, { fontSize: topicLabelSize }, category === item.value && styles.topicTitleSelected]} numberOfLines={1}>{item.title}</Text></View></TactilePressable>)}</View></View>
-      <View style={[styles.feedControls, isLight && styles.feedControlsLight]}><TouchableOpacity style={styles.feedLocationButton} onPress={() => { setCityDraft(groupSuggestionCity); setCityPickerOpen(true); }} accessibilityRole="button" accessibilityLabel={groupSuggestionCity ? `Change feed city. Currently ${groupSuggestionCity}` : "Choose a feed city or use current location"}><View><Text style={[styles.relevanceTitle, isLight && styles.textPrimaryLight]}>{groupSuggestionCity ? `Near ${groupSuggestionCity.split(",", 1)[0]}` : "Choose your location"} <Text style={styles.cityChevron}>⌄</Text></Text><Text style={[styles.relevanceSubtitle, isLight && styles.textSecondaryLight]}>{category !== "ALL" ? categoryLabels[category] : locationResolving && !groupSuggestionCity ? "Finding your current city…" : groupSuggestionCity ? "Current-city posts and listings · Tap to change" : "Use current location or choose a city"}</Text></View></TouchableOpacity><TouchableOpacity style={styles.filterButton} onPress={() => { setQuery(""); setAppliedQuery(""); setSelectedGroup(""); setCategory("ALL"); }} accessibilityRole="button" accessibilityLabel="Reset feed filters"><Text style={[styles.filterIcon, isLight && styles.textBodyLight]}>☷</Text></TouchableOpacity></View>
-      <View style={[styles.peopleDiscoveryTeaser, isLight ? styles.peopleDiscoveryTeaserLight : styles.peopleDiscoveryTeaserDark]}>
-        <View style={styles.peopleDiscoveryTeaserTop}>
-          <View style={styles.peopleDiscoveryTeaserAvatars}>
-            {peopleDiscoveryMembers.slice(0, 2).map((member, index) => <TouchableOpacity key={`teaser-${member.id}-${member.tag}`} style={[styles.peopleDiscoveryTeaserAvatarWrap, index > 0 && styles.peopleDiscoveryTeaserAvatarOverlap]} onPress={() => openMemberProfile({ id: member.id, name: member.name, photoUrl: member.photoUrl })} accessibilityRole="button" accessibilityLabel={`View ${member.name}'s profile`}>
-              <UserAvatar photoUrl={member.photoUrl} style={styles.peopleDiscoveryTeaserAvatar} imageStyle={styles.peopleDiscoveryTeaserAvatarImage} fallback={<Text style={styles.peopleDiscoveryTeaserInitials}>{initials(member.name)}</Text>} />
-            </TouchableOpacity>)}
-            {peopleDiscoveryMembers.length > 2 ? <View style={styles.peopleDiscoveryTeaserMore}><Text style={styles.peopleDiscoveryTeaserMoreText}>+{peopleDiscoveryMembers.length - 2}</Text></View> : null}
-            {!peopleDiscoveryMembers.length ? <View style={styles.peopleDiscoveryTeaserAvatarWrap}><Text style={styles.peopleDiscoveryTeaserInitials}>✦</Text></View> : null}
+      <View style={styles.popularTopicsSection}><View style={styles.sectionRow}><Text style={[styles.sectionTitle, isLight && styles.textPrimaryLight]}>Popular topics</Text><TouchableOpacity onPress={() => { setSelectedGroup(""); setCategory("ALL"); }}><Text style={styles.manageLink}>View all  ›</Text></TouchableOpacity></View><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.topicGrid, styles.topicGridOffset]}>{popularTopics.map((item) => <TactilePressable accessibilityRole="button" accessibilityLabel={`${item.title}. ${item.subtitle}`} key={item.value} pressScale={0.94} style={[styles.topicCard, styles.topicCardHorizontal, isLight && styles.topicCardLight, !isLight && styles.topicCardDark, category === item.value && styles.topicSelected]} onPress={() => { if (item.value === "HOUSING") { onOpenHousing(); return; } if (item.value === "RIDES") { onOpenRides(); return; } if (item.value === "RENTALS") { onOpenRentalCars(); return; } }}><View style={[styles.topicInlineLabel, styles.topicInlineLabelHorizontal]}><Text style={[styles.topicInlineIcon, styles.topicInlineIconHorizontal, { fontSize: topicIconSize, lineHeight: topicIconSize + 4 }]}>{item.value === "HOUSING" ? "🏠" : item.value === "RIDES" ? "🚙" : "🚕"}</Text><Text style={[styles.topicTitle, styles.topicTitleHorizontal, { fontSize: topicLabelSize }, category === item.value && styles.topicTitleSelected]} numberOfLines={1}>{item.title}</Text></View></TactilePressable>)}</ScrollView></View>
+      <View style={[styles.feedControls, styles.feedControlsCompact, isLight && styles.feedControlsLight]}><TouchableOpacity style={[styles.feedLocationButton, styles.feedLocationButtonCompact]} onPress={() => { setCityDraft(groupSuggestionCity); setCityPickerOpen(true); }} accessibilityRole="button" accessibilityLabel={groupSuggestionCity ? `Change feed city. Currently ${groupSuggestionCity}` : "Choose a feed city or use current location"}><View><Text style={[styles.relevanceTitle, styles.relevanceTitleCompact, isLight && styles.textPrimaryLight]}>{groupSuggestionCity ? groupSuggestionCity.split(",", 1)[0] : "Choose your location"} <Text style={styles.cityChevron}>⌄</Text></Text><Text style={[styles.relevanceSubtitle, isLight && styles.textSecondaryLight]}>{category !== "ALL" ? categoryLabels[category] : locationResolving && !groupSuggestionCity ? "Finding your current city…" : groupSuggestionCity ? "Local posts" : "Use current location or choose a city"}</Text></View></TouchableOpacity></View>
+      <TouchableOpacity style={styles.peopleDiscoveryTeaser} onPress={() => void openPeopleMap()} activeOpacity={0.88} accessibilityRole="button" accessibilityLabel="Explore People Map">
+        <View pointerEvents="none" style={styles.peopleDiscoverySheen}>{peopleDiscoverySheenStops.map((color, index) => <View key={`people-map-sheen-${index}`} style={[styles.peopleDiscoverySheenStop, { backgroundColor: color }]} />)}</View>
+        <View style={styles.peopleDiscoveryIntro}>
+          <View style={styles.peopleDiscoveryCopy}>
+            <Text style={styles.peopleDiscoveryCardEyebrow}>YOUR NETWORK</Text>
+            <Text style={styles.peopleDiscoveryHeading}>FIND.</Text>
+            <Text style={styles.peopleDiscoveryDescription}>Coworkers · Mutual friends · Same area</Text>
           </View>
-          <View style={styles.peopleDiscoveryTeaserCopy}>
-            <Text style={styles.peopleDiscoveryTeaserEyebrow}>YOUR NETWORK</Text>
-            <PeopleDiscoveryRotatingMessage isLight={isLight} />
+          <View pointerEvents="none" style={styles.peopleDiscoveryMapArt}>
+            {peopleDiscoveryMembers.slice(0, 2).map((member, index) => <UserAvatar key={`map-art-${member.id}-${member.tag}`} photoUrl={member.photoUrl} style={[styles.peopleDiscoveryMapPerson, styles[`peopleDiscoveryMapPerson${index}` as "peopleDiscoveryMapPerson0" | "peopleDiscoveryMapPerson1"]]} imageStyle={styles.peopleDiscoveryMapPersonImage} fallback={<Text style={styles.peopleDiscoveryMapPersonInitials}>{initials(member.name)}</Text>} />)}
+            {peopleDiscoveryPrimaryTags.length ? <View style={styles.peopleDiscoveryReason}>{peopleDiscoveryPrimaryTags.map((tag) => <View key={tag} style={styles.peopleDiscoveryReasonPill}><Text style={styles.peopleDiscoveryReasonText}>{tag}</Text></View>)}</View> : null}
           </View>
         </View>
-        <View style={styles.peopleDiscoveryTeaserActions}>
-          <TouchableOpacity style={styles.peopleDiscoveryTeaserMapAction} onPress={() => void openPeopleMap()} accessibilityRole="button" accessibilityLabel="Open the people map"><Image source={appAssets.carpoolStepMapPin} style={styles.peopleDiscoveryTeaserMapActionIcon} resizeMode="contain" /><Text style={styles.peopleDiscoveryTeaserMapActionText}>Open people map</Text><Text style={styles.peopleDiscoveryTeaserMapActionArrow}>›</Text></TouchableOpacity>
-        </View>
-      </View>
+        <View style={styles.peopleDiscoveryDivider} />
+        <View style={styles.peopleDiscoveryAction}><Text style={styles.peopleDiscoveryActionIcon}>⌾</Text><Text style={styles.peopleDiscoveryActionText}>Explore People Map</Text><Text style={styles.peopleDiscoveryActionArrow}>›</Text></View>
+      </TouchableOpacity>
       </>}
       ListEmptyComponent={loading ? <ActivityIndicator style={styles.loader} color={theme.colors.brand} size="large" /> : null}
       ListFooterComponent={selectedGroup && localHasMore ? renderLocalMore() : null}
     />
-    {actionNotice ? <View pointerEvents="box-none" style={[styles.actionNoticeOverlay, { bottom: layout.navClearance + (housingMatches.length && !housingMatchesOpen ? 58 : 8) }]}>
+    {actionNotice && (!housingMatches.length || housingMatchesOpen || deferHousingMatchPill) ? <Animated.View pointerEvents="box-none" style={[styles.actionNoticeOverlay, { bottom: notificationDockBottom }]}>
       <Animated.View style={[styles.actionNotice, isLight ? styles.actionNoticeLight : styles.actionNoticeDark, {
-        height: actionNoticeMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 62] }),
+        height: actionNoticeMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 42] }),
         opacity: actionNoticeMotion,
         transform: [{ translateY: actionNoticeMotion.interpolate({ inputRange: [0, 1], outputRange: [16, 0] }) }, { scale: actionNoticeMotion.interpolate({ inputRange: [0, 1], outputRange: [0.97, 1] }) }],
       }]} accessibilityRole="alert">
-        <View pointerEvents="none" style={styles.actionNoticeAccent} />
-        <View style={styles.actionNoticeIcon}><Text style={styles.actionNoticeIconText}>{actionNotice.icon}</Text></View>
-        <View style={styles.actionNoticeCopy}>
-          <Text style={[styles.actionNoticeTitle, isLight ? styles.textPrimaryLight : styles.actionNoticeTitleDark]} numberOfLines={1}>{actionNotice.title}</Text>
-          <Text style={[styles.actionNoticeBody, isLight ? styles.textSecondaryLight : styles.actionNoticeBodyDark]} numberOfLines={1}>{actionNotice.body}</Text>
-        </View>
-        <View style={styles.actionNoticeActions}>
-          <TouchableOpacity
-            style={styles.actionNoticeButton}
-            onPress={() => actionNotice.action === "rental"
+        <TouchableOpacity
+          style={styles.actionNoticeTap}
+          onPress={() => actionNotice.action === "rental"
                 ? onOpenRentalBooking(actionNotice.bookingId || "", actionNotice.rentalAction)
                 : actionNotice.action === "housing"
                 ? actionNotice.housingInquiryUserId
                   ? onOpenUserChat(actionNotice.housingInquiryUserId)
                   : onOpenHousing(actionNotice.housingPostId)
                 : onOpenRides(actionNotice.action === "ride-request" ? "requests" : "activity", actionNotice.rideId)}
-            accessibilityRole="button"
-            accessibilityLabel={actionNotice.actionLabel}
-          >
-            <Text style={styles.actionNoticeButtonText}>{actionNotice.actionLabel}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.actionNoticeClose} onPress={() => dismissActionNotice(actionNotice.id)} accessibilityRole="button" accessibilityLabel="Dismiss update"><Text style={styles.actionNoticeCloseText}>×</Text></TouchableOpacity>
-        </View>
+          accessibilityRole="button"
+          accessibilityLabel={actionNotice.actionLabel}
+        >
+          <View style={styles.actionNoticeIcon}><Text style={styles.actionNoticeIconText}>{actionNotice.icon}</Text></View>
+          <Text style={[styles.actionNoticeTitle, isLight ? styles.textPrimaryLight : styles.actionNoticeTitleDark]} numberOfLines={1}>{actionNotice.title}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.actionNoticeClose} onPress={() => dismissActionNotice(actionNotice.id)} accessibilityRole="button" accessibilityLabel="Dismiss update"><Text style={styles.actionNoticeCloseText}>×</Text></TouchableOpacity>
       </Animated.View>
-    </View> : null}
-    {!housingMatchesOpen && housingMatches.length ? <View pointerEvents="box-none" style={[styles.housingMatchesResumeOverlay, { bottom: layout.navClearance + 8 }]}>
+    </Animated.View> : null}
+    {!housingMatchesOpen && housingMatches.length && !deferHousingMatchPill ? <Animated.View pointerEvents="box-none" style={[styles.housingMatchesResumeOverlay, { bottom: notificationDockBottom }]}>
       <TouchableOpacity style={styles.housingMatchesResume} onPress={() => { setExpandedHousingMatchId(""); setHousingMatchesOpen(true); }} accessibilityRole="button" accessibilityLabel={`View ${housingMatches.length} matching ${housingMatches.length === 1 ? housingMatchSingularLabel : housingMatchLabel}${housingMatchCity ? ` in ${housingMatchCity}` : ""}`}>
         <Text style={styles.housingMatchesResumeIcon}>{housingMatchKind === "roommates" ? "🧑‍🤝‍🧑" : housingMatchKind === "renters" ? "🙋" : "🏠"}</Text>
-        <Text style={styles.housingMatchesResumeText} numberOfLines={1}>{housingMatches.length} matching {housingMatches.length === 1 ? housingMatchSingularLabel : housingMatchLabel}{housingMatchCity ? ` in ${housingMatchCity}` : ""}</Text>
+        <Text style={styles.housingMatchesResumeText} numberOfLines={1}>{housingMatches.length} {housingMatchPillLabel}{housingMatchCity ? ` in ${housingMatchCity}` : ""}</Text>
         <Text style={styles.housingMatchesResumeAction}>View ›</Text>
       </TouchableOpacity>
-    </View> : null}
+    </Animated.View> : null}
     <Modal visible={housingMatchesOpen} transparent animationType="slide" onRequestClose={closeHousingMatches}>
       <View style={styles.housingMatchBackdrop}>
         <View style={styles.housingMatchSheet}>
@@ -3377,22 +3584,25 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     </Modal>
 
     <Modal visible={peopleMapOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={closePeopleMap} onDismiss={handlePeopleMapDismiss}>
-      <View style={[styles.peopleMapScreen, isLight && styles.peopleMapScreenLight]}>
+      <KeyboardAvoidingView style={[styles.peopleMapScreen, isLight && styles.peopleMapScreenLight]} behavior={Platform.OS === "ios" ? "padding" : undefined}>
           <View style={styles.peopleMapHeader}>
           <View pointerEvents="none" style={styles.peopleMapHeaderScene}><View style={styles.peopleMapHeaderHillOne} /><View style={styles.peopleMapHeaderHillTwo} /><View style={styles.peopleMapHeaderTreeOne} /><View style={styles.peopleMapHeaderTreeTwo} /><View style={styles.peopleMapHeaderHome} /></View>
-          <View style={styles.peopleMapHeaderCopy}><Text style={styles.peopleMapEyebrow}>FRIENDS MAP</Text><Text style={[styles.peopleMapTitle, isLight && styles.textPrimaryLight]}>People map</Text><Text style={[styles.peopleMapSubtitle, isLight && styles.textSecondaryLight]}>City-level only · never live locations</Text>{peopleMapSavedProfileContext ? <TouchableOpacity style={styles.peopleMapSavedProfile} onPress={() => { setRelocationCityDraft(peopleMapSavedLocation); setMovingCityDraft(user?.relocationCity || ""); setPeopleMapSetupStep(1); setPeopleMapSetupOpen(true); }} accessibilityRole="button" accessibilityLabel="Edit saved city and company or school"><Text style={styles.peopleMapSavedProfileText} numberOfLines={1}>You: {peopleMapSavedProfileContext}</Text><Text style={styles.peopleMapSavedProfileEdit}>Edit</Text></TouchableOpacity> : null}</View>
+          <View style={styles.peopleMapHeaderCopy}><Text style={[styles.peopleMapTitle, isLight && styles.textPrimaryLight]}>People map</Text><Text style={[styles.peopleMapSubtitle, isLight && styles.textSecondaryLight]}>Find a place. Get referrals. Meet people in your next city.</Text>{peopleMapSavedProfileContext ? <TouchableOpacity style={styles.peopleMapSavedProfile} onPress={() => { setRelocationCityDraft(peopleMapSavedLocation); setMovingCityDraft(user?.relocationCity || ""); setPeopleMapSetupStep(1); setPeopleMapSetupOpen(true); }} accessibilityRole="button" accessibilityLabel="Edit saved city and company or school"><Text style={styles.peopleMapSavedProfileText} numberOfLines={1}>You: {peopleMapSavedProfileContext}</Text><Text style={styles.peopleMapSavedProfileEdit}>Edit</Text></TouchableOpacity> : null}</View>
           <TouchableOpacity style={styles.peopleMapClose} onPress={closePeopleMap} accessibilityRole="button" accessibilityLabel="Close friends map"><Text style={styles.peopleMapCloseText}>×</Text></TouchableOpacity>
         </View>
         <View style={styles.peopleMapCanvas}>
-          <PeopleMap onRegionChangeComplete={loadPeopleForMapViewport} onAreaPress={(selectedCity) => { const appliedCompany = peopleMapCompany; void getPeopleMapCityPool(selectedCity, appliedCompany).then((pool) => { setPeopleMapCityPool(pool); setPeopleMapOverview(false); setPeopleMapCompany(appliedCompany); setPeopleMapListOpen(false); }).catch(() => Alert.alert("Could not load city", "Please try again.")); }} onMemberPress={(member) => member.isViewer ? undefined : member.isExternalContact || member.source === "EXTERNAL_CONTACT" ? openMapContactInvite(member) : openMapMemberProfile({ id: member.id, name: member.name, photoUrl: member.photoUrl })} members={peopleMapMembers} focus={peopleMapCityPool?.city ? peopleMapCityPool : peopleMapInitialFocus || gasPreviewCoordinates} focusSelected={Boolean(peopleMapCityPool?.city)} />
+          <PeopleMap onRegionChangeComplete={loadPeopleForMapViewport} onUserPanStart={() => setPeopleMapFollowFocus(false)} onAreaPress={(selectedCity) => { const appliedCompany = peopleMapCompany; const cacheKey = normalizedCityKey(selectedCity) || selectedCity.trim().toLocaleLowerCase(); const cachedPool = peopleMapLoadedPools[cacheKey]; if (cachedPool) { setPeopleMapFollowFocus(true); setPeopleMapCityPool(cachedPool); setPeopleMapOverview(false); setPeopleMapListOpen(false); return; } void getPeopleMapCityPool(selectedCity, appliedCompany).then((pool) => { setPeopleMapFollowFocus(true); cachePeopleMapPool(pool); setPeopleMapOverview(false); setPeopleMapCompany(appliedCompany); setPeopleMapListOpen(false); }).catch(() => Alert.alert("Could not load city", "Please try again.")); }} onMemberPress={(member) => member.isViewer ? undefined : member.isExternalContact || member.source === "EXTERNAL_CONTACT" ? openMapContactInvite(member) : openMapMemberProfile({ id: member.id, name: member.name, photoUrl: member.photoUrl })} members={peopleMapMembers} focus={peopleMapCityPool?.city ? peopleMapCityPool : peopleMapInitialFocus || gasPreviewCoordinates} focusSelected={Boolean(peopleMapCityPool?.city)} followFocus={peopleMapFollowFocus} />
           {peopleMapSetupOpen ? <View style={styles.peopleMapSetupOverlay}>
             <View style={styles.peopleMapSetupCard}>
               <Text style={styles.peopleMapSetupEyebrow}>YOUR PEOPLE · {peopleMapSetupStep} OF 2</Text>
               <Text style={styles.peopleMapSetupTitle}>{peopleMapSetupStep === 1 ? "Where are you based?" : "Are you moving soon?"}</Text>
               <Text style={styles.peopleMapSetupCopy}>{peopleMapSetupStep === 1 ? "Add the basics to find people with something in common." : "Optional — add a destination so relevant people can find you."}</Text>
-              {peopleMapSetupStep === 1 ? <><TextInput style={styles.peopleMapSetupInput} value={relocationCityDraft} onChangeText={setRelocationCityDraft} onFocus={() => setPeopleMapCityInputFocused(true)} placeholder="City, e.g. Denver, CO" placeholderTextColor="#78908a" autoCapitalize="words" accessibilityLabel="Current city" /><TextInput style={styles.peopleMapSetupInput} value={relocationCompanyDraft} onChangeText={setRelocationCompanyDraft} placeholder="Job or school (optional)" placeholderTextColor="#78908a" autoCapitalize="words" accessibilityLabel="Job or school" /></> : <TextInput style={styles.peopleMapSetupInput} value={movingCityDraft} onChangeText={setMovingCityDraft} onFocus={() => setPeopleMapCityInputFocused(true)} placeholder="Moving to, e.g. Parker, CO" placeholderTextColor="#78908a" autoCapitalize="words" accessibilityLabel="Moving to city" />}
+              {peopleMapSetupStep === 1 ? <><TextInput style={styles.peopleMapSetupInput} value={relocationCityDraft} onChangeText={setRelocationCityDraft} onFocus={() => setPeopleMapCityInputFocused(true)} placeholder="City, e.g. Denver, CO" placeholderTextColor="#78908a" autoCapitalize="words" accessibilityLabel="Current city" />
+                {relocationCityOptions.slice(0, 2).map((option) => <TouchableOpacity key={option} style={styles.peopleMapSetupOption} onPress={() => { setRelocationCityDraft(option); setRelocationCityOptions([]); }} accessibilityRole="button" accessibilityLabel={`Choose ${option}`}><Text style={styles.peopleMapSetupOptionText}>{option}</Text><Text style={styles.peopleMapSetupOptionArrow}>›</Text></TouchableOpacity>)}
+                <TextInput style={styles.peopleMapSetupInput} value={relocationCompanyDraft} onChangeText={setRelocationCompanyDraft} onFocus={() => setPeopleMapCompanyInputFocused(true)} onBlur={() => setPeopleMapCompanyInputFocused(false)} placeholder="Job or school (optional)" placeholderTextColor="#78908a" autoCapitalize="words" accessibilityLabel="Job or school" />
+                {peopleMapCompanyOptions.map((option) => <TouchableOpacity key={`setup-company-${option}`} style={styles.peopleMapSetupOption} onPress={() => { setRelocationCompanyDraft(option); setPeopleMapCompanyOptions([]); }} accessibilityRole="button" accessibilityLabel={`Choose ${option}`}><Text style={styles.peopleMapSetupOptionText}>{option}</Text><Text style={styles.peopleMapSetupOptionArrow}>›</Text></TouchableOpacity>)}</> : <><TextInput style={styles.peopleMapSetupInput} value={movingCityDraft} onChangeText={setMovingCityDraft} onFocus={() => setPeopleMapCityInputFocused(true)} placeholder="Moving to, e.g. Parker, CO" placeholderTextColor="#78908a" autoCapitalize="words" accessibilityLabel="Moving to city" />
+                {relocationCityOptions.slice(0, 2).map((option) => <TouchableOpacity key={option} style={styles.peopleMapSetupOption} onPress={() => { setMovingCityDraft(option); setRelocationCityOptions([]); }} accessibilityRole="button" accessibilityLabel={`Choose ${option}`}><Text style={styles.peopleMapSetupOptionText}>{option}</Text><Text style={styles.peopleMapSetupOptionArrow}>›</Text></TouchableOpacity>)}</>}
               {relocationCityOptionsLoading ? <ActivityIndicator size="small" color={theme.colors.brand} style={{ marginTop: 8 }} /> : null}
-              {relocationCityOptions.slice(0, 2).map((option) => <TouchableOpacity key={option} style={styles.peopleMapSetupOption} onPress={() => { if (peopleMapSetupStep === 2) setMovingCityDraft(option); else setRelocationCityDraft(option); setRelocationCityOptions([]); }} accessibilityRole="button" accessibilityLabel={`Choose ${option}`}><Text style={styles.peopleMapSetupOptionText}>{option}</Text><Text style={styles.peopleMapSetupOptionArrow}>›</Text></TouchableOpacity>)}
               <TouchableOpacity style={[styles.peopleMapSetupAction, relocationSaving && styles.disabled]} onPress={() => void savePeopleMapSetup()} disabled={relocationSaving} accessibilityRole="button" accessibilityLabel={peopleMapSetupStep === 1 ? "Continue to moving question" : "Save and open people map"}><Text style={styles.peopleMapSetupActionText}>{relocationSaving ? "Saving…" : peopleMapSetupStep === 1 ? "Continue" : movingCityDraft.trim() ? "Save & open map" : "Not moving right now"}</Text><Text style={styles.peopleMapSetupActionArrow}>›</Text></TouchableOpacity>
             </View>
           </View> : null}
@@ -3469,6 +3679,9 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
                   returnKeyType="search"
                   accessibilityLabel="Area"
                 />
+                {relocationCityOptions.length ? <View style={styles.peopleMapInlineFieldSuggestions}>
+                  {relocationCityOptions.slice(0, 3).map((option) => <TouchableOpacity key={`city-${option}`} style={styles.peopleMapInlineSuggestion} onPress={() => { setRelocationCityDraft(option); setRelocationCityOptions([]); }} accessibilityRole="button" accessibilityLabel={`Choose area ${option}`}><Text style={styles.peopleMapInlineSuggestionIcon}>⌖</Text><Text style={styles.peopleMapInlineSuggestionText} numberOfLines={1}>{option}</Text></TouchableOpacity>)}
+                </View> : null}
               </View>
               <View style={styles.peopleMapInlineField}>
               <TextInput
@@ -3487,12 +3700,11 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
                 returnKeyType="search"
                 accessibilityLabel="Job or school"
               />
+              {peopleMapCompanyOptions.length ? <View style={styles.peopleMapInlineFieldSuggestions}>
+                {peopleMapCompanyOptions.map((option) => <TouchableOpacity key={`company-${option}`} style={styles.peopleMapInlineSuggestion} onPress={() => { setRelocationCompanyDraft(option); setPeopleMapCompanyOptions([]); }} accessibilityRole="button" accessibilityLabel={`Choose company or school ${option}`}><Text style={styles.peopleMapInlineSuggestionIcon}>▣</Text><Text style={styles.peopleMapInlineSuggestionText} numberOfLines={1}>{option}</Text></TouchableOpacity>)}
+              </View> : null}
             </View>
             </View>
-            {(relocationCityOptions.length || peopleMapCompanyOptions.length) ? <View style={styles.peopleMapInlineSuggestions}>
-              {relocationCityOptions.slice(0, 3).map((option) => <TouchableOpacity key={`city-${option}`} style={styles.peopleMapInlineSuggestion} onPress={() => { setRelocationCityDraft(option); setRelocationCityOptions([]); }} accessibilityRole="button" accessibilityLabel={`Choose area ${option}`}><Text style={styles.peopleMapInlineSuggestionIcon}>⌖</Text><Text style={styles.peopleMapInlineSuggestionText} numberOfLines={1}>{option}</Text></TouchableOpacity>)}
-              {peopleMapCompanyOptions.map((option) => <TouchableOpacity key={`company-${option}`} style={styles.peopleMapInlineSuggestion} onPress={() => { setRelocationCompanyDraft(option); setPeopleMapCompanyOptions([]); }} accessibilityRole="button" accessibilityLabel={`Choose company or school ${option}`}><Text style={styles.peopleMapInlineSuggestionIcon}>▣</Text><Text style={styles.peopleMapInlineSuggestionText} numberOfLines={1}>{option}</Text></TouchableOpacity>)}
-            </View> : null}
             <View style={styles.peopleMapInlineActionRow}>
               <View style={styles.peopleMapInlineChips}>
               {([['NEED_PLACE', 'Need place'], ['NEED_ROOMMATE', 'Roommate'], ['HAVE_PLACE', 'Have place']] as const).map(([value, label]) => <TouchableOpacity key={value} style={[styles.peopleMapInlineChip, peopleMapHousingFilter === value && styles.peopleMapInlineChipSelected]} onPress={() => setPeopleMapHousingFilter((current) => current === value ? "" : value)} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: peopleMapHousingFilter === value }}><Text style={[styles.peopleMapInlineChipText, peopleMapHousingFilter === value && styles.peopleMapInlineChipTextSelected]}>{label}</Text></TouchableOpacity>)}
@@ -3510,21 +3722,21 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           </TouchableOpacity>)}
           {!peopleMapSetupOpen && !peopleMapPlannerOpen && peopleMapCityPool && peopleMapCityPool.total > 0 ? <View style={{ position: "absolute", bottom: 16, left: 12, right: 12, maxHeight: "45%", borderRadius: 16, padding: 12, backgroundColor: "#fff" }}>
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={peopleMapListOpen ? "Hide city people" : "View city people"} onPress={() => setPeopleMapListOpen((value) => !value)}><Text style={{ color: "#102b25", fontWeight: "800" }}>{peopleMapListOpen ? "Hide people" : `View ${peopleMapCityPool.total} people`} {peopleMapListOpen ? "⌄" : "⌃"}</Text></TouchableOpacity>
-            {!peopleMapListOpen && peopleMapCityPool.city && peopleMapMoveSuggestion ? <TouchableOpacity style={styles.peopleMapMoveSuggestion} onPress={() => openMapMemberProfile({ id: peopleMapMoveSuggestion.id, name: peopleMapMoveSuggestion.name, photoUrl: peopleMapMoveSuggestion.photoUrl })} accessibilityRole="button" accessibilityLabel={`View ${peopleMapMoveSuggestion.name}, moving to ${peopleMapCityPool.city}`}><Text style={styles.peopleMapMoveSuggestionLabel}>MOVING SOON</Text><Text style={styles.peopleMapMoveSuggestionText} numberOfLines={2}>{peopleMapMoveSuggestion.name} is moving from {peopleMapMoveSuggestion.fromCity || "another city"} to {peopleMapCityPool.city}</Text><Text style={styles.peopleMapMoveSuggestionArrow}>›</Text></TouchableOpacity> : null}
+            {!peopleMapListOpen && peopleMapCityPool.city && peopleMapMoveSuggestion ? <TouchableOpacity style={styles.peopleMapMoveSuggestion} onPress={() => openMapMemberProfile({ id: peopleMapMoveSuggestion.id, name: peopleMapMoveSuggestion.name, photoUrl: peopleMapMoveSuggestion.photoUrl })} accessibilityRole="button" accessibilityLabel={`View ${peopleMapMoveSuggestion.name}, moving to ${peopleMapCityPool.city}`}><Text style={styles.peopleMapMoveSuggestionLabel}>MOVING SOON</Text><Text style={styles.peopleMapMoveSuggestionText} numberOfLines={2}>{peopleMapMoveSuggestion.name} is moving from {peopleMapMoveSuggestion.fromCity || "another city"} to {peopleMapCityPool.city}{peopleMapMoveSuggestion.companyName ? ` · Works at ${peopleMapMoveSuggestion.companyName}${peopleMapMoveSuggestion.companyMatch ? " like you" : ""}` : ""}</Text><Text style={styles.peopleMapMoveSuggestionArrow}>›</Text></TouchableOpacity> : null}
             {peopleMapListOpen ? <ScrollView style={{ marginTop: 8 }} keyboardShouldPersistTaps="handled">
               {peopleMapCityPool.people.map((person) => {
                 const housingReason = person.housingIntent === "HAVE_PLACE" ? "Has a place" : person.housingIntent === "NEED_ROOMMATE" ? "Looking for a roommate" : person.housingIntent === "NEED_PLACE" ? "Looking for a place" : "Near this area";
-                const connectionReason = person.companyMatch && person.companyName ? `Works or studies at ${person.companyName} like you` : housingReason;
+                const companyContext = person.companyName ? `Works at ${person.companyName}${person.companyMatch ? " like you" : ""}` : "";
                 return <View key={person.id} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: "#e6ece9" }}>
                 <View style={{ width: person.companyMatch ? 44 : 34, height: person.companyMatch ? 44 : 34, borderRadius: 24, backgroundColor: person.companyMatch ? "#fff0c2" : "#e3f5ee", alignItems: "center", justifyContent: "center" }}><Text style={{ color: "#102b25", fontWeight: "800" }}>{person.name.slice(0, 1)}</Text></View>
-                <View style={{ flex: 1 }}><Text style={{ color: "#102b25", fontWeight: "700" }}>{person.name}</Text><Text style={{ color: "#526560", fontSize: 12 }}>{person.moving ? `Moving from ${person.fromCity || "another city"} to ${peopleMapCityPool.city}` : `Lives in ${peopleMapCityPool.city}`}</Text><Text style={{ color: person.companyMatch ? "#986100" : "#087254", fontSize: 12, fontWeight: "700" }}>Because: {connectionReason}</Text></View>
+                <View style={{ flex: 1 }}><Text style={{ color: "#102b25", fontWeight: "700" }}>{person.name}</Text><Text style={{ color: "#526560", fontSize: 12 }}>{[person.moving ? `Moving from ${person.fromCity || "another city"} to ${peopleMapCityPool.city}` : `Lives in ${peopleMapCityPool.city}`, companyContext].filter(Boolean).join(" · ")}</Text><Text style={{ color: person.companyMatch ? "#986100" : "#087254", fontSize: 12, fontWeight: "700" }}>{person.companyMatch && person.companyName ? `Same company as you · ${housingReason}` : housingReason}</Text></View>
               </View>;
               })}
               {peopleMapCityPool.nextOffset != null ? <TouchableOpacity disabled={peopleMapMoreBusy} onPress={() => void loadMoreMapPeople()} accessibilityRole="button"><Text style={{ color: "#087254", paddingVertical: 12, fontWeight: "800" }}>{peopleMapMoreBusy ? "Loading…" : "Load more people"}</Text></TouchableOpacity> : null}
             </ScrollView> : null}
           </View> : null}
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
 
     <Modal visible={relocationPlannerOpen} transparent animationType="slide" onRequestClose={() => setRelocationPlannerOpen(false)}>
@@ -3677,11 +3889,11 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
 
 const styles = StyleSheet.create({
   housingMatchBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,.62)" },
-  housingMatchesResumeOverlay: { position: "absolute", left: 18, right: 18, zIndex: 24, alignItems: "center" },
-  housingMatchesResume: { minHeight: 42, flexDirection: "row", alignItems: "center", gap: 7, borderRadius: 21, paddingHorizontal: 14, backgroundColor: "#e9fff5", borderWidth: 1, borderColor: "#72d9ae", shadowColor: "#000", shadowOpacity: .2, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 8 },
-  housingMatchesResumeIcon: { fontSize: 16 },
-  housingMatchesResumeText: { color: "#0b3c2c", fontSize: 13, fontWeight: "900" },
-  housingMatchesResumeAction: { color: "#078257", fontSize: 13, fontWeight: "900", marginLeft: 2 },
+  housingMatchesResumeOverlay: { position: "absolute", left: 0, right: 0, zIndex: 24, alignItems: "center" },
+  housingMatchesResume: { width: "75%", maxWidth: 286, minHeight: 42, flexDirection: "row", alignItems: "center", gap: 7, borderRadius: 13, paddingHorizontal: 8, backgroundColor: "#e9fff5", borderWidth: 1, borderColor: "#72d9ae", shadowColor: "#000", shadowOpacity: .34, shadowRadius: 15, shadowOffset: { width: 0, height: 7 }, elevation: 10 },
+  housingMatchesResumeIcon: { width: 27, height: 27, borderRadius: 14, overflow: "hidden", textAlign: "center", textAlignVertical: "center", fontSize: 15, backgroundColor: "#d9fae9" },
+  housingMatchesResumeText: { flex: 1, minWidth: 0, color: "#0b3c2c", fontSize: 12, lineHeight: 16, fontWeight: "800" },
+  housingMatchesResumeAction: { color: "#078257", fontSize: 13, lineHeight: 17, fontWeight: "900", paddingHorizontal: 5 },
   housingMatchSheet: { minHeight: 480, borderTopLeftRadius: 28, borderTopRightRadius: 28, backgroundColor: theme.colors.panel, borderTopWidth: 1, borderColor: theme.colors.line, padding: 20, paddingBottom: 32 },
   housingMatchHeader: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
   housingMatchEyebrow: { color: theme.colors.brand, fontSize: 10, letterSpacing: 1.5, fontWeight: "900" },
@@ -3729,8 +3941,10 @@ const styles = StyleSheet.create({
   resolvedBadge: { alignSelf: "flex-start", borderRadius: 999, backgroundColor: "#173b2d", paddingHorizontal: 11, paddingVertical: 6 }, resolvedText: { color: "#8ce6bf", fontWeight: "800", fontSize: 12 }, detailFacts: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, fact: { minWidth: "30%", flexGrow: 1, borderRadius: 12, backgroundColor: theme.colors.panel2, padding: 10 }, factWide: { width: "100%", flexGrow: 0 }, factLabel: { color: theme.colors.muted, fontSize: 9, textTransform: "uppercase" }, factValue: { color: theme.colors.text, fontWeight: "800", fontSize: 12, marginTop: 3 }, inlineFields: { flexDirection: "row", gap: 8 }, inlineInput: { flex: 1 },
   postAuthorSoft: { fontWeight: "700" }, postTitleSoft: { fontWeight: "700" }, postBadgeSoft: { fontWeight: "600" },
   authorMetaLine: { flexDirection: "row", alignItems: "center", marginTop: 2 }, postMeta: { flex: 1, minWidth: 0, marginTop: 0 },
-  screen: { flex: 1, backgroundColor: theme.colors.bg }, content: { width: "100%", alignSelf: "center", padding: 12, gap: 12 },
-  quickComposer: { minHeight: 58, flexDirection: "row", alignItems: "center", gap: 6, padding: 8, backgroundColor: theme.colors.panel }, composerAvatar: { width: 42, height: 42, borderRadius: 21, backgroundColor: theme.colors.panel2 }, composerAvatarImage: { borderRadius: 21 }, composerPrompt: { flex: 1, minWidth: 84, minHeight: 42, justifyContent: "center", paddingHorizontal: 12, borderRadius: 22, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel2 }, composerPromptText: { color: theme.colors.muted, fontSize: 13 }, composerAsk: { minHeight: 42, justifyContent: "center", borderRadius: 10, backgroundColor: theme.colors.brand, paddingHorizontal: 13 }, composerAskText: { color: "#06291e", fontSize: 12, fontWeight: "900" }, feedControls: { minHeight: 66, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 4 }, feedLocationButton: { flex: 1, minHeight: 58, justifyContent: "center" }, relevanceTitle: { color: theme.colors.text, fontSize: 21, fontWeight: "800" }, cityChevron: { color: theme.colors.brand, fontSize: 17, fontWeight: "700" }, relevanceSubtitle: { color: theme.colors.muted, fontSize: 11, marginTop: 3 }, filterButton: { width: 42, height: 42, alignItems: "center", justifyContent: "center", borderRadius: 10, backgroundColor: theme.colors.panel }, filterIcon: { color: theme.colors.soft, fontSize: 23, transform: [{ rotate: "90deg" }] }, localFeedNote: { paddingHorizontal: 4, paddingVertical: 6 }, localFeedNoteTitle: { color: theme.colors.soft, fontSize: 13, fontWeight: "800" }, localFeedNoteBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, marginTop: 3 }, nationalSectionHead: { marginTop: 8, paddingHorizontal: 4, paddingTop: 8, paddingBottom: 7, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "transparent" }, nationalEyebrow: { color: theme.colors.brand, fontSize: 7, fontWeight: "800", letterSpacing: .9 }, nationalTitle: { color: theme.colors.text, fontSize: 15, lineHeight: 18, fontWeight: "800", marginTop: 1 }, nationalBody: { color: theme.colors.muted, fontSize: 9, lineHeight: 12, marginTop: 2 }, nationalIcon: { fontSize: 19 }, communityReviewCard: { minHeight: 92, marginTop: 6, marginBottom: 6, marginHorizontal: 1, paddingHorizontal: 12, paddingVertical: 11, borderRadius: 18, borderWidth: 1, borderColor: "rgba(183,205,214,0.48)", backgroundColor: "#ffffff", flexDirection: "row", alignItems: "center", gap: 10, shadowColor: "#12382d", shadowOpacity: 0.10, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 3 }, communityReviewCardLight: { backgroundColor: "#ffffff", borderColor: "rgba(120,151,163,0.34)" }, communityReviewAvatarWrap: { width: 50, height: 50, borderRadius: 25, padding: 2.5, backgroundColor: "#12c989", shadowColor: "#0aa66d", shadowOpacity: 0.28, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 4 }, communityReviewAvatar: { width: 45, height: 45, borderRadius: 23, backgroundColor: "#ecfdf5" }, communityReviewAvatarImage: { borderRadius: 23 }, communityReviewAvatarFallback: { color: "#065f46", fontSize: 18, fontWeight: "900" }, communityReviewCopy: { flex: 1, minWidth: 0 }, communityReviewTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }, communityReviewName: { flex: 1, minWidth: 0, color: "#101820", fontSize: 13, lineHeight: 16, fontWeight: "900" }, communityReviewStars: { color: "#ffae00", fontSize: 11, letterSpacing: 0.3, fontWeight: "900" }, communityReviewLocation: { color: "#1ecf8d", fontSize: 10, lineHeight: 13, fontWeight: "900", marginTop: 2 }, communityReviewQuote: { color: "#1a1d22", fontSize: 12, lineHeight: 16, fontWeight: "800", marginTop: 4 }, communityReviewPill: { position: "absolute", alignSelf: "center", bottom: 5, width: 24, height: 6, borderRadius: 999, backgroundColor: "#12d69a", left: "50%", marginLeft: -12 }, communityReviewDots: { position: "absolute", left: 0, right: 0, bottom: 5, flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 4 }, communityReviewDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: "rgba(15,23,42,0.18)" }, communityReviewDotActive: { width: 18, backgroundColor: "#12d69a" }, feedEndNote: { color: theme.colors.muted, fontSize: 11, lineHeight: 17, textAlign: "center", paddingHorizontal: 20, paddingVertical: 12 },
+  // Ask is the app's deepest surface. Other tabs inherit the softer
+  // near-black app background from the shared theme.
+  screen: { flex: 1, backgroundColor: "#050706" }, content: { width: "100%", alignSelf: "center", padding: 12, gap: 12 },
+  quickComposer: { minHeight: 58, flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8, backgroundColor: "transparent" }, composerAvatar: { width: 42, height: 42, borderRadius: 21, backgroundColor: theme.colors.panel2 }, composerAvatarImage: { borderRadius: 21 }, composerPrompt: { flex: 1, minWidth: 84, minHeight: 42, justifyContent: "center", paddingHorizontal: 12, borderRadius: 22, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel2 }, composerPromptText: { color: theme.colors.muted, fontSize: 13 }, composerAsk: { minHeight: 42, justifyContent: "center", borderRadius: 10, backgroundColor: theme.colors.brand, paddingHorizontal: 13 }, composerAskText: { color: "#06291e", fontSize: 12, fontWeight: "900" }, feedControls: { minHeight: 66, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 4 }, feedLocationButton: { flex: 1, minHeight: 58, justifyContent: "center" }, relevanceTitle: { color: theme.colors.text, fontSize: 21, fontWeight: "800" }, cityChevron: { color: theme.colors.brand, fontSize: 17, fontWeight: "700" }, relevanceSubtitle: { color: theme.colors.muted, fontSize: 11, marginTop: 3 }, filterButton: { width: 42, height: 42, alignItems: "center", justifyContent: "center", borderRadius: 10, backgroundColor: theme.colors.panel }, filterIcon: { color: theme.colors.soft, fontSize: 23, transform: [{ rotate: "90deg" }] }, localFeedNote: { paddingHorizontal: 4, paddingVertical: 6 }, localFeedNoteTitle: { color: theme.colors.soft, fontSize: 13, fontWeight: "800" }, localFeedNoteBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, marginTop: 3 }, nationalSectionHead: { marginTop: 8, paddingHorizontal: 4, paddingTop: 8, paddingBottom: 7, flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "transparent" }, nationalEyebrow: { color: theme.colors.brand, fontSize: 7, fontWeight: "800", letterSpacing: .9 }, nationalTitle: { color: theme.colors.text, fontSize: 15, lineHeight: 18, fontWeight: "800", marginTop: 1 }, nationalBody: { color: theme.colors.muted, fontSize: 9, lineHeight: 12, marginTop: 2 }, nationalIcon: { fontSize: 19 }, communityReviewCard: { minHeight: 92, marginTop: 6, marginBottom: 6, marginHorizontal: 1, paddingHorizontal: 12, paddingVertical: 11, borderRadius: 18, borderWidth: 1, borderColor: "rgba(183,205,214,0.48)", backgroundColor: "#ffffff", flexDirection: "row", alignItems: "center", gap: 10, shadowColor: "#12382d", shadowOpacity: 0.10, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 3 }, communityReviewCardLight: { backgroundColor: "#ffffff", borderColor: "rgba(120,151,163,0.34)" }, communityReviewAvatarWrap: { width: 50, height: 50, borderRadius: 25, padding: 2.5, backgroundColor: "#12c989", shadowColor: "#0aa66d", shadowOpacity: 0.28, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 4 }, communityReviewAvatar: { width: 45, height: 45, borderRadius: 23, backgroundColor: "#ecfdf5" }, communityReviewAvatarImage: { borderRadius: 23 }, communityReviewAvatarFallback: { color: "#065f46", fontSize: 18, fontWeight: "900" }, communityReviewCopy: { flex: 1, minWidth: 0 }, communityReviewTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }, communityReviewName: { flex: 1, minWidth: 0, color: "#101820", fontSize: 13, lineHeight: 16, fontWeight: "900" }, communityReviewStars: { color: "#ffae00", fontSize: 11, letterSpacing: 0.3, fontWeight: "900" }, communityReviewLocation: { color: "#1ecf8d", fontSize: 10, lineHeight: 13, fontWeight: "900", marginTop: 2 }, communityReviewQuote: { color: "#1a1d22", fontSize: 12, lineHeight: 16, fontWeight: "800", marginTop: 4 }, communityReviewPill: { position: "absolute", alignSelf: "center", bottom: 5, width: 24, height: 6, borderRadius: 999, backgroundColor: "#12d69a", left: "50%", marginLeft: -12 }, communityReviewDots: { position: "absolute", left: 0, right: 0, bottom: 5, flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 4 }, communityReviewDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: "rgba(15,23,42,0.18)" }, communityReviewDotActive: { width: 18, backgroundColor: "#12d69a" }, feedEndNote: { color: theme.colors.muted, fontSize: 11, lineHeight: 17, textAlign: "center", paddingHorizontal: 20, paddingVertical: 12 },
   relocationConnections: { marginTop: 12, marginBottom: 3, borderRadius: 18, borderWidth: 1, borderColor: "rgba(76, 202, 154, 0.46)", backgroundColor: "rgba(24, 73, 58, 0.30)", paddingVertical: 12 },
   relocationConnectionsLight: { backgroundColor: "#f4fffa", borderColor: "#a9e7cf" },
   affiliationPrompt: { position: "relative", overflow: "hidden", marginTop: 12, marginBottom: 3, borderRadius: 22, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel, padding: 18, gap: 11, shadowColor: "#000000", shadowOpacity: .16, shadowRadius: 14, shadowOffset: { width: 0, height: 7 }, elevation: 4 },
@@ -3763,9 +3977,30 @@ const styles = StyleSheet.create({
   affiliationPromptSkipButton: { alignSelf: "flex-end", minHeight: 24, justifyContent: "center", paddingHorizontal: 3, zIndex: 1 },
   affiliationPromptSkip: { color: "#5d6866", fontSize: 13, fontWeight: "800", textDecorationLine: "underline" },
   peopleSuggestions: { position: "relative", overflow: "hidden", marginTop: 12, marginBottom: 3, borderRadius: 24, borderWidth: 1, borderColor: "rgba(109, 151, 255, 0.30)", backgroundColor: "#f9fbff", paddingVertical: 12, shadowColor: "#6f8cc7", shadowOpacity: 0.16, shadowRadius: 16, shadowOffset: { width: 0, height: 7 }, elevation: 4 },
-  peopleDiscoveryTeaser: { marginTop: 6, borderRadius: 20, borderWidth: 1, borderColor: "#cbd9ff", backgroundColor: "#f8fbff", padding: 12, shadowColor: "#6b87ca", shadowOpacity: .11, shadowRadius: 11, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+  peopleDiscoveryTeaser: { marginTop: 8, borderRadius: 18, borderWidth: 1, borderColor: "#4e5853", backgroundColor: "#101111", overflow: "hidden", paddingHorizontal: 16, paddingTop: 13, paddingBottom: 7, shadowColor: "#000", shadowOpacity: .24, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 4 },
+  peopleDiscoverySheen: { ...StyleSheet.absoluteFillObject, flexDirection: "row" },
+  peopleDiscoverySheenStop: { flex: 1, height: "100%" },
+  peopleDiscoveryIntro: { minHeight: 96, flexDirection: "row", alignItems: "flex-start" },
+  peopleDiscoveryCopy: { flex: 1, minWidth: 0, paddingRight: 8 },
+  peopleDiscoveryCardEyebrow: { color: "#b7c9c0", fontSize: 10, lineHeight: 14, letterSpacing: .45, fontWeight: "600" },
+  peopleDiscoveryHeading: { color: "#f6f7f6", fontSize: 20, lineHeight: 25, letterSpacing: -.35, fontWeight: "700", marginTop: 8 },
+  peopleDiscoveryDescription: { color: "#b9c1bd", fontSize: 12, lineHeight: 16, fontWeight: "400", marginTop: 6 },
+  peopleDiscoveryReason: { position: "absolute", right: 36, top: 9, width: 260, alignItems: "flex-end", gap: 3 },
+  peopleDiscoveryReasonPill: { maxWidth: "100%", borderRadius: 999, backgroundColor: "#0a684d", paddingHorizontal: 8, paddingVertical: 3 },
+  peopleDiscoveryReasonText: { color: "#effaf4", fontSize: 9, lineHeight: 12, fontWeight: "800" },
+  peopleDiscoveryMapArt: { width: 92, height: 88, marginTop: 0, marginRight: -15, position: "relative", alignItems: "center", justifyContent: "center" },
+  peopleDiscoveryMapPerson: { position: "absolute", zIndex: 2, width: 27, height: 27, borderRadius: 14, borderWidth: 1.5, borderColor: "#dff4e9", backgroundColor: "#afd8c6", shadowColor: "#000", shadowOpacity: .20, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 2 },
+  peopleDiscoveryMapPerson0: { right: -18, top: 3, zIndex: 3, width: 56, height: 56, borderRadius: 28 },
+  peopleDiscoveryMapPerson1: { left: 19, top: 47, zIndex: 2, width: 32, height: 32, borderRadius: 16 },
+  peopleDiscoveryMapPersonImage: { borderRadius: 999 },
+  peopleDiscoveryMapPersonInitials: { color: "#155940", fontSize: 10, lineHeight: 28, fontWeight: "900", textAlign: "center" },
+  peopleDiscoveryDivider: { height: StyleSheet.hairlineWidth, backgroundColor: "#4a5650", marginTop: 3 },
+  peopleDiscoveryAction: { minHeight: 46, flexDirection: "row", alignItems: "center" },
+  peopleDiscoveryActionIcon: { color: "#bcebd8", fontSize: 23, lineHeight: 24, marginRight: 11 },
+  peopleDiscoveryActionText: { flex: 1, color: "#eff3f1", fontSize: 17, lineHeight: 22, fontWeight: "600" },
+  peopleDiscoveryActionArrow: { color: "#eff3f1", fontSize: 30, lineHeight: 30, fontWeight: "300", marginTop: -2 },
   peopleDiscoveryTeaserLight: { backgroundColor: "#f8fbff", borderColor: "#cfdbff" },
-  peopleDiscoveryTeaserDark: { backgroundColor: "#161b1a", borderColor: "#24312d", shadowColor: "#000000", shadowOpacity: .16 },
+  peopleDiscoveryTeaserDark: { backgroundColor: "#151515", borderColor: "rgba(255,255,255,.10)", shadowColor: "#000000", shadowOpacity: .28, shadowRadius: 14, shadowOffset: { width: 0, height: 7 }, elevation: 4 },
   peopleDiscoveryTeaserTop: { minHeight: 50, flexDirection: "row", alignItems: "center", gap: 20 },
   peopleDiscoveryTeaserAvatars: { width: 104, height: 48, flexDirection: "row", alignItems: "center", paddingLeft: 1 },
   peopleDiscoveryTeaserAvatarWrap: { width: 48, height: 48, borderRadius: 24, borderWidth: 2, borderColor: "#1dc58c", backgroundColor: "#ffffff", padding: 2, shadowColor: "#0f8d64", shadowOpacity: .18, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
@@ -3868,8 +4103,8 @@ const styles = StyleSheet.create({
   peopleDiscoveryInlineGuideCloseText: { color: "#d6e1f6", fontSize: 21, lineHeight: 24, fontWeight: "500" },
   peopleMapScreen: { flex: 1, backgroundColor: theme.colors.bg },
   peopleMapScreenLight: { backgroundColor: "#f6f8fb" },
-  peopleMapHeader: { minHeight: 150, flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 12, overflow: "hidden", paddingHorizontal: 26, paddingTop: 29, borderBottomWidth: 1, borderBottomColor: "#e1e7f1", backgroundColor: "#ffffff" },
-  peopleMapHeaderCopy: { flex: 1, minWidth: 0 },
+  peopleMapHeader: { minHeight: 150, flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 12, overflow: "hidden", paddingHorizontal: 26, paddingTop: 29, paddingBottom: 3, borderBottomWidth: 1, borderBottomColor: "#e1e7f1", backgroundColor: "#ffffff" },
+  peopleMapHeaderCopy: { flex: 1, minWidth: 0, alignSelf: "stretch" },
   peopleMapHeaderScene: { position: "absolute", left: 176, right: 0, bottom: 0, height: 76, opacity: .76 },
   peopleMapHeaderHillOne: { position: "absolute", width: 180, height: 96, borderRadius: 90, left: 10, bottom: -55, backgroundColor: "#d9f1df", transform: [{ rotate: "-10deg" }] },
   peopleMapHeaderHillTwo: { position: "absolute", width: 190, height: 86, borderRadius: 90, right: -28, bottom: -54, backgroundColor: "#bfebc8", transform: [{ rotate: "8deg" }] },
@@ -3877,9 +4112,9 @@ const styles = StyleSheet.create({
   peopleMapHeaderTreeTwo: { position: "absolute", width: 12, height: 34, borderRadius: 10, right: 48, bottom: 12, backgroundColor: "#75b879" },
   peopleMapHeaderHome: { position: "absolute", width: 34, height: 25, borderRadius: 4, right: 104, bottom: 12, backgroundColor: "#ffffff", borderWidth: 1, borderColor: "#a3d5ab" },
   peopleMapEyebrow: { color: "#25935f", fontSize: 10, fontWeight: "900", letterSpacing: 2.1 },
-  peopleMapTitle: { color: "#142b24", fontSize: 28, lineHeight: 32, fontWeight: "900", marginTop: 3 },
-  peopleMapSubtitle: { color: "#60776d", fontSize: 13, lineHeight: 17, marginTop: 3 },
-  peopleMapSavedProfile: { alignSelf: "flex-start", maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, marginTop: 7, paddingLeft: 9, paddingRight: 7, paddingVertical: 4, borderRadius: 9, backgroundColor: "#e6f7ee", overflow: "hidden" },
+  peopleMapTitle: { color: "#142b24", fontSize: 24, lineHeight: 28, fontWeight: "800", marginTop: 3 },
+  peopleMapSubtitle: { color: "#6d756f", fontSize: 14, lineHeight: 18, fontWeight: "500", marginTop: 4 },
+  peopleMapSavedProfile: { alignSelf: "flex-start", maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, marginTop: "auto", paddingLeft: 9, paddingRight: 7, paddingVertical: 4, borderRadius: 9, backgroundColor: "#e6f7ee", overflow: "hidden" },
   peopleMapSavedProfileText: { flexShrink: 1, color: "#167c58", fontSize: 11, lineHeight: 15, fontWeight: "800" },
   peopleMapSavedProfileEdit: { color: "#0c7050", fontSize: 10, lineHeight: 14, fontWeight: "900", textDecorationLine: "underline" },
   peopleMapClose: { width: 46, height: 46, alignItems: "center", justifyContent: "center", borderRadius: 23, backgroundColor: "#f2f5f3", zIndex: 1 },
@@ -3968,19 +4203,20 @@ const styles = StyleSheet.create({
   peopleMapInlineTopRow: { flexDirection: "row", gap: 5 },
   peopleMapInlineField: { flex: 1 },
   peopleMapInlinePrompt: { display: "none" },
-  peopleMapInlineInput: { width: "100%", minHeight: 36, borderWidth: 1, borderColor: "#d2e4dc", borderRadius: 10, backgroundColor: "#f8fbf9", color: "#102b25", paddingHorizontal: 9, paddingVertical: 3, fontSize: 10, fontWeight: "900" },
+  peopleMapInlineInput: { width: "100%", minHeight: 44, borderWidth: 1, borderColor: "#d2e4dc", borderRadius: 10, backgroundColor: "#f8fbf9", color: "#102b25", paddingHorizontal: 11, paddingVertical: 4, fontSize: 14, fontWeight: "800" },
   peopleMapInlineSuggestions: { marginTop: 5, overflow: "hidden", borderRadius: 10, borderWidth: 1, borderColor: "#dbe9e3", backgroundColor: "#ffffff" },
+  peopleMapInlineFieldSuggestions: { marginTop: 4, overflow: "hidden", borderRadius: 10, borderWidth: 1, borderColor: "#dbe9e3", backgroundColor: "#ffffff" },
   peopleMapInlineSuggestion: { minHeight: 30, flexDirection: "row", alignItems: "center", gap: 6, borderBottomWidth: 1, borderBottomColor: "#edf3ef", paddingHorizontal: 9 },
   peopleMapInlineSuggestionIcon: { color: "#0d9870", fontSize: 12, fontWeight: "900" },
   peopleMapInlineSuggestionText: { flex: 1, color: "#173b31", fontSize: 10, fontWeight: "800" },
   peopleMapInlineJobInput: { marginTop: 0 },
   peopleMapInlineActionRow: { flexDirection: "row", gap: 5, marginTop: 5 },
-  peopleMapInlineSearch: { minWidth: 82, minHeight: 36, alignItems: "center", justifyContent: "center", borderRadius: 10, backgroundColor: "#08b87c", paddingHorizontal: 7, shadowColor: "#089b6a", shadowOpacity: .16, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
-  peopleMapInlineSearchText: { color: "#ffffff", fontSize: 11, fontWeight: "900" },
+  peopleMapInlineSearch: { minWidth: 92, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 10, backgroundColor: "#08b87c", paddingHorizontal: 9, shadowColor: "#089b6a", shadowOpacity: .16, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
+  peopleMapInlineSearchText: { color: "#ffffff", fontSize: 14, fontWeight: "900" },
   peopleMapInlineChips: { flex: 1, flexDirection: "row", gap: 4 },
-  peopleMapInlineChip: { flex: 1, minHeight: 36, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "#d6e5de", borderRadius: 10, backgroundColor: "#fff", paddingHorizontal: 2 },
+  peopleMapInlineChip: { flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "#d6e5de", borderRadius: 10, backgroundColor: "#fff", paddingHorizontal: 2 },
   peopleMapInlineChipSelected: { borderColor: "#11b982", backgroundColor: "#dcf9ec" },
-  peopleMapInlineChipText: { color: "#526660", fontSize: 9, fontWeight: "900" },
+  peopleMapInlineChipText: { color: "#526660", fontSize: 12, fontWeight: "900" },
   peopleMapInlineChipTextSelected: { color: "#087254" },
   peopleMapActiveFilters: { position: "absolute", zIndex: 11, top: 10, left: 12, right: 12, minHeight: 54, flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 17, backgroundColor: "rgba(255,255,255,.97)", paddingLeft: 13, paddingRight: 8, shadowColor: "#102a21", shadowOpacity: .16, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 5 },
   peopleMapActiveFiltersCopy: { flex: 1, minWidth: 0 },
@@ -4069,12 +4305,13 @@ const styles = StyleSheet.create({
   relocationPlannerBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,.48)" }, relocationPlannerSheet: { gap: 11, padding: 20, paddingBottom: 30, borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: theme.colors.panel }, relocationPlannerSheetLight: { backgroundColor: "#ffffff" }, relocationPlannerHeader: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }, relocationPlannerHeaderCopy: { flex: 1, minWidth: 0 }, relocationPlannerTitle: { color: theme.colors.text, fontSize: 20, fontWeight: "900" }, relocationPlannerSubtitle: { color: theme.colors.muted, fontSize: 12, lineHeight: 17, marginTop: 3 }, relocationPlannerClose: { color: theme.colors.soft, fontSize: 29, lineHeight: 31 }, relocationPlannerLabel: { color: theme.colors.muted, fontSize: 10, fontWeight: "900", letterSpacing: .5, textTransform: "uppercase" }, relocationPlannerInput: { minHeight: 48, borderRadius: 13, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel2, color: theme.colors.text, paddingHorizontal: 13, fontSize: 15 }, relocationPlannerInputLight: { backgroundColor: "#f5f7f8" }, relocationPlannerOption: { minHeight: 42, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderBottomWidth: 1, borderBottomColor: theme.colors.line, paddingHorizontal: 5 }, relocationPlannerOptionText: { color: theme.colors.text, fontSize: 13, fontWeight: "800" }, relocationPlannerOptionArrow: { color: theme.colors.brand, fontSize: 21 }, relocationReasonChoices: { flexDirection: "row", flexWrap: "wrap", gap: 7 }, relocationReasonChoice: { minHeight: 33, justifyContent: "center", paddingHorizontal: 10, borderRadius: 17, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel2 }, relocationReasonChoiceSelected: { borderColor: theme.colors.brand, backgroundColor: "rgba(32, 201, 135, 0.16)" }, relocationReasonChoiceText: { color: theme.colors.muted, fontSize: 11, fontWeight: "800" }, relocationReasonChoiceTextSelected: { color: theme.colors.green }, relocationPlannerFields: { flexDirection: "row", gap: 9 }, relocationPlannerField: { flex: 1, minWidth: 0, gap: 5 }, relocationPlannerPrivacy: { color: theme.colors.muted, fontSize: 10, lineHeight: 14 }, relocationPlannerSave: { minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: theme.colors.brand, marginTop: 3 }, relocationPlannerSaveText: { color: "#06291e", fontSize: 14, fontWeight: "900" },
   housingSearchAction: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 11, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 15, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel }, housingSearchIcon: { width: 42, height: 42, borderRadius: 13, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.brand }, housingSearchIconText: { color: "#06291e", fontSize: 28, lineHeight: 31, fontWeight: "800" }, housingSearchCopy: { flex: 1 }, housingSearchTitle: { color: theme.colors.text, fontSize: 15, fontWeight: "900" }, housingSearchBody: { color: theme.colors.muted, fontSize: 10, lineHeight: 14, marginTop: 3 }, housingSearchArrow: { color: theme.colors.brand, fontSize: 30, fontWeight: "300" },
   currentLocationCard: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 11, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 15, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel }, currentLocationPin: { width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.panel2 }, currentLocationPinText: { color: theme.colors.brand, fontSize: 25, lineHeight: 28, fontWeight: "800" }, currentLocationCopy: { flex: 1 }, currentLocationEyebrow: { color: theme.colors.brand, fontSize: 8, fontWeight: "900", letterSpacing: .8 }, currentLocationCity: { color: theme.colors.text, fontSize: 15, fontWeight: "900", marginTop: 2 }, currentLocationArea: { color: theme.colors.muted, fontSize: 10, lineHeight: 14, marginTop: 2 }, currentLocationArrow: { color: theme.colors.brand, fontSize: 28, lineHeight: 30, fontWeight: "300" },
-  inlineCommunities: { marginVertical: 10, paddingVertical: 16, gap: 9, borderRadius: 19, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel, overflow: "hidden" }, inlineCommunityHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16 }, inlineCommunityEyebrow: { color: theme.colors.brand, fontSize: 9, fontWeight: "900", letterSpacing: .8 }, inlineCommunityTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "900", marginTop: 2 }, inlineCommunitySwipe: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, minHeight: 31, borderRadius: 999, backgroundColor: theme.colors.panel2 }, inlineCommunitySwipeText: { color: theme.colors.muted, fontSize: 10, fontWeight: "800" }, inlineCommunitySwipeArrow: { color: theme.colors.brand, fontSize: 20, fontWeight: "900", marginTop: -1 }, inlineCommunityBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, paddingHorizontal: 16 }, inlineCommunityRail: { paddingHorizontal: 16, gap: 10 }, inlineCommunityCard: { width: 140, minHeight: 170, padding: 11, borderRadius: 15, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel2, alignItems: "center" }, inlineCommunityPhoto: { width: 54, height: 54, borderRadius: 27, marginBottom: 7, backgroundColor: theme.colors.panel }, inlineCommunityPhotoImage: { borderRadius: 27 }, inlineCommunityPhotoGlyph: { fontSize: 25 }, inlineCommunityName: { color: theme.colors.text, fontSize: 12, lineHeight: 14, fontWeight: "900", minHeight: 28, textAlign: "center" }, inlineCommunityMeta: { color: theme.colors.muted, fontSize: 9, marginTop: 2, maxWidth: "100%" }, inlineCommunityMembers: { color: theme.colors.muted, fontSize: 9, fontWeight: "700", marginTop: 2, marginBottom: 7 }, inlineJoinButton: { width: "100%", minHeight: 31, alignItems: "center", justifyContent: "center", borderRadius: 999, backgroundColor: theme.colors.brand, paddingHorizontal: 11 }, inlineJoinedButton: { borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel }, inlineJoinText: { color: "#06291e", fontSize: 11, fontWeight: "900" }, inlineJoinedText: { color: theme.colors.text },
+  inlineCommunities: { marginVertical: 10, paddingVertical: 16, gap: 9, borderRadius: 19, borderWidth: 1, borderColor: "rgba(255,255,255,.09)", backgroundColor: "#181818", shadowColor: "#000", shadowOpacity: .28, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 5, overflow: "hidden" }, inlineCommunityHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16 }, inlineCommunityEyebrow: { color: theme.colors.brand, fontSize: 9, fontWeight: "900", letterSpacing: .8 }, inlineCommunityTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "900", marginTop: 2 }, inlineCommunitySwipe: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, minHeight: 31, borderRadius: 999, backgroundColor: "#242424" }, inlineCommunitySwipeText: { color: theme.colors.muted, fontSize: 10, fontWeight: "800" }, inlineCommunitySwipeArrow: { color: theme.colors.brand, fontSize: 20, fontWeight: "900", marginTop: -1 }, inlineCommunityBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, paddingHorizontal: 16 }, inlineCommunityRail: { paddingHorizontal: 16, gap: 10 }, inlineCommunityCard: { width: 140, minHeight: 170, padding: 11, borderRadius: 15, borderWidth: 1, borderColor: "rgba(255,255,255,.07)", backgroundColor: "#242424", alignItems: "center", shadowColor: "#000", shadowOpacity: .24, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 3 }, inlineCommunityPhoto: { width: 54, height: 54, borderRadius: 27, marginBottom: 7, backgroundColor: "#171717" }, inlineCommunityPhotoImage: { borderRadius: 27 }, inlineCommunityPhotoGlyph: { fontSize: 25 }, inlineCommunityName: { color: theme.colors.text, fontSize: 12, lineHeight: 14, fontWeight: "900", minHeight: 28, textAlign: "center" }, inlineCommunityMeta: { color: theme.colors.muted, fontSize: 9, marginTop: 2, maxWidth: "100%" }, inlineCommunityMembers: { color: theme.colors.muted, fontSize: 9, fontWeight: "700", marginTop: 2, marginBottom: 7 }, inlineJoinButton: { width: "100%", minHeight: 31, alignItems: "center", justifyContent: "center", borderRadius: 999, backgroundColor: theme.colors.brand, paddingHorizontal: 11 }, inlineJoinedButton: { borderWidth: 1, borderColor: "rgba(255,255,255,.10)", backgroundColor: "#181818" }, inlineJoinText: { color: "#06291e", fontSize: 11, fontWeight: "900" }, inlineJoinedText: { color: theme.colors.text },
   hero: { minHeight: 136, gap: 11, padding: 16, paddingTop: 23, backgroundColor: "#071e1b", borderWidth: 1, borderColor: "#17604e", borderRadius: 28, overflow: "hidden" }, heroTop: { width: "100%", flexDirection: "row", alignItems: "center", gap: 12 }, heroMark: { width: 92, height: 70, justifyContent: "center" }, askBadge: { width: 82, height: 55, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: "#ef3e42", transform: [{ rotate: "-5deg" }], shadowColor: "#000", shadowOpacity: .25, shadowRadius: 5, shadowOffset: { width: 0, height: 3 } }, askBadgeText: { color: "#fff", fontSize: 29, fontStyle: "italic", fontWeight: "900" }, chatBubbles: { position: "absolute", right: 0, top: -5 }, chatBubbleBlue: { color: "#e8fff7", backgroundColor: "#16a878", borderRadius: 14, overflow: "hidden", paddingHorizontal: 8, paddingVertical: 3, fontSize: 9 }, chatBubbleGold: { alignSelf: "flex-end", marginTop: -1, color: "#fff7d1", backgroundColor: "#f0a800", borderRadius: 9, overflow: "hidden", paddingHorizontal: 5, fontSize: 7 }, heroCopy: { flex: 1 }, communityTag: { alignSelf: "flex-start", minWidth: 150, height: 43, flexDirection: "row", alignItems: "center", justifyContent: "center", paddingHorizontal: 13, backgroundColor: "#fff5cf", borderWidth: 2, borderColor: "#e9aa20", borderRadius: 10, transform: [{ rotate: "-2deg" }], shadowColor: "#000", shadowOpacity: .22, shadowRadius: 4, shadowOffset: { width: 0, height: 2 } }, communityTagTail: { position: "absolute", left: -5, bottom: -4, width: 12, height: 12, backgroundColor: "#fff5cf", borderLeftWidth: 2, borderBottomWidth: 2, borderColor: "#e9aa20", transform: [{ rotate: "-20deg" }] }, communityTagDot: { position: "absolute", right: 6, color: "#e9aa20", fontSize: 7 }, heroCommunity: { color: "#082b62", fontSize: 24, lineHeight: 30, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -0.4 }, eyebrow: { ...theme.typography.eyebrow, color: "#72d9ae" }, title: { color: "#fff", fontSize: 31, lineHeight: 36, fontWeight: "800" }, subtitle: { width: "100%", color: "#f2faf7", fontSize: 14, lineHeight: 20, marginTop: 2, paddingHorizontal: 4 }, askButton: { backgroundColor: theme.colors.brand, borderRadius: 999, paddingHorizontal: 14, minHeight: 38, justifyContent: "center" }, askButtonText: { color: "#06291e", fontWeight: "800", fontSize: 14 },
   heroPosterFrame: { width: "100%", height: 78, alignItems: "center", justifyContent: "center" }, heroPoster: { width: "58%", height: 68 },
-  actionNoticeOverlay: { position: "absolute", left: 14, right: 14, zIndex: 20 }, actionNotice: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 16, borderWidth: 1, borderColor: "#9edcc6", backgroundColor: "#ffffff", paddingVertical: 7, paddingLeft: 11, paddingRight: 7, overflow: "hidden", shadowColor: "#0a3528", shadowOpacity: .12, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 5 }, actionNoticeLight: { backgroundColor: "#ffffff" }, actionNoticeDark: { backgroundColor: "#14241f", borderColor: "rgba(85, 210, 154, .28)", shadowColor: "#000000" }, actionNoticeAccent: { position: "absolute", left: 0, top: 0, bottom: 0, width: 4, backgroundColor: "#14b87a" }, actionNoticeIcon: { width: 30, height: 30, borderRadius: 15, alignItems: "center", justifyContent: "center", backgroundColor: "#d9fae9" }, actionNoticeIconText: { color: "#087052", fontSize: 14, lineHeight: 17, fontWeight: "800" }, actionNoticeCopy: { flex: 1, minWidth: 0, paddingVertical: 0 }, actionNoticeEyebrow: { color: "#087052", fontSize: 8, lineHeight: 10, fontWeight: "900", letterSpacing: .8, textTransform: "uppercase" }, actionNoticeTitle: { color: "#10211c", fontSize: 12, lineHeight: 15, fontWeight: "900" }, actionNoticeBody: { color: "#526861", fontSize: 9, lineHeight: 12, fontWeight: "600", marginTop: 1 }, actionNoticeActions: { alignSelf: "stretch", justifyContent: "center", paddingTop: 0 }, actionNoticeButton: { minWidth: 64, minHeight: 28, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: "#16bd82", paddingHorizontal: 7, shadowOpacity: 0 }, actionNoticeButtonText: { color: "#052c20", fontSize: 9, lineHeight: 10, fontWeight: "900", textAlign: "center" }, actionNoticeClose: { position: "absolute", top: -2, right: -2, width: 18, height: 18, alignItems: "center", justifyContent: "center", borderRadius: 9, backgroundColor: "#eff7f3" }, actionNoticeCloseText: { color: "#46665a", fontSize: 16, lineHeight: 17, fontWeight: "500" },
+  pullRentalPromo: { position: "absolute", left: 22, right: 22, zIndex: 3, alignItems: "center", justifyContent: "center", paddingTop: 3 }, pullRentalPromoScript: { color: "rgba(247,255,252,.88)", fontSize: 38, lineHeight: 42, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -1.1, textShadowColor: "rgba(255,255,255,.42)", textShadowRadius: 7, textShadowOffset: { width: 0, height: 1 } }, pullRentalPromoOffer: { color: "rgba(222,255,241,.88)", fontSize: 14, lineHeight: 18, fontWeight: "900", letterSpacing: .35, marginTop: -4, textShadowColor: "rgba(19,187,132,.70)", textShadowRadius: 9, textShadowOffset: { width: 0, height: 2 } }, pullRentalPromoTerms: { color: "rgba(220,235,228,.62)", fontSize: 9, lineHeight: 12, fontWeight: "700", marginTop: 1, letterSpacing: .15 },
+  actionNoticeOverlay: { position: "absolute", left: 0, right: 0, zIndex: 20, alignItems: "center" }, actionNotice: { width: "78%", maxWidth: 310, flexDirection: "row", alignItems: "center", borderRadius: 13, borderWidth: 1, borderColor: "#484c4a", backgroundColor: "#1b1d1c", paddingLeft: 7, paddingRight: 4, overflow: "hidden", shadowColor: "#000", shadowOpacity: .46, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 11 }, actionNoticeLight: { backgroundColor: "#ffffff", borderColor: "#d5e6df" }, actionNoticeDark: { backgroundColor: "#1b1d1c", borderColor: "#484c4a", shadowColor: "#000000" }, actionNoticeTap: { flex: 1, minWidth: 0, height: 40, flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 5 }, actionNoticeIcon: { width: 27, height: 27, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#d9fae9" }, actionNoticeIconText: { color: "#087052", fontSize: 13, lineHeight: 16, fontWeight: "800" }, actionNoticeTitle: { flex: 1, minWidth: 0, color: "#10211c", fontSize: 13, lineHeight: 17, fontWeight: "800" }, actionNoticeClose: { width: 30, height: 38, alignItems: "center", justifyContent: "center" }, actionNoticeCloseText: { color: "#c4cbc7", fontSize: 27, lineHeight: 28, fontWeight: "300" },
   actionNoticeTitleDark: { color: "#edf8f2" }, actionNoticeBodyDark: { color: "#a9bcb4" },
-  topicGrid: { flexDirection: "row", paddingTop: 8, borderBottomWidth: 1, borderBottomColor: theme.colors.line }, topicCard: { flex: 1, minWidth: 0, minHeight: 64, paddingHorizontal: 1, alignItems: "center", justifyContent: "center", backgroundColor: "transparent", borderBottomWidth: 3, borderBottomColor: "transparent" }, topicSelected: { borderBottomColor: theme.colors.soft, transform: [{ scale: 0.98 }] }, topicInlineLabel: { width: "100%", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 }, topicInlineIcon: { fontSize: 28, lineHeight: 32, flexShrink: 0 }, topicImage: { width: 0, height: 0, marginBottom: 0 }, topicTitle: { minWidth: 0, color: theme.colors.muted, fontWeight: "700", textAlign: "center", flexShrink: 1, letterSpacing: -0.15 }, topicSubtitle: { display: "none" }, tipCard: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 13, borderRadius: 18, paddingHorizontal: 17, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line }, tipIcon: { fontSize: 25 }, tipTitle: { color: theme.colors.text, fontWeight: "700", fontSize: 16 }, tipBody: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, marginTop: 3 }, tipArrow: { color: theme.colors.soft, fontSize: 38, fontWeight: "300" },
+  topicGrid: { flexDirection: "row", alignItems: "stretch", paddingTop: 9, paddingHorizontal: 4, paddingRight: 24, borderBottomWidth: 1, borderBottomColor: theme.colors.line }, topicCard: { minWidth: 94, minHeight: 86, paddingHorizontal: 8, alignItems: "center", justifyContent: "center", backgroundColor: "transparent", borderBottomWidth: 3, borderBottomColor: "transparent" }, topicSelected: { borderBottomColor: theme.colors.soft, transform: [{ scale: 0.98 }] }, topicInlineLabel: { alignItems: "center", justifyContent: "center", gap: 4 }, topicInlineIcon: { fontSize: 34, lineHeight: 38, flexShrink: 0 }, topicImage: { width: 0, height: 0, marginBottom: 0 }, topicTitle: { color: theme.colors.muted, fontWeight: "600", textAlign: "center", letterSpacing: -0.14 }, topicSubtitle: { display: "none" }, tipCard: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 13, borderRadius: 18, paddingHorizontal: 17, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line }, tipIcon: { fontSize: 25 }, tipTitle: { color: theme.colors.text, fontWeight: "700", fontSize: 16 }, tipBody: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, marginTop: 3 }, tipArrow: { color: theme.colors.soft, fontSize: 38, fontWeight: "300" },
   needGrid: { flexDirection: "row", flexWrap: "wrap", gap: 9 }, needOption: { width: "48%", minHeight: 76, flexDirection: "row", alignItems: "center", gap: 9, padding: 12, borderRadius: 15, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel }, needIcon: { fontSize: 22 }, needText: { flex: 1, color: theme.colors.soft, fontWeight: "800", fontSize: 13 },
   searchRow: { flexDirection: "row", gap: 8 }, searchInput: { flex: 1, minHeight: 48, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 15, backgroundColor: theme.colors.panel, color: theme.colors.text, paddingHorizontal: 14 }, searchButton: { minHeight: 48, justifyContent: "center", paddingHorizontal: 16, borderRadius: 15, backgroundColor: theme.colors.brand }, searchButtonText: { color: "#06291e", fontWeight: "800" },
   chips: { gap: 8, paddingRight: 12 }, chip: { borderWidth: 1, borderColor: theme.colors.line, borderRadius: 999, paddingHorizontal: 14, minHeight: 38, justifyContent: "center", marginRight: 8, backgroundColor: theme.colors.panel }, chipActive: { backgroundColor: "#d8fff0", borderColor: "#d8fff0" }, chipText: { color: theme.colors.soft, fontWeight: "700", fontSize: 13 }, chipTextActive: { color: "#093525" }, popularTopicsSection: { marginTop: 10, paddingTop: 2 }, sectionRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" }, sectionTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "800" }, manageLink: { color: theme.colors.brand, fontWeight: "800", fontSize: 13 }, groups: { gap: 7, paddingTop: 7, paddingRight: 8 }, groupCard: { width: 96, minHeight: 78, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 14, padding: 9, gap: 3 }, groupActive: { borderColor: theme.colors.brand, backgroundColor: "#14271f" }, groupEmoji: { fontSize: 20 }, groupPhoto: { width: 24, height: 24, borderRadius: 8 }, groupName: { color: theme.colors.text, fontWeight: "800", fontSize: 11 }, groupCount: { color: theme.colors.muted, fontSize: 9 }, feedHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 }, feedHint: { color: theme.colors.muted, fontSize: 11 }, loader: { marginVertical: 50 },
@@ -4138,7 +4375,86 @@ const styles = StyleSheet.create({
   postCardLight: { marginHorizontal: 0, borderColor: "rgba(255,255,255,0.74)", borderRadius: 20, backgroundColor: "rgba(255,255,255,0.92)", shadowColor: "#101828", shadowOpacity: 0.14, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 6, paddingHorizontal: 16 },
   inlineCommunitiesLight: { marginHorizontal: 0, borderColor: "rgba(255,255,255,0.72)", borderRadius: 20, backgroundColor: "rgba(255,255,255,0.90)", shadowColor: "#101828", shadowOpacity: 0.13, shadowRadius: 15, shadowOffset: { width: 0, height: 8 }, elevation: 5 },
   inlineCommunityCardLight: { borderColor: "rgba(255,255,255,0.62)", backgroundColor: "rgba(240,242,245,0.84)", shadowColor: "#101828", shadowOpacity: 0.08, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 2 },
+  // Keep category choices in one short, Uber-like horizontal row.
+  topicCardHorizontal: { minWidth: 108, minHeight: 66, paddingHorizontal: 12, alignItems: "center", justifyContent: "center" },
+  topicInlineLabelHorizontal: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7 },
+  topicInlineIconHorizontal: { fontSize: 32, lineHeight: 36, flexShrink: 0 },
+  topicTitleHorizontal: { color: theme.colors.muted, fontWeight: "600", textAlign: "center", letterSpacing: -0.28 },
+  // Reference composition: a single inset card with a triangular people
+  // cluster, one benefit sentence, and a compact map affordance.
+  peopleDiscoveryReferenceFrame: { padding: 10, backgroundColor: "#101010", borderColor: "#2f2f2f", borderRadius: 16, shadowColor: "#000000", shadowOpacity: 0.38, shadowRadius: 14, shadowOffset: { width: 0, height: 7 }, elevation: 7 },
+  peopleDiscoveryReferenceInner: { minHeight: 112, flexDirection: "row", alignItems: "center", borderRadius: 4, backgroundColor: "#252525", paddingHorizontal: 14, shadowColor: "#000000", shadowOpacity: 0.20, shadowRadius: 7, shadowOffset: { width: 0, height: 3 }, elevation: 3 },
+  peopleDiscoveryTriangle: { width: 104, height: 86, flexShrink: 0, position: "relative" },
+  peopleDiscoveryTriangleAvatar: { position: "absolute", borderRadius: 999, backgroundColor: "#d9f9ea", padding: 1, shadowColor: "#000000", shadowOpacity: 0.36, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 6 },
+  peopleDiscoveryTriangleAvatar0: { left: 0, top: 17, width: 54, height: 54, zIndex: 2 },
+  peopleDiscoveryTriangleAvatar1: { left: 39, top: 1, width: 44, height: 44, zIndex: 3 },
+  peopleDiscoveryTriangleAvatar2: { left: 42, top: 43, width: 42, height: 42, zIndex: 1 },
+  peopleDiscoveryTriangleAvatarImage: { width: "100%", height: "100%", borderRadius: 999, backgroundColor: "#d9f9ea" },
+  peopleDiscoveryTriangleInitials: { color: "#087254", fontSize: 16, lineHeight: 45, textAlign: "center", fontWeight: "900" },
+  peopleDiscoveryReferenceCopy: { flex: 1, minWidth: 0, paddingHorizontal: 8 },
+  peopleDiscoveryReferenceMap: { width: 82, height: 68, alignItems: "center", justifyContent: "center" },
+  peopleDiscoveryReferenceMapImage: { width: 78, height: 63, borderRadius: 7 },
+  peopleDiscoveryReferenceMapCard: { width: 78, height: 58, alignItems: "center", justifyContent: "center", borderRadius: 9, backgroundColor: "#080808", transform: [{ rotate: "-9deg" }], shadowColor: "#000000", shadowOpacity: 0.32, shadowRadius: 7, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
+  peopleDiscoveryReferenceMapIcon: { width: 27, height: 27, marginTop: -8 },
+  peopleDiscoveryReferenceMapCardText: { position: "absolute", top: 8, right: 8, color: "#ffffff", fontSize: 8, lineHeight: 9, fontWeight: "800" },
+  peopleDiscoveryReferenceMapDots: { position: "absolute", bottom: 7, left: 11, flexDirection: "row", alignItems: "center", gap: 4 },
+  peopleDiscoveryReferenceMapDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: "#303030", borderWidth: 1, borderColor: "#414141" },
+  peopleDiscoveryReferenceMapDotActive: { width: 11, height: 11, borderRadius: 6, backgroundColor: "#ffffff" },
+  // Compact referral card: people, benefit, then a direct map affordance.
+  peopleDiscoveryTeaserCompact: { minHeight: 88, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 16, paddingVertical: 13 },
+  peopleDiscoveryTeaserAvatarsCompact: { width: 112, height: 54, flexShrink: 0 },
+  peopleDiscoveryTeaserCopyCompact: { flex: 1, minWidth: 0 },
+  peopleDiscoveryMapCompactAction: { width: 58, minHeight: 58, alignItems: "center", justifyContent: "center", gap: 1, borderRadius: 14, backgroundColor: "#292929", borderWidth: 1, borderColor: "rgba(255,255,255,.10)" },
+  peopleDiscoveryMapCompactIcon: { width: 30, height: 30 },
+  peopleDiscoveryMapCompactText: { color: "#d6e6df", fontSize: 8, lineHeight: 10, fontWeight: "800", textAlign: "center" },
+  // Vertical promo treatment: people first, then a distinct map tile.
+  peopleDiscoveryTeaserVertical: { padding: 18, gap: 16 },
+  peopleDiscoveryTeaserVerticalHeader: { alignItems: "center", gap: 11 },
+  peopleDiscoveryTeaserCopyVertical: { alignItems: "center" },
+  peopleDiscoveryMapTile: { minHeight: 104, flexDirection: "row", alignItems: "center", gap: 12, overflow: "hidden", borderRadius: 18, backgroundColor: "#292929", paddingHorizontal: 16, borderWidth: 1, borderColor: "rgba(255,255,255,.10)" },
+  peopleDiscoveryMapTileGlow: { position: "absolute", width: 180, height: 180, right: -50, top: -100, borderRadius: 999, backgroundColor: "rgba(24,193,138,.16)" },
+  peopleDiscoveryMapTileIcon: { width: 54, height: 54 },
+  peopleDiscoveryMapTileCopy: { flex: 1, minWidth: 0 },
+  peopleDiscoveryMapTileTitle: { color: "#ffffff", fontSize: 17, lineHeight: 21, fontWeight: "800" },
+  peopleDiscoveryMapTileBody: { color: "#b9c0bd", fontSize: 12, lineHeight: 16, marginTop: 2, fontWeight: "500" },
+  peopleDiscoveryMapTileArrow: { color: "#ffffff", fontSize: 30, lineHeight: 32, fontWeight: "400" },
+  peopleDiscoveryTeaserTopSpacious: { gap: 28 },
+  peopleDiscoveryTeaserAvatarsLarge: { width: 124, height: 58 },
+  peopleDiscoveryTeaserAvatarWrapLarge: { width: 58, height: 58, borderRadius: 29, padding: 3 },
+  peopleDiscoveryTeaserAvatarOverlapLarge: { marginLeft: -12 },
+  peopleDiscoveryTeaserAvatarLarge: { borderRadius: 25 },
+  peopleDiscoveryTeaserAvatarImageLarge: { borderRadius: 25 },
+  peopleDiscoveryTeaserInitialsLarge: { fontSize: 18, lineHeight: 52 },
+  peopleDiscoveryTeaserMoreLarge: { width: 38, height: 38, marginLeft: -10, borderRadius: 19 },
+  peopleDiscoveryTeaserMoreTextLarge: { fontSize: 12 },
+  peopleDiscoveryTeaserMapActionIconLarge: { width: 28, height: 28 },
+  // Testimonials intentionally stay neutral so the review, rather than a
+  // themed frame or pager, is the focal point (like Uber's promo carousel).
+  communityReviewCardUber: { minHeight: 104, backgroundColor: "#e7e7e7", borderColor: "#d4d4d4", borderRadius: 20, shadowColor: "#000000", shadowOpacity: 0.16, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+  communityReviewAvatarWrapUber: { backgroundColor: "#ffffff", shadowOpacity: 0.12, elevation: 2 },
   textPrimaryLight: { color: "#151719" },
   textBodyLight: { color: "#1c1e21" },
   textSecondaryLight: { color: "#65676b" },
+  topicGridOffset: { marginLeft: -8, paddingLeft: 0 },
+  relevanceTitleCompact: { fontSize: 17, lineHeight: 21, fontWeight: "700" },
+  feedControlsCompact: { minHeight: 46 },
+  feedLocationButtonCompact: { minHeight: 46 },
+  inlineCommunitiesFeatured: { marginTop: 16, marginBottom: 14, borderColor: "rgba(116, 209, 165, 0.42)", backgroundColor: "#1d211f", shadowOpacity: 0.46, shadowRadius: 20, shadowOffset: { width: 0, height: 10 }, elevation: 8 },
+  inlineCommunityCardFeatured: { backgroundColor: "#292c2b", borderColor: "rgba(255,255,255,.13)", shadowOpacity: 0.34, elevation: 5 },
+  referralLeads: { marginTop: 2, marginBottom: 14, paddingVertical: 14, gap: 8, borderRadius: 19, borderWidth: 1, borderColor: "rgba(255,255,255,.12)", backgroundColor: "#181a19", shadowColor: "#000", shadowOpacity: .32, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 6 },
+  referralLeadsLight: { backgroundColor: "#ffffff", borderColor: "rgba(15,23,42,.10)", shadowColor: "#101828", shadowOpacity: .12 },
+  referralLeadsHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16 },
+  referralLeadsTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "900", marginTop: 2 },
+  referralLeadsHint: { color: theme.colors.brand, fontSize: 11, fontWeight: "900" },
+  referralLeadsBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, paddingHorizontal: 16 },
+  referralLeadsRail: { paddingHorizontal: 16, gap: 10 },
+  referralLeadCard: { width: 132, minHeight: 151, alignItems: "center", padding: 11, borderRadius: 15, borderWidth: 1, borderColor: "rgba(255,255,255,.09)", backgroundColor: "#262928" },
+  referralLeadCardLight: { backgroundColor: "#f1f4f3", borderColor: "rgba(15,23,42,.08)" },
+  referralLeadAvatar: { width: 42, height: 42, borderRadius: 21, backgroundColor: "#d9fae9" },
+  referralLeadAvatarImage: { borderRadius: 21 },
+  referralLeadInitials: { color: "#087052", fontSize: 14, fontWeight: "900" },
+  referralLeadName: { width: "100%", color: theme.colors.text, fontSize: 12, fontWeight: "900", textAlign: "center", marginTop: 7 },
+  referralLeadReason: { width: "100%", color: theme.colors.muted, fontSize: 9, fontWeight: "700", textAlign: "center", marginTop: 3 },
+  referralLeadAsk: { width: "100%", minHeight: 29, alignItems: "center", justifyContent: "center", marginTop: "auto", borderRadius: 15, backgroundColor: theme.colors.brand },
+  referralLeadAskText: { color: "#06291e", fontSize: 11, fontWeight: "900" },
 });

@@ -41,6 +41,10 @@ export type PeopleMapProps = {
   // member's location and is used only to give an empty map a useful start.
   focus?: PeopleMapFocus | null;
   focusSelected?: boolean;
+  // True for an explicit search or area tap. False while the member pans, so
+  // loading another city never snaps the map away from their current viewport.
+  followFocus?: boolean;
+  onUserPanStart?: () => void;
   onRegionChangeComplete?: (region: PeopleMapRegion) => void;
 };
 

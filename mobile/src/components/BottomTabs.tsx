@@ -92,7 +92,7 @@ export function BottomTabs({ active, unreadCount, user, onChange, hidden = false
           }),
           height: compactMotion.interpolate({
             inputRange: [0, 1],
-            outputRange: [68 + layout.navVisualOverlap, 52 + layout.navVisualOverlap],
+            outputRange: [62 + layout.navVisualOverlap, 48 + layout.navVisualOverlap],
           }),
         },
         layout.isTablet
@@ -221,7 +221,7 @@ const styles = StyleSheet.create({
   },
   card: {
     position: "absolute",
-    borderRadius: 31,
+    borderRadius: 28,
     borderWidth: 1,
     borderColor: theme.colors.line,
     backgroundColor: theme.colors.panel,
@@ -235,7 +235,7 @@ const styles = StyleSheet.create({
   cardDark: { borderWidth: 0, backgroundColor: "#000000", shadowOpacity: 0.48, shadowRadius: 18 },
   glassClip: {
     ...StyleSheet.absoluteFillObject,
-    borderRadius: 31,
+    borderRadius: 28,
     overflow: "hidden",
     // Native blur/liquid-glass can produce its first sampled frame only after
     // the underlying scroll view invalidates. Paint the stable material color
@@ -283,14 +283,14 @@ const styles = StyleSheet.create({
     overflow: "visible",
   },
   itemContent: {
-    width: 58,
-    height: 60,
+    width: 54,
+    height: 55,
     alignItems: "center",
     justifyContent: "center",
     gap: 0,
   },
   centerItemContent: {
-    height: 64,
+    height: 58,
     justifyContent: "center",
     paddingTop: 0,
   },
@@ -312,10 +312,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   centerIconFrame: {
-    width: 48,
-    height: 48,
-    marginTop: -14,
-    borderRadius: 24,
+    width: 44,
+    height: 44,
+    marginTop: -10,
+    borderRadius: 22,
     backgroundColor: theme.colors.brand,
     borderWidth: 3,
     borderColor: theme.colors.panel,
@@ -326,7 +326,7 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   selectedCenterItem: {
-    borderRadius: 24,
+    borderRadius: 22,
     backgroundColor: "#28c997",
     borderColor: "rgba(224,255,243,0.75)",
   },

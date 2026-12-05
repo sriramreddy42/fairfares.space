@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import MapView, { Marker, PROVIDER_GOOGLE } from "react-native-maps";
-import type { PeopleMapMember, PeopleMapProps } from "./PeopleMap";
+import type { PeopleMapMember, PeopleMapProps, PeopleMapRegion } from "./PeopleMap";
 import { UserAvatar } from "./UserAvatar";
 
-export function PeopleMap({ members, focus, focusSelected, onMemberPress, onAreaPress, onRegionChangeComplete }: PeopleMapProps) {
+export function PeopleMap({ members, focus, focusSelected, followFocus = true, onMemberPress, onAreaPress, onUserPanStart, onRegionChangeComplete }: PeopleMapProps) {
   const mapRef = useRef<MapView>(null);
+  const programmaticRegionUntilRef = useRef(0);
   const [mapReady, setMapReady] = useState(false);
+  const [mapLongitudeDelta, setMapLongitudeDelta] = useState(.36);
+  const [companyLabelsHidden, setCompanyLabelsHidden] = useState(false);
+  const [lastRegion, setLastRegion] = useState<PeopleMapRegion | null>(null);
   const points = useMemo(() => members.filter((member) => Number.isFinite(member.latitude) && Number.isFinite(member.longitude) && !(member.latitude === 0 && member.longitude === 0)), [members]);
   // Each person gets their own pin, but every pin is deliberately offset around
   // the city centre. This gives a useful visual spread without representing an
@@ -14,30 +18,96 @@ export function PeopleMap({ members, focus, focusSelected, onMemberPress, onArea
   const markers = useMemo(() => {
     const groups = new Map<string, PeopleMapMember[]>();
     points.forEach((member) => {
-      const cityKey = member.city.trim().toLocaleLowerCase() || `${member.latitude.toFixed(2)},${member.longitude.toFixed(2)}`;
+      // Nearby cities such as Denver, Aurora, and Parker must share a single
+      // layout cluster. Otherwise each city independently places its first
+      // pin close to the same metro centre and their labels collide. A stable
+      // half-degree grid keeps metro placement deterministic without exposing
+      // any precise member location.
+      const metroLatitude = (Math.round(member.latitude * 2) / 2).toFixed(1);
+      const metroLongitude = (Math.round(member.longitude * 2) / 2).toFixed(1);
+      const cityKey = `${metroLatitude},${metroLongitude}`;
       groups.set(cityKey, [...(groups.get(cityKey) || []), member]);
     });
-    return [...groups.entries()].flatMap(([cityKey, cityMembers]) => cityMembers
-      .sort((left, right) => left.id - right.id)
-      .map((member, index) => {
-        // Space a city's members around concentric city-level rings. The outer
-        // ring stays within the general city area and is deliberately unrelated
-        // to homes, listings, or live device positions.
-        const ringIndex = Math.floor(index / 8);
-        const slots = Math.min(8, cityMembers.length - ringIndex * 8);
-        const slot = index % 8;
-        const angle = ((stableHash(cityKey) % 360) + (slot * 360) / slots) * Math.PI / 180;
-        // Give every person breathing room at the default city zoom. These
-        // are deterministic city-level offsets, not homes or live locations.
-        const radius = .125 + ringIndex * .085;
-        return {
+    return [...groups.entries()].flatMap(([cityKey, cityMembers]) => {
+      // Work from one metro centre, not each member's incoming coordinate.
+      // These positions are deliberately approximate: their only job is to
+      // make city-level discovery readable without implying an address.
+      const cityCenter = cityMembers.reduce((center, member) => ({
+        latitude: center.latitude + member.latitude / cityMembers.length,
+        longitude: center.longitude + member.longitude / cityMembers.length,
+      }), { latitude: 0, longitude: 0 });
+      const longitudeScale = Math.max(.55, Math.cos(cityCenter.latitude * Math.PI / 180));
+      type Box = { left: number; right: number; top: number; bottom: number };
+      const overlaps = (left: Box, right: Box) => left.left < right.right && left.right > right.left && left.top < right.bottom && left.bottom > right.top;
+      const boxesFor = (x: number, y: number, companyOnLeft: boolean, hasCompany: boolean): Box[] => {
+        // These are the actual visual reservations: avatar/status, the side
+        // company pill, and the housing pill below. They are intentionally
+        // more generous than the rendered views so labels never touch.
+        const avatar = { left: x - .15, right: x + .15, top: y - .15, bottom: y + .15 };
+        const housing = { left: x - .28, right: x + .28, top: y - .49, bottom: y - .25 };
+        if (!hasCompany) return [avatar, housing];
+        const company = companyOnLeft
+          ? { left: x - .55, right: x - .17, top: y - .12, bottom: y + .12 }
+          : { left: x + .17, right: x + .55, top: y - .12, bottom: y + .12 };
+        return [avatar, housing, company];
+      };
+      const reserved: Box[] = [];
+      const placed: Array<PeopleMapMember & { key: string; latitude: number; longitude: number; layoutRadius: number; companyOnLeft: boolean; showCompanyName: boolean }> = [];
+      const ordered = [...cityMembers].sort((left, right) => Number(Boolean(right.isViewer)) - Number(Boolean(left.isViewer)) || left.id - right.id);
+      const columns = Math.min(4, Math.max(2, Math.ceil(Math.sqrt(ordered.length))));
+      const candidates: Array<{ x: number; y: number }> = [];
+      // A stable, staggered lattice gives each person an explicit label-sized
+      // cell. It is expanded only when all existing cells are occupied.
+      for (let row = -5; row <= 5; row += 1) {
+        for (let column = -5; column <= 5; column += 1) {
+          candidates.push({ x: column * .64 + (Math.abs(row) % 2 ? .08 : 0), y: row * .58 });
+        }
+      }
+      candidates.sort((left, right) => left.x * left.x + left.y * left.y - (right.x * right.x + right.y * right.y) || left.y - right.y || left.x - right.x);
+      ordered.forEach((member) => {
+        const hasCompany = Boolean(String(member.companyName || "").trim());
+        let selected: { x: number; y: number; companyOnLeft: boolean; boxes: Box[] } | null = null;
+        for (const candidate of candidates) {
+          // Put pills toward the outside first; try the opposite side only
+          // when its full reserved rectangle is also clear.
+          const preferredLeft = candidate.x <= 0;
+          for (const companyOnLeft of [preferredLeft, !preferredLeft]) {
+            const boxes = boxesFor(candidate.x, candidate.y, companyOnLeft, hasCompany);
+            if (!boxes.some((box) => reserved.some((occupied) => overlaps(box, occupied)))) {
+              selected = { ...candidate, companyOnLeft, boxes };
+              break;
+            }
+          }
+          if (selected) break;
+        }
+        // The lattice has ample capacity, but retain a deterministic safe
+        // fallback rather than allowing a collision if a city grows unusually.
+        const safe = selected || { x: placed.length * .72, y: Math.ceil(placed.length / columns) * .66, companyOnLeft: false, boxes: [] };
+        reserved.push(...safe.boxes);
+        const radius = Math.max(Math.abs(safe.x), Math.abs(safe.y)) + .58;
+        placed.push({
           ...member,
           key: `${member.id}-${cityKey}`,
-          latitude: member.latitude + Math.cos(angle) * radius,
-          longitude: member.longitude + Math.sin(angle) * radius * .82,
-        };
-      }));
+          latitude: cityCenter.latitude + safe.y,
+          longitude: cityCenter.longitude + safe.x / longitudeScale,
+          layoutRadius: radius,
+          companyOnLeft: safe.companyOnLeft,
+          showCompanyName: hasCompany,
+        });
+      });
+      return placed;
+    });
   }, [points]);
+  const selectedRegionDelta = useMemo(() => {
+    // Do not zoom a small group unnecessarily. As a city gets denser, widen
+    // the visible city region only enough to keep the deliberately spread
+    // pins and their company labels readable.
+    const outerRadius = markers.reduce((largest, marker) => Math.max(largest, marker.layoutRadius || 0), 0);
+    if (outerRadius <= .2) return .36;
+    // Larger dense-city rings deliberately zoom out enough to preserve the
+    // clearance above. This is city-level placement, never a live location.
+    return Math.min(4.4, Math.max(.72, outerRadius * 2.15 + .48));
+  }, [markers]);
   // An affiliation-only search has no chosen city. At that level, show one
   // marker per city with a member count; individual pins appear after a city
   // is selected. This keeps a nationwide/company result legible.
@@ -49,19 +119,25 @@ export function PeopleMap({ members, focus, focusSelected, onMemberPress, onArea
     count: points.filter((member) => member.city.trim().toLocaleLowerCase() === key).length,
   })), [points]);
   const isAreaOverview = !focusSelected;
-  // react-native-maps on iOS can abort inside AIRMap when Fabric reconciles a
-  // changing marker child list in place. Remount the native map when the pin
-  // dataset/mode actually changes instead of asking AIRMap to insert and move
-  // custom marker views in an existing hierarchy.
-  const mapContentKey = useMemo(() => `${isAreaOverview ? "areas" : "people"}:${(isAreaOverview ? areaMarkers : markers).map((marker) => marker.key).join("|")}`, [areaMarkers, isAreaOverview, markers]);
+  // Switch map instances only when changing between the city overview and
+  // individual people. Keeping the same instance while new city pins arrive
+  // prevents the map from bouncing back mid-pan.
+  const mapContentKey = isAreaOverview ? "areas" : "people";
+
+  useEffect(() => { setCompanyLabelsHidden(false); }, [mapContentKey]);
 
   useEffect(() => {
     if (!mapReady) return;
     const timer = setTimeout(() => {
-      if (focusSelected && focus && Number.isFinite(focus.latitude) && Number.isFinite(focus.longitude)) {
-        mapRef.current?.animateToRegion({ ...focus, latitudeDelta: .36, longitudeDelta: .36 }, 300);
+      if (followFocus && focusSelected && focus && Number.isFinite(focus.latitude) && Number.isFinite(focus.longitude)) {
+        programmaticRegionUntilRef.current = Date.now() + 900;
+        mapRef.current?.animateToRegion({ ...focus, latitudeDelta: selectedRegionDelta, longitudeDelta: selectedRegionDelta }, 300);
         return;
       }
+      // A user-driven pan may load another city and change the pin dataset.
+      // Do not then fit or animate the map: their chosen viewport is retained
+      // through the existing native map viewport.
+      if (focusSelected && !followFocus) return;
       if (points.length) {
         if ((isAreaOverview ? areaMarkers : markers).length === 1) {
           const marker = (isAreaOverview ? areaMarkers : markers)[0];
@@ -79,7 +155,7 @@ export function PeopleMap({ members, focus, focusSelected, onMemberPress, onArea
       }
     }, 180);
     return () => clearTimeout(timer);
-  }, [areaMarkers, focus, focusSelected, isAreaOverview, markers, points, mapReady]);
+  }, [areaMarkers, focus, focusSelected, followFocus, isAreaOverview, markers, points, mapReady, selectedRegionDelta]);
 
   const center = (focusSelected ? focus : null) || points[0] || focus || { latitude: 20, longitude: 0 };
   return <MapView
@@ -92,7 +168,7 @@ export function PeopleMap({ members, focus, focusSelected, onMemberPress, onArea
     mapType={Platform.OS === "ios" ? "mutedStandard" : "standard"}
     userInterfaceStyle="light"
     style={StyleSheet.absoluteFillObject}
-    initialRegion={{ latitude: center.latitude, longitude: center.longitude, latitudeDelta: focus || points.length ? .36 : 100, longitudeDelta: focus || points.length ? .36 : 100 }}
+    initialRegion={lastRegion || { latitude: center.latitude, longitude: center.longitude, latitudeDelta: focus || points.length ? selectedRegionDelta : 100, longitudeDelta: focus || points.length ? selectedRegionDelta : 100 }}
     toolbarEnabled={false}
     showsCompass={false}
     scrollEnabled
@@ -101,11 +177,30 @@ export function PeopleMap({ members, focus, focusSelected, onMemberPress, onArea
     pitchEnabled
     zoomTapEnabled
     moveOnMarkerPress={false}
-    onRegionChangeComplete={onRegionChangeComplete}
+    onPanDrag={() => {
+      // Cancel a queued focus animation the moment the user takes control,
+      // rather than waiting for `onRegionChangeComplete` after the gesture.
+      programmaticRegionUntilRef.current = 0;
+      onUserPanStart?.();
+    }}
+    onRegionChangeComplete={(region) => {
+      setLastRegion(region);
+      setMapLongitudeDelta((current) => Math.abs(current - region.longitudeDelta) > .002 ? region.longitudeDelta : current);
+      const isProgrammatic = Date.now() <= programmaticRegionUntilRef.current;
+      if (!isProgrammatic) {
+        setCompanyLabelsHidden(region.longitudeDelta > selectedRegionDelta * 1.16);
+        onRegionChangeComplete?.(region);
+      }
+    }}
   >
     {isAreaOverview
       ? areaMarkers.map((area) => <PeopleMapAreaPin key={area.key} city={area.city} latitude={area.latitude} longitude={area.longitude} count={area.count} onPress={onAreaPress} />)
-      : markers.map((member) => <PeopleMapPersonPin key={member.key} member={member} onPress={onMemberPress} />)}
+      : markers.map((member) => <PeopleMapPersonPin
+        key={member.key}
+        member={member}
+        showCompanyLabels={!companyLabelsHidden}
+        onPress={onMemberPress}
+      />)}
   </MapView>;
 }
 
@@ -121,11 +216,14 @@ function stableHash(value: string) {
   return hash >>> 0;
 }
 
-function PeopleMapPersonPin({ member, onPress }: { member: PeopleMapMember & { latitude: number; longitude: number }; onPress?: (member: PeopleMapMember) => void }) {
+function PeopleMapPersonPin({ member, showCompanyLabels = true, onPress }: { member: PeopleMapMember & { latitude: number; longitude: number; companyOnLeft?: boolean; showCompanyName?: boolean }; showCompanyLabels?: boolean; onPress?: (member: PeopleMapMember) => void }) {
   const isExternalContact = member.source === "EXTERNAL_CONTACT" || member.isExternalContact;
   const isContact = member.source === "CONTACT" || member.source === "SAVED_CONTACT" || isExternalContact;
   const hasCompanyMatch = Boolean(member.boosted);
   const demandScale = member.housingIntent === "NEED_PLACE" ? 1.2 : 1;
+  // Emphasise the person, never the attached text. Scaling the whole marker
+  // made a matched member's company pill much wider than its reserved space.
+  const avatarScale = (hasCompanyMatch ? 1.16 : 1) * demandScale;
   const intentStyle = member.housingIntent === "HAVE_PLACE"
     ? { halo: styles.pinHaloHavePlace, marker: styles.markerHavePlace, status: styles.pinStatusHavePlace }
     : member.housingIntent === "NEED_ROOMMATE"
@@ -140,8 +238,8 @@ function PeopleMapPersonPin({ member, onPress }: { member: PeopleMapMember & { l
   // after a tap; repeating it beside every pin makes dense cities unreadable.
   const housingCallout = housingLabel;
   const rawCompanyName = String(member.companyName || "").trim();
-  const companyName = rawCompanyName ? (member.isViewer ? `You · ${rawCompanyName}` : rawCompanyName) : "";
-  const companyOnLeft = stableHash(`${member.id}:${companyName}`) % 2 === 0;
+  const companyName = rawCompanyName && showCompanyLabels && member.showCompanyName !== false ? (member.isViewer ? `You · ${rawCompanyName}` : rawCompanyName) : "";
+  const companyOnLeft = member.companyOnLeft ?? (stableHash(`${member.id}:${companyName}`) % 2 === 0);
 
   return <Marker
     onPress={() => onPress?.(member)}
@@ -151,12 +249,12 @@ function PeopleMapPersonPin({ member, onPress }: { member: PeopleMapMember & { l
     // iOS AIRMap crash path; imagery loads correctly on the next map remount.
     tracksViewChanges={false}
   >
-    <View style={[styles.pinWrap, { transform: [{ scale: (hasCompanyMatch ? 1.16 : 1) * demandScale }] }]}>
+    <View style={styles.pinWrap}>
       <View style={styles.pinMarkerStage}>
-        <View style={[styles.pinHalo, intentStyle.halo, isContact && styles.pinHaloContact, isExternalContact && styles.pinHaloExternalContact, hasCompanyMatch && styles.pinHaloBoosted, member.isViewer && styles.pinHaloViewer]} />
+        <View style={[styles.pinHalo, intentStyle.halo, isContact && styles.pinHaloContact, isExternalContact && styles.pinHaloExternalContact, hasCompanyMatch && styles.pinHaloBoosted, member.isViewer && styles.pinHaloViewer, { transform: [{ scale: avatarScale }] }]} />
         <View style={styles.pinMarkerRow}>
           <View style={[styles.pinCompanySlot, styles.pinCompanySlotLeft]}>{companyName && companyOnLeft ? <View style={[styles.pinCompanySide, member.isViewer && styles.pinCompanySideViewer]}><Text style={[styles.pinCompanySideText, member.isViewer && styles.pinCompanySideTextViewer]} numberOfLines={1}>{companyName}</Text></View> : null}</View>
-          <View style={[styles.marker, intentStyle.marker, isContact && styles.markerContact, isExternalContact && styles.markerExternalContact, hasCompanyMatch && styles.markerBoosted, member.isViewer && styles.markerViewer]}>
+          <View style={[styles.marker, intentStyle.marker, isContact && styles.markerContact, isExternalContact && styles.markerExternalContact, hasCompanyMatch && styles.markerBoosted, member.isViewer && styles.markerViewer, { transform: [{ scale: avatarScale }] }]}>
             <UserAvatar
               photoUrl={member.photoUrl}
               style={styles.markerImage}
@@ -214,14 +312,15 @@ const styles = StyleSheet.create({
   // readable affiliation pill. Only the viewer adds the “You ·” prefix.
   pinCompanySide: { maxWidth: 76, minHeight: 22, justifyContent: "center", borderRadius: 11, borderWidth: 1, borderColor: "rgba(255,255,255,.92)", paddingHorizontal: 8, backgroundColor: "#075e47", shadowColor: "#102a21", shadowOpacity: .24, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
   pinCompanySideText: { color: "#ffffff", fontSize: 9, lineHeight: 11, fontWeight: "900", textAlign: "center" },
-  // The member's own affiliation is a useful orientation cue. Give it a
-  // stronger treatment than other company labels without changing their map
-  // density or prominence.
-  // Reserve enough content width for the full “You · Company” string instead
-  // of letting the normal compact company slot truncate the member's own tag.
-  pinCompanySideViewer: { minWidth: 96, maxWidth: 112, minHeight: 25, paddingHorizontal: 9, borderRadius: 13, borderWidth: 1.5, borderColor: "#ffffff", shadowOpacity: .26, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 4 },
-  pinCompanySideTextViewer: { color: "#ffffff", fontSize: 10, lineHeight: 12, fontWeight: "900" },
-  pinHousingCallout: { maxWidth: 96, minHeight: 19, marginTop: 4, justifyContent: "center", borderRadius: 10, borderWidth: 1, paddingHorizontal: 7, shadowColor: "#102a21", shadowOpacity: .18, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
+  // Keep the viewer's pin compact too. It remains identifiable by its green
+  // ring/status badge, without forcing a larger footprint for every city pin.
+  pinCompanySideViewer: { maxWidth: 84, minHeight: 22, paddingHorizontal: 8, borderRadius: 11, borderWidth: 1.5, borderColor: "#ffffff", shadowOpacity: .26, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 4 },
+  pinCompanySideTextViewer: { color: "#ffffff", fontSize: 9, lineHeight: 11, fontWeight: "900" },
+  pinViewerCompanyTop: { position: "absolute", bottom: 49, maxWidth: 88, minHeight: 22, justifyContent: "center", borderRadius: 11, borderWidth: 1.5, borderColor: "#ffffff", paddingHorizontal: 8, backgroundColor: "#075e47", shadowColor: "#102a21", shadowOpacity: .26, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 4 },
+  // Leave a clear vertical lane below the pin. The status badge occupies the
+  // lower-right edge of the avatar, so a tight callout margin causes both
+  // affordances to collide even when city pins are well spaced.
+  pinHousingCallout: { maxWidth: 96, minHeight: 19, marginTop: 15, justifyContent: "center", borderRadius: 10, borderWidth: 1, paddingHorizontal: 7, shadowColor: "#102a21", shadowOpacity: .18, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
   pinHousingCalloutHavePlace: { borderColor: "#18ad7a", backgroundColor: "rgba(239,255,247,.97)" },
   pinHousingCalloutNeedPlace: { borderColor: "#7189ff", backgroundColor: "rgba(246,248,255,.97)" },
   pinHousingCalloutNeedRoommate: { borderColor: "#e18a13", backgroundColor: "rgba(255,249,238,.97)" },

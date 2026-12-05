@@ -840,7 +840,7 @@ function FairFaresApp() {
           notificationPermissionPromptShownRef.current = true;
           Alert.alert(
             "Turn on notifications",
-            "Enable notifications in Settings to hear Chitthi messages and receive carpool and rental updates.",
+            "Enable notifications in Settings to hear Chitthi messages and receive housing matches, carpool, and rental updates.",
             [
               { text: "Not now", style: "cancel" },
               { text: "Open Settings", onPress: () => void Linking.openSettings() }
@@ -3494,6 +3494,7 @@ function FairFaresApp() {
         }}
         onBottomTabsHiddenChange={setBottomTabsHidden}
         onBottomTabsCompactChange={setBottomTabsCompact}
+        bottomTabsCompact={bottomTabsCompact}
         initialPostId={linkedCommunityPostId}
         onInitialPostOpened={() => { setLinkedCommunityPostId(""); setContentLinkOpening(false); }}
         initialHousingMatchRequest={communityHousingMatchRequest}
@@ -3791,6 +3792,11 @@ function FairFaresApp() {
     && !staffPickupOpen
     && !paymentUrl
     && !paymentStatus;
+  // Keep Ask visually full-bleed while scrolling, but let the screen itself
+  // provide its resting safe-area padding. Otherwise SafeAreaView leaves a
+  // stationary black band above the moving feed.
+  const communityFullBleedTop = activeTab === "community" && !bottomTabsHidden;
+  const fullBleedTop = marketplaceFullBleedTop || communityFullBleedTop || (activeTab === "messenger" && bottomTabsHidden);
 
   const searchRightEdgeBackResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponderCapture: () => false,
@@ -3808,12 +3814,12 @@ function FairFaresApp() {
   return (
     <NearbyRelayProvider user={data?.user || null}>
     <SafeAreaView
-      style={[styles.safe, { backgroundColor: effectiveColorScheme === "light" ? "#f3f4f6" : "#1c1c1e" }, activeTab === "messenger" && (effectiveColorScheme === "light" ? styles.chittiSafeLight : styles.chittiSafe), activeTab === "messenger" && bottomTabsHidden && styles.chittiThreadSafe, launchVisible && { backgroundColor: "#020817" }]}
-      edges={marketplaceFullBleedTop || (activeTab === "messenger" && bottomTabsHidden) ? ["right", "left"] : ["top", "right", "left"]}
+      style={[styles.safe, { backgroundColor: effectiveColorScheme === "light" ? "#f3f4f6" : activeTab === "community" ? "#050706" : "#101010" }, activeTab === "messenger" && (effectiveColorScheme === "light" ? styles.chittiSafeLight : styles.chittiSafe), activeTab === "messenger" && bottomTabsHidden && styles.chittiThreadSafe, launchVisible && { backgroundColor: "#020817" }]}
+      edges={fullBleedTop ? ["right", "left"] : ["top", "right", "left"]}
     >
       <StatusBar
         style={launchVisible ? "light" : activeTab === "messenger" && bottomTabsHidden ? "dark" : effectiveColorScheme === "light" ? "dark" : "light"}
-        backgroundColor={launchVisible ? "#020817" : marketplaceFullBleedTop ? "#dff3ff" : activeTab === "messenger" ? (bottomTabsHidden ? "#C4D9CE" : effectiveColorScheme === "light" ? "#f3f4f6" : "#052017") : effectiveColorScheme === "light" ? "#f3f4f6" : "#1c1c1e"}
+        backgroundColor={launchVisible ? "#020817" : marketplaceFullBleedTop ? "#dff3ff" : activeTab === "messenger" ? (bottomTabsHidden ? "#C4D9CE" : effectiveColorScheme === "light" ? "#f3f4f6" : "#052017") : effectiveColorScheme === "light" ? "#f3f4f6" : activeTab === "community" ? "#050706" : "#101010"}
         translucent
       />
       <CriticalBrandAssetPreloader />

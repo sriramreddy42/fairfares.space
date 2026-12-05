@@ -42,12 +42,14 @@ export const theme = {
   colors: {
     // Neutral charcoal surfaces: reserve FairFares green for actions and status,
     // rather than tinting the entire interface green.
-    bg: adaptiveColor("#f3f4f6", "#1c1c1e", "@color/ff_background"),
-    panel: adaptiveColor("rgba(255,255,255,0.92)", "rgba(35,35,37,0.98)", "@color/ff_surface"),
-    panel2: adaptiveColor("rgba(240,242,245,0.90)", "rgba(45,45,47,0.98)", "@color/ff_surface_variant"),
+    // A near-black foundation feels more intentional than charcoal, while
+    // still leaving enough tonal separation for cards outside the Ask feed.
+    bg: adaptiveColor("#f3f4f6", "#101010", "@color/ff_background"),
+    panel: adaptiveColor("rgba(255,255,255,0.92)", "#181818", "@color/ff_surface"),
+    panel2: adaptiveColor("rgba(240,242,245,0.90)", "#242424", "@color/ff_surface_variant"),
     // Dark surfaces are separated by tone, not bright outlines. This keeps
     // cards quiet and lets the green actions carry the visual hierarchy.
-    line: adaptiveColor("#dddfe2", "rgba(255,255,255,0.12)", "@color/ff_outline"),
+    line: adaptiveColor("#dddfe2", "rgba(255,255,255,0.08)", "@color/ff_outline"),
     text: adaptiveColor("#050505", "#f4f4f5", "@color/ff_on_background"),
     muted: adaptiveColor("#65676b", "#a7a9ae", "@color/ff_on_surface_variant"),
     soft: adaptiveColor("#1c1e21", "#e4e5e7", "@color/ff_on_surface"),
@@ -80,8 +82,8 @@ export const theme = {
     eyebrow: { fontSize: 11, lineHeight: 15, fontWeight: "700" as const, letterSpacing: 0.7, textTransform: "uppercase" as const }
   },
   depth: {
-    card: { backgroundColor: adaptiveColor("rgba(255,255,255,0.92)", "rgba(35,35,37,0.98)", "@color/ff_surface"), borderColor: adaptiveColor("rgba(255,255,255,0.72)", "rgba(255,255,255,0.10)", "@color/ff_outline"), borderWidth: 1, borderRadius: 18, shadowColor: "#000", shadowOpacity: Platform.OS === "android" ? 0 : 0.12, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: Platform.OS === "android" ? 0 : 4 },
-    raised: { backgroundColor: adaptiveColor("rgba(255,255,255,0.86)", "rgba(36,36,37,0.90)", "@color/ff_surface_variant"), borderColor: adaptiveColor("rgba(255,255,255,0.68)", "rgba(255,255,255,0.12)", "@color/ff_outline"), borderWidth: 1, borderRadius: 18, shadowColor: "#101828", shadowOpacity: Platform.OS === "android" ? 0 : 0.11, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: Platform.OS === "android" ? 0 : 4 },
-    input: { backgroundColor: adaptiveColor("rgba(255,255,255,0.78)", "rgba(36,36,37,0.86)", "@color/ff_surface_variant"), borderColor: adaptiveColor("rgba(255,255,255,0.62)", "rgba(255,255,255,0.10)", "@color/ff_outline"), borderWidth: 1, borderRadius: 18 }
+    card: { backgroundColor: adaptiveColor("rgba(255,255,255,0.92)", "#181818", "@color/ff_surface"), borderColor: adaptiveColor("rgba(255,255,255,0.72)", "rgba(255,255,255,0.08)", "@color/ff_outline"), borderWidth: 1, borderRadius: 18, shadowColor: "#000", shadowOpacity: Platform.OS === "android" ? 0 : 0.18, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: Platform.OS === "android" ? 0 : 4 },
+    raised: { backgroundColor: adaptiveColor("rgba(255,255,255,0.86)", "#242424", "@color/ff_surface_variant"), borderColor: adaptiveColor("rgba(255,255,255,0.68)", "rgba(255,255,255,0.08)", "@color/ff_outline"), borderWidth: 1, borderRadius: 18, shadowColor: "#000", shadowOpacity: Platform.OS === "android" ? 0 : 0.18, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: Platform.OS === "android" ? 0 : 4 },
+    input: { backgroundColor: adaptiveColor("rgba(255,255,255,0.78)", "#242424", "@color/ff_surface_variant"), borderColor: adaptiveColor("rgba(255,255,255,0.62)", "rgba(255,255,255,0.08)", "@color/ff_outline"), borderWidth: 1, borderRadius: 18 }
   }
 };

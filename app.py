@@ -276,6 +276,10 @@ _NATIVE_ANALYTICS_WORKER_SCHEDULED = False
 _PUSH_OUTBOX_WORKER_LOCK = threading.Lock()
 _PUSH_OUTBOX_WAKE_EVENT = threading.Event()
 _PUSH_TOKEN_REGISTRATION_LOCK = threading.Lock()
+# A housing search is useful, but repeated listing alerts quickly become
+# noisy. Members can still see every live match in Ask; push is only the
+# nudge that brings them back.
+HOUSING_MATCH_PUSH_DAILY_LIMIT = 2
 _MOBILE_SEARCH_CACHE: dict[tuple[object, ...], tuple[float, object]] = {}
 _MOBILE_SEARCH_KEY_LOCKS: dict[tuple[object, ...], threading.Lock] = {}
 _POPULAR_CITY_CACHE: dict[str, tuple[float, list[dict[str, object]]]] = {}
@@ -8972,6 +8976,7 @@ def init_db() -> None:
         con.execute("CREATE INDEX IF NOT EXISTS idx_mobile_push_tokens_user ON mobile_push_tokens(user_id, enabled)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_mobile_push_outbox_due ON mobile_push_outbox(status, next_attempt_at, id)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_mobile_push_outbox_ticket ON mobile_push_outbox(expo_ticket_id, status)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_housing_match_pushes_recipient_created ON housing_match_pushes(requester_user_id, created_at)")
         # SQLite treats NULL values as distinct in a table UNIQUE constraint.
         # User-level automations intentionally have no booking_id, so use a
         # null-safe expression index for real once-only delivery semantics.
@@ -19703,20 +19708,20 @@ def people_map_city_pool(viewer_id: int, city: object, company_or_school: object
         with db() as con:
             con.create_function("map_city", 1, people_map_city_key, deterministic=True)
             con.create_function("map_company", 1, people_map_company_key, deterministic=True)
-            # A city search always includes the viewer's own city-level pin,
-            # alongside every other verified member in that city. Company is
-            # an optional narrowing filter for other members, never a reason
-            # to hide the viewer from an area-only result.
+            # A city search always contains every eligible person in that
+            # city.  A company/school value is a relevance signal only: it
+            # prioritizes and labels matching people, but must never hide a
+            # person who works or studies somewhere else.
             eligibility_where = """guest_account = 0 AND is_verified = 1
                 AND suspended_at IS NULL AND (
                   (id = ?
                     AND (map_city(local_city) = map_city(?) OR map_city(relocation_city) = map_city(?)))
                   OR
-                  (id != ? AND (? = '' OR map_company(relocation_company) = ?)
+                  (id != ?
                     AND (map_city(local_city) = map_city(?)
                       OR map_city(relocation_city) = map_city(?)))
                 )"""
-            args = (int(viewer_id or 0), target_city, target_city, int(viewer_id or 0), affiliation, affiliation, target_city, target_city)
+            args = (int(viewer_id or 0), target_city, target_city, int(viewer_id or 0), target_city, target_city)
             count_row = con.execute(
                 f"""SELECT COUNT(*) AS total,
                     SUM(CASE WHEN map_company(relocation_company) = ? AND ? != '' THEN 1 ELSE 0 END) AS company_matches
@@ -26521,6 +26526,19 @@ def notify_housing_request_matches(listing: sqlite3.Row | dict[str, object]) -> 
                         match_count = preferred_area_count
                         match_scope = preferred_area
                 match_count = max(1, match_count)
+                # A person may have several active requests, but their phone
+                # should not receive a notification for every new listing.
+                # Keep matching live in the app while limiting push nudges to
+                # two distinct housing matches per local calendar day.
+                sent_today = con.execute(
+                    """SELECT COUNT(*) AS total
+                       FROM housing_match_pushes
+                       WHERE requester_user_id = ?
+                         AND datetime(created_at) >= datetime('now', 'start of day')""",
+                    (requester_id,),
+                ).fetchone()
+                if int(row_value(sent_today, "total") or 0) >= HOUSING_MATCH_PUSH_DAILY_LIMIT:
+                    continue
                 cursor = con.execute(
                     """INSERT OR IGNORE INTO housing_match_pushes
                        (request_post_id, listing_public_id, requester_user_id)
