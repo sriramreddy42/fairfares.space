@@ -726,6 +726,18 @@ ACCOMMODATION_METRO_GROUPS = {
         "suggested": ("Dayton, OH", "Kettering, OH", "Beavercreek, OH", "Centerville, OH", "Miamisburg, OH", "Fairborn, OH", "Huber Heights, OH", "Oakwood, OH", "Riverside, OH"),
         "zips": ("45402", "45420", "45429", "45431", "45440", "45459", "45324", "45424"),
     },
+    # Indianapolis searches should help people find the nearby places they
+    # would reasonably consider for housing or a shared ride—without turning
+    # a city search into a statewide Indiana search.
+    "Indianapolis Metro Area": {
+        "suggested": (
+            "Indianapolis, IN", "Carmel, IN", "Fishers, IN", "Noblesville, IN",
+            "Westfield, IN", "Greenwood, IN", "Plainfield, IN", "Avon, IN",
+            "Brownsburg, IN", "Zionsville, IN", "Lawrence, IN", "Beech Grove, IN",
+            "Speedway, IN", "Franklin, IN",
+        ),
+        "zips": ("46201", "46204", "46220", "46240", "46032", "46033", "46037", "46038", "46060", "46074", "46142", "46168"),
+    },
     "Chicago Metro Area": {
         "suggested": ("Chicago, IL", "Naperville, IL", "Schaumburg, IL", "Evanston, IL", "Oak Brook, IL", "Skokie, IL", "Des Plaines, IL", "Aurora, IL", "Oak Park, IL", "Downers Grove, IL", "Arlington Heights, IL", "Lombard, IL"),
         "zips": ("60601", "60611", "60614", "60616", "60622", "60637", "60540", "60173", "60201"),

@@ -178,6 +178,24 @@ class HousingLocationSearchTest(unittest.TestCase):
         }
         self.assertIn("PARKER-METRO-LISTING", ids)
 
+    def test_indianapolis_city_browse_includes_carmel_but_not_all_indiana(self):
+        """Indianapolis metro is local; Indiana itself is not one search area."""
+        self.insert_filter_post("CARMEL-METRO-LISTING", city="Carmel, IN")
+        self.insert_filter_post("FORT-WAYNE-NOT-METRO", city="Fort Wayne, IN")
+
+        ids = {
+            item["id"]
+            for item in app.mobile_housing_posts(city="Indianapolis, IN", need="need_place", limit=50)
+        }
+        self.assertIn("CARMEL-METRO-LISTING", ids)
+        self.assertNotIn("FORT-WAYNE-NOT-METRO", ids)
+
+        carmel_ids = {
+            item["id"]
+            for item in app.mobile_housing_posts(city="Carmel, IN", need="need_place", limit=50)
+        }
+        self.assertIn("CARMEL-METRO-LISTING", carmel_ids)
+
     def test_manual_unknown_city_is_added_to_the_location_pool(self):
         """A valid member-entered city becomes available to the next member."""
         city = app.add_user_entered_city_to_location_pool("FairFares Heights, CO", zip_code="80014")
