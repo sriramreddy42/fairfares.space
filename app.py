@@ -667,6 +667,9 @@ ACCOMMODATION_MODES = (
 )
 ACCOMMODATION_POST_LIFETIME_DAYS = 100
 ACCOMMODATION_POST_RECOVERY_DAYS = positive_int_env("FAIRFARES_HOUSING_RECOVERY_DAYS", 7)
+# Every US city uses this same nearby-city rule for local feeds. This is a
+# discovery radius, not a manually curated city or state list.
+COMMUNITY_DYNAMIC_METRO_RADIUS_MILES = 45.0
 ACCOMMODATION_CATEGORIES = (
     ("single_room", "Single Room"),
     ("shared_room", "Shared Room"),
@@ -725,18 +728,6 @@ ACCOMMODATION_METRO_GROUPS = {
     "Dayton Metro Area": {
         "suggested": ("Dayton, OH", "Kettering, OH", "Beavercreek, OH", "Centerville, OH", "Miamisburg, OH", "Fairborn, OH", "Huber Heights, OH", "Oakwood, OH", "Riverside, OH"),
         "zips": ("45402", "45420", "45429", "45431", "45440", "45459", "45324", "45424"),
-    },
-    # Indianapolis searches should help people find the nearby places they
-    # would reasonably consider for housing or a shared ride—without turning
-    # a city search into a statewide Indiana search.
-    "Indianapolis Metro Area": {
-        "suggested": (
-            "Indianapolis, IN", "Carmel, IN", "Fishers, IN", "Noblesville, IN",
-            "Westfield, IN", "Greenwood, IN", "Plainfield, IN", "Avon, IN",
-            "Brownsburg, IN", "Zionsville, IN", "Lawrence, IN", "Beech Grove, IN",
-            "Speedway, IN", "Franklin, IN",
-        ),
-        "zips": ("46201", "46204", "46220", "46240", "46032", "46033", "46037", "46038", "46060", "46074", "46142", "46168"),
     },
     "Chicago Metro Area": {
         "suggested": ("Chicago, IL", "Naperville, IL", "Schaumburg, IL", "Evanston, IL", "Oak Brook, IL", "Skokie, IL", "Des Plaines, IL", "Aurora, IL", "Oak Park, IL", "Downers Grove, IL", "Arlington Heights, IL", "Lombard, IL"),
@@ -14130,7 +14121,12 @@ def schedule_unlocated_community_post_repair() -> None:
 
 
 def community_local_city_variants(value: str) -> tuple[str, ...]:
-    """Expand a selected city to its local feed identities without crossing borders."""
+    """Expand a US city to nearby same-state feed identities.
+
+    The metro is calculated from catalogue coordinates for every city. It is
+    deliberately not a hand-maintained list, and it never broadens into an
+    entire state.
+    """
     selected = community_us_city_variants(value)
     if not selected:
         # India uses a country suffix to distinguish its city/state labels
@@ -14146,17 +14142,43 @@ def community_local_city_variants(value: str) -> tuple[str, ...]:
         ):
             return (f"{parts[0]}, {parts[1]}, IN", f"{parts[0]}, {parts[1]}, India")
         return (raw,)
-    selected_keys = {item.lower() for item in selected}
     variants: list[str] = list(selected)
-    for group in ACCOMMODATION_METRO_GROUPS.values():
-        suggestions = tuple(str(item) for item in group.get("suggested", ()))
-        if not any(selected_keys.intersection(item.lower() for item in community_us_city_variants(suggestion)) for suggestion in suggestions):
-            continue
-        for suggestion in suggestions:
-            variants.extend(community_us_city_variants(suggestion))
     try:
         city_name, state = split_city_state(selected[0])
         with db() as con:
+            origin = con.execute(
+                """SELECT lat, lng FROM location_catalog
+                   WHERE country_code = 'US' AND admin1_code = ?
+                     AND location_type = 'CITY' AND lower(name) = lower(?)
+                   ORDER BY population DESC, id ASC LIMIT 1""",
+                (state.upper(), city_name),
+            ).fetchone()
+            if not origin:
+                origin = con.execute(
+                    """SELECT lat, lng FROM accommodation_local_areas
+                       WHERE upper(state) = ? AND lower(city) = lower(?)
+                       ORDER BY updated_at DESC, id DESC LIMIT 1""",
+                    (state.upper(), city_name),
+                ).fetchone()
+            origin_lat = float(row_value(origin, "lat") or 0) if origin else 0.0
+            origin_lng = float(row_value(origin, "lng") or 0) if origin else 0.0
+            if origin_lat and origin_lng:
+                latitude_delta = COMMUNITY_DYNAMIC_METRO_RADIUS_MILES / 69.0
+                longitude_delta = COMMUNITY_DYNAMIC_METRO_RADIUS_MILES / max(6.9, 69.0 * math.cos(math.radians(origin_lat)))
+                nearby_rows = con.execute(
+                    """SELECT name, admin1_code, lat, lng
+                       FROM location_catalog INDEXED BY idx_location_catalog_type_location
+                       WHERE location_type = 'CITY' AND country_code = 'US' AND admin1_code = ?
+                         AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?
+                       ORDER BY population DESC, name COLLATE NOCASE
+                       LIMIT 160""",
+                    (state.upper(), origin_lat - latitude_delta, origin_lat + latitude_delta, origin_lng - longitude_delta, origin_lng + longitude_delta),
+                ).fetchall()
+                for row in nearby_rows:
+                    latitude = float(row_value(row, "lat") or 0)
+                    longitude = float(row_value(row, "lng") or 0)
+                    if latitude and longitude and distance_miles_between(origin_lat, origin_lng, latitude, longitude) <= COMMUNITY_DYNAMIC_METRO_RADIUS_MILES:
+                        variants.extend(community_us_city_variants(f"{row_value(row, 'name')}, {row_value(row, 'admin1_code')}"))
             metro_rows = con.execute(
                 """SELECT DISTINCT metro_id FROM accommodation_local_areas
                    WHERE lower(city) = lower(?) AND upper(state) = upper(?)""",

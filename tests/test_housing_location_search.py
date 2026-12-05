@@ -179,7 +179,19 @@ class HousingLocationSearchTest(unittest.TestCase):
         self.assertIn("PARKER-METRO-LISTING", ids)
 
     def test_indianapolis_city_browse_includes_carmel_but_not_all_indiana(self):
-        """Indianapolis metro is local; Indiana itself is not one search area."""
+        """Every city uses nearby same-state catalogue geography, not a manual list."""
+        with app.db() as con:
+            for external_id, name, lat, lng in (
+                ("test-indy", "Indianapolis", 39.7684, -86.1581),
+                ("test-carmel", "Carmel", 39.9784, -86.1180),
+                ("test-fort-wayne", "Fort Wayne", 41.0793, -85.1394),
+            ):
+                con.execute(
+                    """INSERT INTO location_catalog
+                       (source, external_id, country_code, admin1_code, city_name, name, lat, lng, population, search_name)
+                       VALUES ('TEST', ?, 'US', 'IN', ?, ?, ?, ?, 1000, ?)""",
+                    (external_id, name, name, lat, lng, name.lower()),
+                )
         self.insert_filter_post("CARMEL-METRO-LISTING", city="Carmel, IN")
         self.insert_filter_post("FORT-WAYNE-NOT-METRO", city="Fort Wayne, IN")
 
