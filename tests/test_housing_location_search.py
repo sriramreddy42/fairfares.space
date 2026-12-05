@@ -89,6 +89,19 @@ class HousingLocationSearchTest(unittest.TestCase):
                 (public_id, self.user_id, mode, category, public_id, description, city, country, city, rent_min, rent_max, gender, roommate_intent, status, expires_at),
             )
 
+    def test_city_coordinate_repair_preserves_city_and_moves_denver_fallback(self):
+        self.insert_post("AURORA-CENTER", "Aurora city request", "Aurora, CO", "Aurora", 39.7392, -104.9903)
+        with app.db() as con:
+            repaired = app.repair_active_housing_city_coordinates(con)
+            row = con.execute(
+                "SELECT city, lat, lng FROM accommodation_posts WHERE public_id = 'AURORA-CENTER'"
+            ).fetchone()
+
+        self.assertEqual(repaired, 1)
+        self.assertEqual(row["city"], "Aurora, CO")
+        self.assertAlmostEqual(float(row["lat"]), 39.72943, places=3)
+        self.assertAlmostEqual(float(row["lng"]), -104.83192, places=3)
+
     def test_housing_payload_uses_posters_current_profile_photo(self):
         self.insert_post("PROFILE-PHOTO", "Room with poster avatar", "Denver, CO", "Capitol Hill", 39.7392, -104.9903)
         first_photo = "https://cdn.example.test/avatar-v1.jpg"

@@ -736,6 +736,22 @@ ACCOMMODATION_STATIC_POINTS = {
     "denver, co": (39.7392, -104.9903),
     "denver, co, usa": (39.7392, -104.9903),
     "denver": (39.7392, -104.9903),
+    # City-level centers are intentionally coarse. They keep a city-only
+    # request in its real municipality without exposing a member's address.
+    "aurora, co": (39.7294, -104.8319),
+    "centennial, co": (39.5792, -104.8769),
+    "parker, co": (39.5186, -104.7614),
+    "lakewood, co": (39.7047, -105.0814),
+    "littleton, co": (39.6133, -105.0166),
+    "lone tree, co": (39.5364, -104.8971),
+    "greenwood village, co": (39.6172, -104.9508),
+    "englewood, co": (39.6478, -104.9878),
+    "westminster, co": (39.8367, -105.0372),
+    "thornton, co": (39.9195, -104.9420),
+    "boulder, co": (40.0150, -105.2705),
+    "dayton, oh": (39.7589, -84.1916),
+    "indianapolis, in": (39.7684, -86.1580),
+    "st. louis, mo": (38.6273, -90.1979),
     "new york, ny": (40.7128, -74.0060),
     "new york, ny, usa": (40.7128, -74.0060),
     "los angeles, ca": (34.0522, -118.2437),
@@ -9220,6 +9236,7 @@ def init_db() -> None:
 
         ensure_default_admin(con)
         seed_accommodation_location_cache(con)
+        repair_active_housing_city_coordinates(con)
         repair_normalized_auth_emails(con)
         normalize_user_roles(con)
         apply_staff_role_overrides(con)
@@ -13482,6 +13499,110 @@ def repair_active_housing_city_labels(*, force: bool = False) -> int:
                 (canonical_city, current_city, canonical_city, int(row_value(listing, "id") or 0)),
             )
             repaired += 1
+    if repaired:
+        invalidate_mobile_search_cache("housing")
+    return repaired
+
+
+def housing_city_center_point(con: sqlite3.Connection, city_label: str, country: str = "US") -> tuple[float, float]:
+    """Return a coarse, privacy-safe point for one canonical city.
+
+    A city-only housing request should appear in Aurora or Parker—not at the
+    Denver fallback point—while still never disclosing a residence location.
+    """
+    city, state = split_city_state(city_label)
+    country = clean_text_value(country, 8).upper() or "US"
+    if not city or not state or country != "US":
+        return (0.0, 0.0)
+    try:
+        row = con.execute(
+            """SELECT lat, lng
+               FROM location_catalog
+               WHERE country_code = 'US'
+                 AND admin1_code = ?
+                 AND lower(trim(city_name)) = lower(?)
+                 AND lat != 0 AND lng != 0
+               ORDER BY CASE WHEN location_type = 'CITY' THEN 0 ELSE 1 END,
+                        population DESC, id ASC
+               LIMIT 1""",
+            (state.upper(), city),
+        ).fetchone()
+        if row:
+            return (float_from_value(row_value(row, "lat")), float_from_value(row_value(row, "lng")))
+        row = con.execute(
+            """SELECT local.lat, local.lng
+               FROM accommodation_local_areas local
+               JOIN accommodation_metros metro ON metro.id = local.metro_id
+               WHERE upper(metro.country) = 'US'
+                 AND upper(local.state) = ?
+                 AND lower(trim(local.city)) = lower(?)
+                 AND local.lat != 0 AND local.lng != 0
+               ORDER BY CASE WHEN local.place_type = 'LOCALITY' THEN 0 ELSE 1 END,
+                        local.id ASC
+               LIMIT 1""",
+            (state.upper(), city),
+        ).fetchone()
+        if row:
+            return (float_from_value(row_value(row, "lat")), float_from_value(row_value(row, "lng")))
+    except sqlite3.Error:
+        pass
+    return static_accommodation_point(f"{city}, {state}")
+
+
+def repair_active_housing_city_coordinates(con: sqlite3.Connection) -> int:
+    """Repair old city-only listings that were pinned to downtown Denver.
+
+    Older records can retain Denver's generic fallback coordinate even after a
+    member chose Aurora, Centennial, Parker, or another municipality. Only
+    zero/default points are changed; valid street and area coordinates remain
+    untouched.
+    """
+    repaired = 0
+    denver_lat, denver_lng = static_accommodation_point("Denver, CO")
+    rows = con.execute(
+        """SELECT * FROM accommodation_posts
+           WHERE visibility_status = 'ACTIVE'
+             AND upper(trim(country)) IN ('US', 'USA', 'UNITED STATES')"""
+    ).fetchall()
+    for listing in rows:
+        canonical_city = housing_community_city_label(con, listing)
+        if not community_us_city_variants(canonical_city):
+            continue
+        current_city = normalize_accommodation_place_label(str(row_value(listing, "city") or ""))
+        current_lat = float_from_value(row_value(listing, "lat"))
+        current_lng = float_from_value(row_value(listing, "lng"))
+        is_denver_fallback = (
+            abs(current_lat - denver_lat) < 0.0001
+            and abs(current_lng - denver_lng) < 0.0001
+        )
+        city_is_denver = canonical_city.casefold() == "denver, co"
+        city_lat, city_lng = housing_city_center_point(con, canonical_city, "US")
+        update_city = current_city.casefold() != canonical_city.casefold()
+        update_point = bool(city_lat and city_lng) and (
+            not current_lat or not current_lng or (is_denver_fallback and not city_is_denver)
+        )
+        if not update_city and not update_point:
+            continue
+        current_city_area = normalize_accommodation_place_label(str(row_value(listing, "city_area_zip") or ""))
+        city_area_zip = canonical_city if not current_city_area or current_city_area.casefold() == current_city.casefold() else current_city_area
+        con.execute(
+            """UPDATE accommodation_posts
+               SET city = ?, city_area_zip = ?,
+                   lat = CASE WHEN ? THEN ? ELSE lat END,
+                   lng = CASE WHEN ? THEN ? ELSE lng END,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE id = ?""",
+            (
+                canonical_city,
+                city_area_zip,
+                1 if update_point else 0,
+                city_lat,
+                1 if update_point else 0,
+                city_lng,
+                int(row_value(listing, "id") or 0),
+            ),
+        )
+        repaired += 1
     if repaired:
         invalidate_mobile_search_cache("housing")
     return repaired
@@ -47821,6 +47942,21 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "Choose a city, state, ZIP code, or neighbourhood suggestion that we can place in your local feed."}, 400)
                 return
             city = canonical_city
+            # A city-only request intentionally has no precise address. Pin it
+            # to its own municipality center, never to the generic Denver
+            # fallback left behind by older location resolution.
+            if not street_address:
+                with db() as con:
+                    city_lat, city_lng = housing_city_center_point(con, city, post_country)
+                denver_lat, denver_lng = static_accommodation_point("Denver, CO")
+                is_denver_fallback = (
+                    abs(post_lat - denver_lat) < 0.0001
+                    and abs(post_lng - denver_lng) < 0.0001
+                )
+                if city_lat and city_lng and (
+                    not post_lat or not post_lng or (is_denver_fallback and city.casefold() != "denver, co")
+                ):
+                    post_lat, post_lng = city_lat, city_lng
         city_area_zip = city
         if mode == "HAVE_PLACE":
             city_area_zip = ", ".join(bit for bit in (city, zip_code) if bit)
