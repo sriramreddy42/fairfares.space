@@ -24,6 +24,28 @@ DEFAULT_DB = ROOT / "data" / "fairfares.sqlite3"
 # Child tables must precede their parents. Tables absent from an older database
 # are harmlessly skipped so this command remains safe across migrations.
 TABLES = (
+    # Chitthi and communities are deleted first because a conversation may
+    # reference a housing post (for example, a host/guest thread). Removing
+    # the conversation graph before its linked post keeps foreign-key checks
+    # enabled throughout the purge.
+    "chat_message_reports",
+    "chat_message_reactions",
+    "chat_message_mentions",
+    "chat_attachment_device_receipts",
+    "chat_attachment_download_receipts",
+    "chat_message_envelopes",
+    "chat_attachment_uploads",
+    "chat_message_receipts",
+    "chat_messages",
+    "chat_conversation_consolidations",
+    "chat_participants",
+    "chat_group_invites",
+    "chat_community_members",
+    "chat_conversations",
+    "chat_communities",
+    "chat_key_backups",
+    "chat_device_keys",
+    "chat_user_blocks",
     # Housing
     "housing_match_pushes",
     "accommodation_interests",
@@ -58,25 +80,6 @@ TABLES = (
     "member_connections",
     "member_contact_pools",
     "user_location_stays",
-    # Chitthi and communities. Chats are content rather than rental records.
-    "chat_message_reports",
-    "chat_message_reactions",
-    "chat_message_mentions",
-    "chat_attachment_device_receipts",
-    "chat_attachment_download_receipts",
-    "chat_message_envelopes",
-    "chat_attachment_uploads",
-    "chat_message_receipts",
-    "chat_messages",
-    "chat_conversation_consolidations",
-    "chat_participants",
-    "chat_group_invites",
-    "chat_community_members",
-    "chat_conversations",
-    "chat_communities",
-    "chat_key_backups",
-    "chat_device_keys",
-    "chat_user_blocks",
     # Internal and public non-rental feedback/content.
     "workspace_post_comments",
     "workspace_post_reactions",
