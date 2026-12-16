@@ -19018,6 +19018,66 @@ def geoapify_route_totals(points: list[dict[str, float]]) -> tuple[float, int] |
     return totals
 
 
+def geoapify_place_autocomplete(city: str, query: str, limit: int = 8) -> list[dict[str, object]]:
+    """Find a typed place without exposing the Geoapify key to the app.
+
+    Local catalogue matches always win. This only fills genuine gaps (such as
+    Kamareddy) and is intentionally delayed/cached by the caller so typing
+    does not turn into a request per keypress.
+    """
+    api_key = geoapify_routing_key()
+    clean_query = normalize_accommodation_place_label(query)
+    if not api_key or len(clean_query) < 3:
+        return []
+    city_point = ride_point(city, allow_refresh=False) if city else {}
+    params: dict[str, str] = {
+        "text": clean_query,
+        "limit": str(max(1, min(int(limit or 8), 8))),
+        "format": "json",
+        "apiKey": api_key,
+    }
+    if valid_ride_coordinate_pair(city_point.get("lat"), city_point.get("lng")):
+        params["bias"] = f"proximity:{float(city_point['lng'])},{float(city_point['lat'])}"
+    try:
+        payload = google_api_get(f"https://api.geoapify.com/v1/geocode/autocomplete?{urllib.parse.urlencode(params)}")
+    except Exception:
+        return []
+    results = payload.get("results")
+    if not isinstance(results, list):
+        return []
+    places: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        label = normalize_accommodation_place_label(str(item.get("formatted") or ""))
+        try:
+            lat = float(item.get("lat") or 0)
+            lng = float(item.get("lon") or item.get("lng") or 0)
+        except (TypeError, ValueError):
+            continue
+        key = label.casefold()
+        if not label or not valid_ride_coordinate_pair(lat, lng) or key in seen:
+            continue
+        seen.add(key)
+        parts = [part.strip() for part in label.split(",") if part.strip()]
+        places.append({
+            "label": label,
+            "main": parts[0] if parts else label,
+            "secondary": ", ".join(parts[1:]) if len(parts) > 1 else "Location",
+            "distanceMiles": None,
+            "lat": lat,
+            "lng": lng,
+            "source": "geoapify-autocomplete",
+            "placeId": clean_text_value(item.get("place_id"), 160),
+            "icon": ride_place_icon_source(label),
+            "imageUrl": "",
+        })
+        if len(places) >= max(1, min(int(limit or 8), 8)):
+            break
+    return places
+
+
 def google_route_totals(points: list[dict[str, float]]) -> tuple[float, int] | None:
     api_key = google_directions_key()
     clean_points = [
@@ -21463,6 +21523,21 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
         )
         if len(suggestions) >= max(1, min(int(limit or 10), 20)):
             break
+    # The curated FairFares catalogue is intentionally free and comes first.
+    # If it cannot recognise a valid city/address, complete the typed search
+    # with Geoapify rather than leaving the member with an empty suggestion
+    # list. The short mobile cache prevents repeated provider calls.
+    if not suggestions and google_query and len(google_query) >= 3 and not cities_only:
+        cache_key = ("ride-geoapify-autocomplete", city.casefold(), google_query.casefold(), int(limit or 10))
+        try:
+            provider_places, _cache_status = cached_mobile_search(
+                cache_key,
+                lambda: geoapify_place_autocomplete(city, google_query, limit=limit),
+            )
+        except Exception:
+            provider_places = []
+        if isinstance(provider_places, list):
+            suggestions = provider_places
     return suggestions
 
 

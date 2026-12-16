@@ -82,7 +82,7 @@ type DriverLocationStatus = {
   available: boolean;
   distanceMiles?: number;
   etaMinutes?: number | null;
-  source?: "ROUTED" | "STRAIGHT_LINE";
+  source?: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE";
   ageSeconds?: number;
 };
 
@@ -1344,7 +1344,7 @@ export function HousingScreen({
       return;
     }
     const query = (rideFocusedField === "origin" ? rideForm.origin : rideForm.destination).trim();
-    if (query.length < 2 || query === selectedRideSuggestionRef.current) {
+    if (query.length < 3 || query === selectedRideSuggestionRef.current) {
       setRideLocalSuggestions([]);
       setRideLocalSuggestionsBusy(false);
       return;
@@ -1352,15 +1352,15 @@ export function HousingScreen({
     const timer = setTimeout(() => {
       setRideLocalSuggestionsBusy(true);
       const cityBias = rideForm.city || data?.location.city || discoveryLocation || "";
-      // This endpoint is deliberately local-only unless resolveExact is true.
-      // Typing can therefore show FairFares suggestions without Google spend.
+      // FairFares' local catalogue is checked first; Geoapify fills gaps such
+      // as a city that has not appeared in a FairFares post yet.
       void getRidePlaceSuggestions(cityBias, query, Boolean(cityBias))
         .then((places) => {
           if (!cancelled) setRideLocalSuggestions(places.filter((place) => place.source !== "google"));
         })
         .catch(() => { if (!cancelled) setRideLocalSuggestions([]); })
         .finally(() => { if (!cancelled) setRideLocalSuggestionsBusy(false); });
-    }, 180);
+    }, 320);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [data?.location.city, discoveryLocation, rideFocusedField, rideForm.city, rideForm.destination, rideForm.origin, ridePlannerOpen, ridePlannerStage]);
 
@@ -1743,10 +1743,11 @@ export function HousingScreen({
   function formatLiveDriverStatus(location?: DriverLocationStatus) {
     if (!location?.available) return "Driver location will appear after the driver starts sharing it.";
     const distance = formatRideMiles(location.distanceMiles);
-    const eta = location.source === "ROUTED" && location.etaMinutes
+    const isRoadRoute = Boolean(location.source && location.source !== "STRAIGHT_LINE");
+    const eta = isRoadRoute && location.etaMinutes
       ? `${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} mins`} away`
       : "Driver location shared";
-    return [eta, distance ? `${distance}${location.source === "ROUTED" ? " by road" : " direct"}` : ""].filter(Boolean).join(" · ");
+    return [eta, distance ? `${distance}${isRoadRoute ? " by road" : " direct"}` : ""].filter(Boolean).join(" · ");
   }
 
   function selectRideService(service: (typeof rideServicePosters)[number]) {
@@ -3018,7 +3019,7 @@ export function HousingScreen({
   function renderRidePlannerModal() {
     const activeRideInput = rideFocusedField === "origin" ? rideForm.origin : rideForm.destination;
     const showingRideLocalSuggestions = rideLocalSuggestionsBusy
-      || (activeRideInput.trim().length >= 2 && activeRideInput.trim() !== selectedRideSuggestionRef.current);
+      || (activeRideInput.trim().length >= 3 && activeRideInput.trim() !== selectedRideSuggestionRef.current);
     const driverOffers = rideRows.filter((ride) => ride.role === "DRIVER");
     const selectedDriverOffer = driverOffers.find((ride) => `offer:${ride.id}` === selectedRideChoice) || null;
     const mapRouteOrigin = selectedDriverOffer?.origin || rideForm.origin;
@@ -3155,9 +3156,9 @@ export function HousingScreen({
               {showingRideLocalSuggestions ? (
                 <View style={styles.rideSuggestionList}>
                   <Text style={styles.rideSuggestionHelp}>FairFares location suggestions</Text>
-                  {rideLocalSuggestionsBusy ? <View style={styles.rideSuggestionLoading} accessibilityRole="progressbar"><ActivityIndicator size="small" color={theme.colors.brand} /><Text style={styles.rideSuggestionHelp}>Searching saved places…</Text></View> : null}
+                  {rideLocalSuggestionsBusy ? <View style={styles.rideSuggestionLoading} accessibilityRole="progressbar"><ActivityIndicator size="small" color={theme.colors.brand} /><Text style={styles.rideSuggestionHelp}>Finding places…</Text></View> : null}
                   {!rideLocalSuggestionsBusy && !rideLocalSuggestions.length ? (
-                    <Text style={styles.rideSuggestionHelp}>No saved place yet. Enter the full address and continue.</Text>
+                    <Text style={styles.rideSuggestionHelp}>No matching place yet. Keep typing a city or full address.</Text>
                   ) : null}
                   {rideLocalSuggestions.slice(0, 5).map((place) => (
                     <TouchableOpacity key={`${place.label}-${place.source}`} style={styles.rideSuggestionRow} onPress={() => chooseLocalRidePlace(place)}>

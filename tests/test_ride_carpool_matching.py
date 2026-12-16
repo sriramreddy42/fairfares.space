@@ -682,6 +682,26 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertIsNone(second)
         self.assertEqual(mock_google.call_count, 1)
 
+    @patch.object(app, "google_api_get")
+    def test_unknown_typed_city_uses_geoapify_autocomplete_after_local_catalogue(self, mock_get):
+        app._MOBILE_SEARCH_CACHE.clear()
+        mock_get.return_value = {
+            "results": [{
+                "formatted": "Kamareddy, Telangana, India",
+                "lat": 18.3209,
+                "lon": 78.3508,
+                "place_id": "geoapify-kamareddy",
+            }],
+        }
+        with patch.dict(os.environ, {"GEOAPIFY_API_KEY": "test-key"}, clear=False):
+            places = app.ride_place_suggestions("Denver, CO", "Kamareddy", limit=5)
+
+        self.assertEqual(len(places), 1)
+        self.assertEqual(places[0]["label"], "Kamareddy, Telangana, India")
+        self.assertEqual(places[0]["source"], "geoapify-autocomplete")
+        self.assertEqual(places[0]["lat"], 18.3209)
+        self.assertEqual(mock_get.call_count, 1)
+
     def test_long_interstate_search_keeps_valid_intermediate_city_corridor(self):
         denver = {"lat": 39.7392, "lng": -104.9903}
         nashville = {"lat": 36.1627, "lng": -86.7816}
