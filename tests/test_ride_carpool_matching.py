@@ -49,8 +49,12 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.old_db_path = os.environ.get("FAIRFARES_DB_PATH")
         self.old_seed = os.environ.get("FAIRFARES_SEED_DEFAULTS")
+        self.old_google_routing_fallback = os.environ.get("FAIRFARES_ALLOW_GOOGLE_ROUTING_FALLBACK")
         os.environ["FAIRFARES_DB_PATH"] = str(Path(self.temp_dir.name) / "fairfares.sqlite3")
         os.environ["FAIRFARES_SEED_DEFAULTS"] = "0"
+        # Legacy expectations remain testable without making production's
+        # paid-provider fallback the default.
+        os.environ["FAIRFARES_ALLOW_GOOGLE_ROUTING_FALLBACK"] = "1"
         app.refresh_storage_paths()
         app.init_db()
         with app.db() as con:
@@ -66,6 +70,10 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             os.environ.pop("FAIRFARES_SEED_DEFAULTS", None)
         else:
             os.environ["FAIRFARES_SEED_DEFAULTS"] = self.old_seed
+        if self.old_google_routing_fallback is None:
+            os.environ.pop("FAIRFARES_ALLOW_GOOGLE_ROUTING_FALLBACK", None)
+        else:
+            os.environ["FAIRFARES_ALLOW_GOOGLE_ROUTING_FALLBACK"] = self.old_google_routing_fallback
         app.refresh_storage_paths()
         self.temp_dir.cleanup()
 
@@ -616,6 +624,63 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(metrics["routeDeviationMiles"], 8.0)
         self.assertEqual(metrics["routeDeviationMinutes"], 16)
         self.assertEqual(metrics["routeDeviationSource"], "GOOGLE_DIRECTIONS")
+
+    @patch.object(app, "google_route_totals")
+    @patch.object(app, "google_api_get")
+    def test_route_metrics_prefer_geoapify_and_cache_free_tier_result(self, mock_get, mock_google):
+        app._RIDE_ROUTE_PROVIDER_CACHE.clear()
+        mock_get.return_value = {
+            "features": [{"properties": {"distance": 16093.44, "time": 900}}],
+        }
+        row = {
+            "originLat": POINTS["Denver, CO"]["lat"],
+            "originLng": POINTS["Denver, CO"]["lng"],
+            "destinationLat": POINTS["Colorado Springs, CO"]["lat"],
+            "destinationLng": POINTS["Colorado Springs, CO"]["lng"],
+        }
+        with patch.dict(os.environ, {"GEOAPIFY_API_KEY": "test-key"}, clear=False):
+            metrics = app.ride_route_match_metrics(
+                row,
+                POINTS["Littleton, CO"],
+                POINTS["Colorado Springs, CO"],
+            )
+            # Identical route calculations use the provider cache rather than
+            # creating another paid/free-tier provider request.
+            again = app.ride_route_match_metrics(
+                row,
+                POINTS["Littleton, CO"],
+                POINTS["Colorado Springs, CO"],
+            )
+
+        self.assertEqual(metrics["routeDeviationSource"], "GEOAPIFY")
+        self.assertEqual(again["routeDeviationSource"], "GEOAPIFY")
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertFalse(mock_google.called)
+
+    @patch.object(app, "google_route_totals")
+    def test_routing_never_uses_google_without_explicit_fallback_opt_in(self, mock_google):
+        with patch.dict(os.environ, {
+            "GEOAPIFY_API_KEY": "",
+            "FAIRFARES_ALLOW_GOOGLE_ROUTING_FALLBACK": "0",
+        }, clear=False):
+            result = app.road_route_totals([POINTS["Denver, CO"], POINTS["Littleton, CO"]])
+
+        self.assertIsNone(result)
+        self.assertFalse(mock_google.called)
+
+    @patch.object(app, "google_route_totals", return_value=(8.0, 16))
+    @patch.object(app, "geoapify_route_response", return_value=(None, "quota"))
+    def test_geoapify_quota_falls_back_to_google_only_within_monthly_cap(self, _mock_geoapify, mock_google):
+        with patch.dict(os.environ, {
+            "FAIRFARES_ALLOW_GOOGLE_ROUTING_FALLBACK": "1",
+            "FAIRFARES_GOOGLE_ROUTING_MONTHLY_CAP": "1",
+        }, clear=False):
+            first = app.road_route_totals([POINTS["Denver, CO"], POINTS["Littleton, CO"]])
+            second = app.road_route_totals([POINTS["Denver, CO"], POINTS["Aurora, CO"]])
+
+        self.assertEqual(first, (8.0, 16, "GOOGLE_DIRECTIONS"))
+        self.assertIsNone(second)
+        self.assertEqual(mock_google.call_count, 1)
 
     def test_long_interstate_search_keeps_valid_intermediate_city_corridor(self):
         denver = {"lat": 39.7392, "lng": -104.9903}

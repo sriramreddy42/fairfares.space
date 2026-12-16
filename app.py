@@ -287,6 +287,8 @@ _POPULAR_CITY_CACHE_LOCK = threading.Lock()
 _POPULAR_CITY_KEY_LOCKS: dict[str, threading.Lock] = {}
 _RIDE_LIVE_ROUTE_CACHE: dict[int, tuple[float, float, float, dict[str, object]]] = {}
 _RIDE_LIVE_ROUTE_CACHE_LOCK = threading.Lock()
+_RIDE_ROUTE_PROVIDER_CACHE: OrderedDict[tuple[tuple[float, float], ...], tuple[float, tuple[float, int, str] | None]] = OrderedDict()
+_RIDE_ROUTE_PROVIDER_CACHE_LOCK = threading.Lock()
 _RIDE_REVERSE_GEOCODE_CACHE: OrderedDict[tuple[int, int], tuple[float, str]] = OrderedDict()
 _RIDE_REVERSE_GEOCODE_CACHE_LOCK = threading.Lock()
 _APPLICATION_SECRET_LOCK = threading.Lock()
@@ -301,6 +303,10 @@ MOBILE_SEARCH_CACHE_SECONDS = positive_int_env("FAIRFARES_SEARCH_CACHE_SECONDS",
 MOBILE_SEARCH_CACHE_MAX_ENTRIES = positive_int_env("FAIRFARES_SEARCH_CACHE_MAX_ENTRIES", 5_000)
 POPULAR_CITY_CACHE_SECONDS = positive_int_env("FAIRFARES_POPULAR_CITY_CACHE_SECONDS", 6 * 60 * 60)
 RIDE_LIVE_ROUTE_CACHE_SECONDS = positive_int_env("FAIRFARES_RIDE_LIVE_ROUTE_CACHE_SECONDS", 45)
+# A route is stable enough to reuse briefly across nearby updates. This keeps
+# live driver tracking well below the free-tier routing request allowance.
+RIDE_ROUTE_PROVIDER_CACHE_SECONDS = positive_int_env("FAIRFARES_ROUTE_CACHE_SECONDS", 5 * 60)
+RIDE_ROUTE_PROVIDER_CACHE_MAX_ENTRIES = positive_int_env("FAIRFARES_ROUTE_CACHE_MAX_ENTRIES", 2_000)
 RIDE_REVERSE_GEOCODE_CACHE_SECONDS = positive_int_env("FAIRFARES_RIDE_REVERSE_GEOCODE_CACHE_SECONDS", 24 * 60 * 60)
 RIDE_REVERSE_GEOCODE_CACHE_MAX_ENTRIES = positive_int_env("FAIRFARES_RIDE_REVERSE_GEOCODE_CACHE_MAX_ENTRIES", 10_000)
 SESSION_CLEANUP_INTERVAL_SECONDS = positive_int_env("FAIRFARES_SESSION_CLEANUP_SECONDS", 10 * 60)
@@ -7109,6 +7115,17 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_product_analytics_actor_time
             ON product_analytics_events(anonymous_id, user_id, occurred_at);
+
+            -- A local guardrail for the optional Google routing fallback.
+            -- This is deliberately separate from provider billing so the API
+            -- can stop before FairFares exceeds its chosen monthly budget.
+            CREATE TABLE IF NOT EXISTS route_provider_usage (
+                provider TEXT NOT NULL,
+                billing_period TEXT NOT NULL,
+                request_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(provider, billing_period)
+            );
 
             DELETE FROM product_analytics_events
             WHERE datetime(received_at) < datetime('now', '-400 days');
@@ -18894,6 +18911,113 @@ def google_directions_key() -> str:
     )
 
 
+def geoapify_routing_key() -> str:
+    """Return the server-only key for the free-tier routing provider.
+
+    This intentionally never reaches the mobile client. Keeping the key on
+    the API also lets us cache routes centrally instead of charging a request
+    for every device refresh.
+    """
+    return os.environ.get("GEOAPIFY_API_KEY", "").strip()
+
+
+def legacy_google_routing_enabled() -> bool:
+    """Keep paid Google routing disabled unless a deployment opts in explicitly."""
+    return os.environ.get("FAIRFARES_ALLOW_GOOGLE_ROUTING_FALLBACK", "0").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def google_routing_monthly_cap() -> int:
+    # Stay below the usual 10k monthly Essentials allowance by default. The
+    # cap applies only to this fallback; it does not make assumptions about
+    # other Google products billed in the same Cloud account.
+    return positive_int_env("FAIRFARES_GOOGLE_ROUTING_MONTHLY_CAP", 9_000)
+
+
+def reserve_google_routing_request() -> bool:
+    """Atomically reserve one Google fallback request inside a monthly cap."""
+    period = datetime.now(UTC).strftime("%Y-%m")
+    cap = google_routing_monthly_cap()
+    with db() as con:
+        existing = con.execute(
+            "SELECT request_count FROM route_provider_usage WHERE provider = 'GOOGLE_ROUTES' AND billing_period = ?",
+            (period,),
+        ).fetchone()
+        if existing is None:
+            con.execute(
+                """
+                INSERT INTO route_provider_usage (provider, billing_period, request_count, updated_at)
+                VALUES ('GOOGLE_ROUTES', ?, 1, CURRENT_TIMESTAMP)
+                """,
+                (period,),
+            )
+            return True
+        updated = con.execute(
+            """
+            UPDATE route_provider_usage
+            SET request_count = request_count + 1, updated_at = CURRENT_TIMESTAMP
+            WHERE provider = 'GOOGLE_ROUTES' AND billing_period = ? AND request_count < ?
+            """,
+            (period, cap),
+        )
+        return updated.rowcount == 1
+
+
+def clean_route_points(points: list[dict[str, float]]) -> list[dict[str, float]]:
+    return [
+        {"lat": float(point.get("lat") or 0), "lng": float(point.get("lng") or 0)}
+        for point in points
+        if valid_ride_coordinate_pair(float(point.get("lat") or 0), float(point.get("lng") or 0))
+    ]
+
+
+def geoapify_route_response(points: list[dict[str, float]]) -> tuple[tuple[float, int] | None, str]:
+    """Return driving distance/ETA from Geoapify's routing endpoint.
+
+    Geoapify reports metres and seconds. A malformed response or unavailable
+    provider deliberately falls through to the legacy provider/estimate.
+    """
+    api_key = geoapify_routing_key()
+    clean_points = clean_route_points(points)
+    if not api_key or len(clean_points) < 2:
+        return None, "not_configured"
+    params = {
+        "waypoints": "|".join(f"{point['lat']},{point['lng']}" for point in clean_points),
+        "mode": "drive",
+        "apiKey": api_key,
+    }
+    try:
+        payload = google_api_get(f"https://api.geoapify.com/v1/routing?{urllib.parse.urlencode(params)}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            return None, "quota"
+        if 500 <= exc.code <= 599:
+            return None, "unavailable"
+        return None, "rejected"
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, "unavailable"
+    except Exception:
+        return None, "invalid"
+    features = payload.get("features")
+    if not isinstance(features, list) or not features or not isinstance(features[0], dict):
+        return None, "invalid"
+    properties = features[0].get("properties")
+    if not isinstance(properties, dict):
+        return None, "invalid"
+    try:
+        meters = float(properties.get("distance") or 0)
+        seconds = float(properties.get("time") or 0)
+    except (TypeError, ValueError):
+        return None, "invalid"
+    if meters <= 0:
+        return None, "invalid"
+    return (meters / 1609.344, int(math.ceil(seconds / 60.0)) if seconds > 0 else 0), "ok"
+
+
+def geoapify_route_totals(points: list[dict[str, float]]) -> tuple[float, int] | None:
+    totals, _status = geoapify_route_response(points)
+    return totals
+
+
 def google_route_totals(points: list[dict[str, float]]) -> tuple[float, int] | None:
     api_key = google_directions_key()
     clean_points = [
@@ -18939,6 +19063,46 @@ def google_route_totals(points: list[dict[str, float]]) -> tuple[float, int] | N
     return (meters / 1609.344, int(math.ceil(seconds / 60.0)) if seconds else 0)
 
 
+def road_route_totals(points: list[dict[str, float]]) -> tuple[float, int, str] | None:
+    """Use the free-tier provider first, cache it, then preserve safe fallbacks.
+
+    The Google function remains as an optional compatibility fallback for
+    deployments that still have that key configured. Once Geoapify is set,
+    normal driving ETA/directions requests do not use Google at all.
+    """
+    clean_points = clean_route_points(points)
+    if len(clean_points) < 2:
+        return None
+    cache_key = tuple((round(point["lat"], 5), round(point["lng"], 5)) for point in clean_points)
+    now = time.monotonic()
+    geoapify_key_configured = bool(geoapify_routing_key())
+    if geoapify_key_configured:
+        with _RIDE_ROUTE_PROVIDER_CACHE_LOCK:
+            cached = _RIDE_ROUTE_PROVIDER_CACHE.get(cache_key)
+            if cached and cached[0] > now:
+                _RIDE_ROUTE_PROVIDER_CACHE.move_to_end(cache_key)
+                return cached[1]
+
+    geoapify_totals, geoapify_status = geoapify_route_response(clean_points)
+    if geoapify_totals:
+        result: tuple[float, int, str] | None = (geoapify_totals[0], geoapify_totals[1], "GEOAPIFY")
+    elif geoapify_status in {"quota", "unavailable", "not_configured"} and legacy_google_routing_enabled() and reserve_google_routing_request():
+        google_totals = google_route_totals(clean_points)
+        result = (google_totals[0], google_totals[1], "GOOGLE_DIRECTIONS") if google_totals else None
+    else:
+        result = None
+
+    # Cache only Geoapify responses. Google stays a compatibility fallback and
+    # should retain its former call behaviour until it is removed entirely.
+    if result and result[2] == "GEOAPIFY" and geoapify_key_configured:
+        with _RIDE_ROUTE_PROVIDER_CACHE_LOCK:
+            _RIDE_ROUTE_PROVIDER_CACHE[cache_key] = (now + RIDE_ROUTE_PROVIDER_CACHE_SECONDS, result)
+            _RIDE_ROUTE_PROVIDER_CACHE.move_to_end(cache_key)
+            while len(_RIDE_ROUTE_PROVIDER_CACHE) > RIDE_ROUTE_PROVIDER_CACHE_MAX_ENTRIES:
+                _RIDE_ROUTE_PROVIDER_CACHE.popitem(last=False)
+    return result
+
+
 def live_ride_route_summary(
     dispatch_id: int,
     driver_latitude: float,
@@ -18957,7 +19121,7 @@ def live_ride_route_summary(
             # 45 seconds even for a moving driver.
             return dict(cached[3])
 
-    routed = google_route_totals([
+    routed = road_route_totals([
         {"lat": driver_latitude, "lng": driver_longitude},
         {"lat": rider_latitude, "lng": rider_longitude},
     ])
@@ -18965,7 +19129,7 @@ def live_ride_route_summary(
         trip: dict[str, object] = {
             "distanceMiles": round(routed[0], 1),
             "etaMinutes": max(1, int(routed[1] or 0)) if routed[1] else None,
-            "source": "ROUTED",
+            "source": routed[2],
         }
     else:
         # A direct-distance value is useful as a location signal, but never
@@ -21415,18 +21579,19 @@ def ride_route_detour_details(
     )
     straight_extra_miles = round(max(0.0, straight_route_with_rider - direct_driver_distance), 1)
     if allow_google:
-        direct_route = google_route_totals([driver_origin, driver_destination])
-        route_with_rider = google_route_totals([driver_origin, query_origin, query_destination, driver_destination])
+        direct_route = road_route_totals([driver_origin, driver_destination])
+        route_with_rider = road_route_totals([driver_origin, query_origin, query_destination, driver_destination])
         if direct_route and route_with_rider:
-            google_extra_miles = round(max(0.0, route_with_rider[0] - direct_route[0]), 1)
+            road_extra_miles = round(max(0.0, route_with_rider[0] - direct_route[0]), 1)
             # The waypoint path cannot be shorter than its three great-circle
             # legs. Compare that lower bound with the actual direct road route;
             # comparing it with the straight direct leg would overstate detours
             # when the direct road itself must bend around terrain.
             geometry_lower_bound = round(max(0.0, straight_route_with_rider - direct_route[0]), 1)
-            extra_miles = max(google_extra_miles, geometry_lower_bound)
+            extra_miles = max(road_extra_miles, geometry_lower_bound)
             extra_minutes = max(0, int(route_with_rider[1] - direct_route[1]), ride_detour_minutes_from_miles(geometry_lower_bound) or 0)
-            return {"miles": extra_miles, "minutes": extra_minutes, "source": "GOOGLE_DIRECTIONS"}
+            route_source = direct_route[2] if direct_route[2] == route_with_rider[2] else "ROUTED"
+            return {"miles": extra_miles, "minutes": extra_minutes, "source": route_source}
     extra_miles = straight_extra_miles
     return {"miles": extra_miles, "minutes": ride_detour_minutes_from_miles(extra_miles), "source": "ESTIMATE"}
 
