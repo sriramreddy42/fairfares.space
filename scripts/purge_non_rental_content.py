@@ -7,6 +7,8 @@ app-feedback records. It does *not* delete users, authentication, cars,
 bookings, payments, insurance, or other rental operations data.
 
 Run with --dry-run first. --apply creates a SQLite backup before any write.
+If a verified, immediately preceding backup already exists, --reuse-backup can
+be used to avoid consuming disk space creating a duplicate copy.
 """
 
 from __future__ import annotations
@@ -143,14 +145,33 @@ def backup_database(db_path: Path) -> Path:
     return destination
 
 
+def verify_existing_backup(backup_path: Path) -> Path:
+    """Confirm an operator-supplied backup exists and is a valid SQLite DB."""
+    backup = backup_path.expanduser().resolve()
+    if not backup.is_file():
+        raise ValueError(f"backup not found: {backup}")
+    with sqlite3.connect(backup) as con:
+        result = con.execute("PRAGMA integrity_check").fetchone()
+    if not result or result[0] != "ok":
+        raise ValueError(f"backup integrity check failed: {backup}")
+    return backup
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument(
+        "--reuse-backup",
+        type=Path,
+        help="A verified backup of this database created immediately before this run.",
+    )
     args = parser.parse_args()
     if args.dry_run == args.apply:
         parser.error("choose exactly one of --dry-run or --apply")
+    if args.reuse_backup and not args.apply:
+        parser.error("--reuse-backup requires --apply")
     db_path = args.db.expanduser().resolve()
     if not db_path.is_file():
         parser.error(f"database not found: {db_path}")
@@ -165,7 +186,10 @@ def main() -> None:
         if args.dry_run:
             return
 
-    backup = backup_database(db_path)
+    try:
+        backup = verify_existing_backup(args.reuse_backup) if args.reuse_backup else backup_database(db_path)
+    except ValueError as error:
+        parser.error(str(error))
     with sqlite3.connect(db_path) as con:
         con.execute("PRAGMA foreign_keys = ON")
         con.execute("PRAGMA defer_foreign_keys = ON")
