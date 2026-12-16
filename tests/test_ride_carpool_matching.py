@@ -691,6 +691,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                 "lat": 18.3209,
                 "lon": 78.3508,
                 "place_id": "geoapify-kamareddy",
+                "result_type": "city",
             }],
         }
         with patch.dict(os.environ, {"GEOAPIFY_API_KEY": "test-key"}, clear=False):
@@ -700,6 +701,23 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(places[0]["label"], "Kamareddy, Telangana, India")
         self.assertEqual(places[0]["source"], "geoapify-autocomplete")
         self.assertEqual(places[0]["lat"], 18.3209)
+        self.assertEqual(mock_get.call_count, 1)
+
+        # The public city remains available after the short in-memory cache is
+        # cleared and without an API key/provider call.
+        app._MOBILE_SEARCH_CACHE.clear()
+        with patch.dict(os.environ, {"GEOAPIFY_API_KEY": ""}, clear=False):
+            durable_places = app.ride_place_suggestions("Denver, CO", "Kamareddy", limit=5)
+
+        self.assertEqual(durable_places[0]["label"], "Kamareddy, Telangana, India")
+        self.assertEqual(durable_places[0]["source"], "geoapify-cache")
+        self.assertEqual(mock_get.call_count, 1)
+
+        exact_place = app.ride_place_suggestions(
+            "Denver, CO", "Kamareddy, Telangana, India", limit=1, resolve_exact=True,
+        )
+        self.assertEqual(exact_place[0]["lat"], 18.3209)
+        self.assertEqual(exact_place[0]["lng"], 78.3508)
         self.assertEqual(mock_get.call_count, 1)
 
     def test_long_interstate_search_keeps_valid_intermediate_city_corridor(self):

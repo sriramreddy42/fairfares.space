@@ -301,6 +301,7 @@ SLOW_REQUEST_THRESHOLD_MS = positive_int_env("FAIRFARES_SLOW_REQUEST_MS", 5_000)
 REQUEST_EVENT_LOGS_ENABLED = os.environ.get("FAIRFARES_REQUEST_EVENT_LOGS", "0").strip().lower() in {"1", "true", "yes", "on"}
 MOBILE_SEARCH_CACHE_SECONDS = positive_int_env("FAIRFARES_SEARCH_CACHE_SECONDS", 30)
 MOBILE_SEARCH_CACHE_MAX_ENTRIES = positive_int_env("FAIRFARES_SEARCH_CACHE_MAX_ENTRIES", 5_000)
+GEO_LOCATION_CACHE_DAYS = positive_int_env("FAIRFARES_GEO_LOCATION_CACHE_DAYS", 90)
 POPULAR_CITY_CACHE_SECONDS = positive_int_env("FAIRFARES_POPULAR_CITY_CACHE_SECONDS", 6 * 60 * 60)
 RIDE_LIVE_ROUTE_CACHE_SECONDS = positive_int_env("FAIRFARES_RIDE_LIVE_ROUTE_CACHE_SECONDS", 45)
 # A route is stable enough to reuse briefly across nearby updates. This keeps
@@ -7901,6 +7902,32 @@ def init_db() -> None:
                 imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY(source, country_code)
             );
+
+            -- Provider autocomplete is a fallback for places outside our
+            -- imported gazetteer. Keep only public locations here, never a
+            -- member-entered street/home address, so repeat searches survive
+            -- a process restart without making another provider request.
+            CREATE TABLE IF NOT EXISTS geo_location_cache (
+                cache_key TEXT PRIMARY KEY,
+                search_name TEXT NOT NULL,
+                label_search TEXT NOT NULL,
+                label TEXT NOT NULL,
+                main TEXT NOT NULL,
+                secondary TEXT NOT NULL DEFAULT '',
+                country_code TEXT NOT NULL DEFAULT '',
+                result_type TEXT NOT NULL DEFAULT '',
+                lat REAL NOT NULL,
+                lng REAL NOT NULL,
+                place_id TEXT NOT NULL DEFAULT '',
+                cached_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                last_used_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_geo_location_cache_search
+            ON geo_location_cache(search_name, last_used_at DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_geo_location_cache_label
+            ON geo_location_cache(label_search, last_used_at DESC);
 
             CREATE TABLE IF NOT EXISTS cars (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -19018,6 +19045,167 @@ def geoapify_route_totals(points: list[dict[str, float]]) -> tuple[float, int] |
     return totals
 
 
+_PUBLIC_GEO_LOCATION_TYPES = {
+    "city", "town", "village", "municipality", "locality", "district",
+    "suburb", "neighbourhood", "county", "state", "country", "airport",
+    "station", "railway", "university", "college", "mall",
+}
+
+
+def geo_location_cacheable(item: dict[str, object], label: str) -> bool:
+    """Whether a provider result is safe to retain as a shared place cache."""
+    result_type = clean_text_value(item.get("result_type"), 80).casefold()
+    # Never make a typed street/home address discoverable to other members.
+    if item.get("housenumber") or item.get("street") or re.match(r"^\s*\d{1,6}\s+", label):
+        return False
+    return result_type in _PUBLIC_GEO_LOCATION_TYPES
+
+
+def geo_location_cache_key(label: str, lat: float, lng: float) -> str:
+    raw = f"{normalize_location_catalog_search(label)}|{lat:.6f}|{lng:.6f}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def save_geo_location_cache(places: list[dict[str, object]]) -> None:
+    """Persist safe public Geoapify matches for provider-independent reuse."""
+    rows: list[tuple[object, ...]] = []
+    for place in places:
+        raw = place.get("_geoapify_raw")
+        if not isinstance(raw, dict):
+            continue
+        label = normalize_accommodation_place_label(str(place.get("label") or ""))
+        if not label or not geo_location_cacheable(raw, label):
+            continue
+        try:
+            lat = float(place.get("lat") or 0)
+            lng = float(place.get("lng") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not valid_ride_coordinate_pair(lat, lng):
+            continue
+        main = clean_text_value(place.get("main"), 160) or label
+        secondary = clean_text_value(place.get("secondary"), 220)
+        rows.append((
+            geo_location_cache_key(label, lat, lng),
+            normalize_location_catalog_search(main),
+            normalize_location_catalog_search(label),
+            label,
+            main,
+            secondary,
+            clean_text_value(raw.get("country_code"), 8).upper(),
+            clean_text_value(raw.get("result_type"), 80).casefold(),
+            lat,
+            lng,
+            clean_text_value(place.get("placeId"), 160),
+        ))
+    if not rows:
+        return
+    try:
+        with db() as con:
+            con.executemany(
+                """
+                INSERT INTO geo_location_cache (
+                    cache_key, search_name, label_search, label, main, secondary,
+                    country_code, result_type, lat, lng, place_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    search_name = excluded.search_name,
+                    label_search = excluded.label_search,
+                    label = excluded.label,
+                    main = excluded.main,
+                    secondary = excluded.secondary,
+                    country_code = excluded.country_code,
+                    result_type = excluded.result_type,
+                    place_id = excluded.place_id,
+                    last_used_at = CURRENT_TIMESTAMP
+                """,
+                rows,
+            )
+    except sqlite3.Error:
+        # Autocomplete remains available even when the durable cache is busy.
+        return
+
+
+def cached_geo_location_suggestions(query: str, limit: int = 8) -> list[dict[str, object]]:
+    """Read public provider matches retained in SQLite across restarts."""
+    term = normalize_location_catalog_search(query)
+    if len(term) < 3:
+        return []
+    limit = max(1, min(int(limit or 8), 8))
+    cutoff = f"-{GEO_LOCATION_CACHE_DAYS} days"
+    try:
+        with db() as con:
+            rows = con.execute(
+                """
+                SELECT cache_key, label, main, secondary, lat, lng, place_id
+                FROM geo_location_cache
+                WHERE cached_at >= datetime('now', ?)
+                  AND (
+                    (search_name >= ? AND search_name < ?)
+                    OR (label_search >= ? AND label_search < ?)
+                  )
+                ORDER BY CASE WHEN search_name = ? OR label_search = ? THEN 0 ELSE 1 END,
+                         last_used_at DESC, label ASC
+                LIMIT ?
+                """,
+                (cutoff, term, f"{term}\uffff", term, f"{term}\uffff", term, term, limit),
+            ).fetchall()
+            if rows:
+                con.executemany(
+                    "UPDATE geo_location_cache SET last_used_at = CURRENT_TIMESTAMP WHERE cache_key = ?",
+                    [(str(row["cache_key"]),) for row in rows],
+                )
+    except sqlite3.Error:
+        return []
+    return [{
+        "label": str(row["label"]),
+        "main": str(row["main"]),
+        "secondary": str(row["secondary"] or "Location"),
+        "distanceMiles": None,
+        "lat": float(row["lat"]),
+        "lng": float(row["lng"]),
+        "source": "geoapify-cache",
+        "placeId": str(row["place_id"] or ""),
+        "icon": ride_place_icon_source(str(row["label"])),
+        "imageUrl": "",
+    } for row in rows]
+
+
+def cached_geo_location_point(query: str) -> dict[str, object]:
+    """Resolve a previously selected public place without a provider call."""
+    normalized = normalize_location_catalog_search(query)
+    if len(normalized) < 3:
+        return {}
+    try:
+        with db() as con:
+            row = con.execute(
+                """
+                SELECT label, lat, lng
+                FROM geo_location_cache
+                WHERE cached_at >= datetime('now', ?)
+                  AND (label_search = ? OR search_name = ?)
+                ORDER BY last_used_at DESC
+                LIMIT 1
+                """,
+                (f"-{GEO_LOCATION_CACHE_DAYS} days", normalized, normalized),
+            ).fetchone()
+            if row:
+                con.execute(
+                    "UPDATE geo_location_cache SET last_used_at = CURRENT_TIMESTAMP WHERE label = ? AND lat = ? AND lng = ?",
+                    (str(row["label"]), float(row["lat"]), float(row["lng"])),
+                )
+    except sqlite3.Error:
+        return {}
+    if not row:
+        return {}
+    return {
+        "label": str(row["label"]),
+        "lat": float(row["lat"]),
+        "lng": float(row["lng"]),
+        "source": "geoapify-cache",
+    }
+
+
 def geoapify_place_autocomplete(city: str, query: str, limit: int = 8) -> list[dict[str, object]]:
     """Find a typed place without exposing the Geoapify key to the app.
 
@@ -19072,9 +19260,14 @@ def geoapify_place_autocomplete(city: str, query: str, limit: int = 8) -> list[d
             "placeId": clean_text_value(item.get("place_id"), 160),
             "icon": ride_place_icon_source(label),
             "imageUrl": "",
+            "_geoapify_raw": item,
         })
         if len(places) >= max(1, min(int(limit or 8), 8)):
             break
+    save_geo_location_cache(places)
+    # Raw provider metadata is deliberately server-only.
+    for place in places:
+        place.pop("_geoapify_raw", None)
     return places
 
 
@@ -21338,6 +21531,8 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
         # First resolve saved FairFares locations without a provider call.
         # There is no paid autocomplete or Place Details request in this flow.
         point = ride_point(query, city, allow_refresh=False)
+        if not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")):
+            point = cached_geo_location_point(query)
         if not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")) and (known_cities := ride_known_popular_cities(query, city, limit=1, exact=True)):
             point = known_cities[0]
         # One paid lookup, and only after the member taps Find rides/List ride.
@@ -21524,20 +21719,23 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
         if len(suggestions) >= max(1, min(int(limit or 10), 20)):
             break
     # The curated FairFares catalogue is intentionally free and comes first.
-    # If it cannot recognise a valid city/address, complete the typed search
-    # with Geoapify rather than leaving the member with an empty suggestion
-    # list. The short mobile cache prevents repeated provider calls.
+    # A durable cache of safe public provider results is second, so a city
+    # already found once remains available through deploys/restarts. Geoapify
+    # only fills genuine cache gaps; the short mobile cache absorbs keystroke
+    # bursts while the durable cache avoids provider dependence over time.
     if not suggestions and google_query and len(google_query) >= 3 and not cities_only:
-        cache_key = ("ride-geoapify-autocomplete", city.casefold(), google_query.casefold(), int(limit or 10))
-        try:
-            provider_places, _cache_status = cached_mobile_search(
-                cache_key,
-                lambda: geoapify_place_autocomplete(city, google_query, limit=limit),
-            )
-        except Exception:
-            provider_places = []
-        if isinstance(provider_places, list):
-            suggestions = provider_places
+        suggestions = cached_geo_location_suggestions(google_query, limit=limit)
+        if not suggestions:
+            cache_key = ("ride-geoapify-autocomplete", city.casefold(), google_query.casefold(), int(limit or 10))
+            try:
+                provider_places, _cache_status = cached_mobile_search(
+                    cache_key,
+                    lambda: geoapify_place_autocomplete(city, google_query, limit=limit),
+                )
+            except Exception:
+                provider_places = []
+            if isinstance(provider_places, list):
+                suggestions = provider_places
     return suggestions
 
 
