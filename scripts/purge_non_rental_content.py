@@ -8,7 +8,8 @@ bookings, payments, insurance, or other rental operations data.
 
 Run with --dry-run first. --apply creates a SQLite backup before any write.
 If a verified, immediately preceding backup already exists, --reuse-backup can
-be used to avoid consuming disk space creating a duplicate copy.
+be used to avoid consuming disk space creating a duplicate copy. This is
+particularly useful on constrained persistent disks.
 """
 
 from __future__ import annotations
