@@ -787,11 +787,8 @@ class HousingLocationSearchTest(unittest.TestCase):
 
         self.assertEqual(results[0]["id"], "NEAR-DAYTON")
         self.assertFalse(results[0].get("sample", False))
-        self.assertEqual(len(results), 3)
-        self.assertTrue(all(item.get("sample") is False for item in results[1:]))
-        self.assertTrue(all(item.get("posterName") == app.SAMPLE_HOUSING_OWNER_NAME for item in results[1:]))
+        self.assertEqual(len(results), 1)
         self.assertTrue(all("posterEmail" not in item for item in results))
-        self.assertTrue(all(item.get("posterUserId") == self.sample_owner_id for item in results[1:]))
         self.assertLessEqual(results[0]["distanceMiles"], 10)
 
     @patch.object(
@@ -799,7 +796,7 @@ class HousingLocationSearchTest(unittest.TestCase):
         "accommodation_location_point",
         return_value={"label": "Madison, WI", "lat": 43.0731, "lng": -89.4012, "source": "test"},
     )
-    def test_empty_location_returns_two_local_contactable_seeded_posts(self, _mock_point):
+    def test_empty_location_returns_no_generated_demo_posts(self, _mock_point):
         profile_photo = "https://cdn.example.test/sample-owner-current.jpg"
         with app.db() as con:
             con.execute("UPDATE users SET profile_photo_url = ? WHERE id = ?", (profile_photo, self.sample_owner_id))
@@ -811,25 +808,14 @@ class HousingLocationSearchTest(unittest.TestCase):
             limit=30,
         )
 
-        self.assertEqual(len(results), 2)
-        self.assertTrue(all(item["sample"] is False for item in results))
-        self.assertTrue(all(item["posterName"] == app.SAMPLE_HOUSING_OWNER_NAME for item in results))
-        self.assertTrue(all("posterEmail" not in item for item in results))
-        self.assertTrue(all(item["posterUserId"] == self.sample_owner_id for item in results))
-        self.assertTrue(all(item["photoUrl"] == profile_photo for item in results))
-        self.assertTrue(all("University of Wisconsin" in item["location"] for item in results))
-        self.assertTrue(all(item["mode"] == "HAVE_PLACE" for item in results))
-        self.assertTrue(all(float(item["distanceMiles"]) <= 5 for item in results))
-        self.assertEqual(len({item["category"] for item in results}), 2)
-        self.assertIn("Shared Room", {item["categoryLabel"] for item in results})
-        self.assertTrue(all(str(item["imageUrl"]).startswith("/static/demo-housing/") for item in results))
+        self.assertEqual(results, [])
 
     @patch.object(
         app,
         "accommodation_location_point",
         return_value={"label": "Madison, WI", "lat": 43.0731, "lng": -89.4012, "source": "test"},
     )
-    def test_selected_category_and_intent_are_reflected_in_samples(self, _mock_point):
+    def test_selected_category_and_intent_do_not_generate_posts(self, _mock_point):
         results = app.mobile_housing_posts(
             city="Madison, WI",
             need="have_place",
@@ -838,10 +824,7 @@ class HousingLocationSearchTest(unittest.TestCase):
             limit=30,
         )
 
-        self.assertEqual(len(results), 2)
-        self.assertTrue(all(item["category"] == "shared_room" for item in results))
-        self.assertTrue(all(item["mode"] == "NEED_PLACE" for item in results))
-        self.assertTrue(all(int(item["rentValue"]) <= 600 for item in results))
+        self.assertEqual(results, [])
 
     def test_housing_filter_matrix_returns_only_compatible_real_posts(self):
         self.insert_filter_post("OPEN-SINGLE", gender="open", rent_min=900)
@@ -1670,9 +1653,7 @@ class HousingLocationSearchTest(unittest.TestCase):
 
         with patch.object(app, "accommodation_location_point", side_effect=ambiguous_location_point):
             results = app.mobile_housing_posts(city="Denver, CO", area="Capitol Hill", radius=60, limit=2)
-        self.assertTrue(results)
-        self.assertAlmostEqual(results[0]["lat"], 39.73435 - 0.016, places=4)
-        self.assertAlmostEqual(results[0]["lng"], -104.98162 - 0.006, places=4)
+        self.assertEqual(results, [])
 
     def test_india_housing_search_uses_explicit_country_without_google(self):
         with patch.dict(os.environ, {"FAIRFARES_ENABLE_GOOGLE_LOCATION_FALLBACK": "0"}), patch.object(
@@ -1686,9 +1667,7 @@ class HousingLocationSearchTest(unittest.TestCase):
                 center_lng=78.42986,
                 limit=2,
             )
-        self.assertEqual(len(results), 2)
-        self.assertTrue(all(item["country"] == "IN" for item in results))
-        self.assertTrue(all(item["currencyCode"] == "INR" for item in results))
+        self.assertEqual(results, [])
 
     def test_offline_catalogue_supplies_city_autocomplete(self):
         with app.db() as con:

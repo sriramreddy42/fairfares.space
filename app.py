@@ -19685,6 +19685,137 @@ def people_suggestions_for_user(user_id: int, limit: int = 8) -> list[dict[str, 
     return [{key: value for key, value in item.items() if key not in hidden_keys} for item in suggestions[:max(1, min(int(limit or 8), 12))]]
 
 
+def referral_lead_suggestions_for_user(user_id: int, limit: int = 6) -> list[dict[str, object]]:
+    """Return referral candidates with a real work or school match.
+
+    This is intentionally separate from general People suggestions: a lead
+    candidate must share the viewer's saved company or school. Relationship
+    strength and local context then rank the useful introductions first.
+    """
+    user_id = int(user_id or 0)
+    if user_id <= 0:
+        return []
+    try:
+        with db() as con:
+            con.create_function("map_company", 1, people_map_company_key, deterministic=True)
+            con.create_function("map_city", 1, people_map_city_key, deterministic=True)
+            viewer = con.execute(
+                """SELECT local_city, relocation_city, relocation_company, relocation_reason
+                   FROM users WHERE id = ? AND is_verified = 1 AND guest_account = 0 AND suspended_at IS NULL""",
+                (user_id,),
+            ).fetchone()
+            affiliation = people_map_company_key(row_value(viewer, "relocation_company")) if viewer else ""
+            if not viewer or not affiliation:
+                return []
+
+            direct_rows = con.execute(
+                """SELECT user_low_id, user_high_id FROM member_connections
+                   WHERE status = 'ACCEPTED' AND (user_low_id = ? OR user_high_id = ?)""",
+                (user_id, user_id),
+            ).fetchall()
+            direct_ids = {
+                int(row_value(row, "user_high_id") if int(row_value(row, "user_low_id") or 0) == user_id else row_value(row, "user_low_id") or 0)
+                for row in direct_rows
+            }
+            mutual_counts: dict[int, int] = {}
+            if direct_ids:
+                placeholders = ",".join("?" for _ in direct_ids)
+                mutual_rows = con.execute(
+                    f"""SELECT user_low_id, user_high_id FROM member_connections
+                        WHERE status = 'ACCEPTED' AND (user_low_id IN ({placeholders}) OR user_high_id IN ({placeholders}))""",
+                    (*direct_ids, *direct_ids),
+                ).fetchall()
+                for row in mutual_rows:
+                    low_id, high_id = int(row_value(row, "user_low_id") or 0), int(row_value(row, "user_high_id") or 0)
+                    mutual_id = high_id if low_id in direct_ids else low_id if high_id in direct_ids else 0
+                    if mutual_id and mutual_id != user_id and mutual_id not in direct_ids:
+                        mutual_counts[mutual_id] = mutual_counts.get(mutual_id, 0) + 1
+            shared_rows = con.execute(
+                """SELECT theirs.user_id, COUNT(*) AS shared_count
+                   FROM chat_community_members mine
+                   JOIN chat_community_members theirs ON theirs.community_id = mine.community_id
+                   WHERE mine.user_id = ? AND theirs.user_id != ?
+                   GROUP BY theirs.user_id""",
+                (user_id, user_id),
+            ).fetchall()
+            shared_counts = {int(row_value(row, "user_id") or 0): int(row_value(row, "shared_count") or 0) for row in shared_rows}
+            rows = con.execute(
+                """SELECT id, name, profile_photo_url, local_city, relocation_city,
+                          relocation_company, relocation_reason
+                   FROM users
+                   WHERE id != ? AND guest_account = 0 AND is_verified = 1 AND suspended_at IS NULL
+                     AND map_company(relocation_company) = ?
+                   ORDER BY name COLLATE NOCASE, id LIMIT 80""",
+                (user_id, affiliation),
+            ).fetchall()
+            hidden_rows = con.execute(
+                """SELECT suggested_user_id FROM member_suggestion_feedback
+                   WHERE viewer_user_id = ? AND suggestion_kind = 'PEOPLE'
+                     AND (expires_at IS NULL OR datetime(expires_at) > datetime('now'))""",
+                (user_id,),
+            ).fetchall()
+            hidden_ids = {int(row_value(row, "suggested_user_id") or 0) for row in hidden_rows}
+            ratings = user_rating_summaries(con, {int(row_value(row, "id") or 0) for row in rows})
+            viewer_cities = {
+                people_map_city_key(row_value(viewer, field))
+                for field in ("local_city", "relocation_city")
+                if people_map_city_key(row_value(viewer, field))
+            }
+            suggestions: list[dict[str, object]] = []
+            for row in rows:
+                candidate_id = int(row_value(row, "id") or 0)
+                if candidate_id in hidden_ids:
+                    continue
+                state = member_connection_state(con, user_id, candidate_id)
+                if state == "BLOCKED":
+                    continue
+                candidate_local = clean_text_value(row_value(row, "local_city"), 120)
+                candidate_moving = clean_text_value(row_value(row, "relocation_city"), 120)
+                local_match = bool(candidate_local and people_map_city_key(candidate_local) in viewer_cities)
+                moving_match = bool(candidate_moving and people_map_city_key(candidate_moving) in viewer_cities)
+                mutual = mutual_counts.get(candidate_id, 0)
+                shared = shared_counts.get(candidate_id, 0)
+                school_match = row_value(viewer, "relocation_reason") == "SCHOOL_COLLEGE" or row_value(row, "relocation_reason") == "SCHOOL_COLLEGE"
+                company_label = clean_text_value(row_value(row, "relocation_company"), 120)
+                context: list[str] = [f"Studies at {company_label}" if school_match else f"Works at {company_label}"]
+                if state == "CONNECTED":
+                    context.append("Connected")
+                elif mutual:
+                    context.append(f"{mutual} mutual {('connection' if mutual == 1 else 'connections')}")
+                elif shared:
+                    context.append(f"{shared} shared {('community' if shared == 1 else 'communities')}")
+                if local_match:
+                    context.append(f"Lives in {candidate_local}")
+                elif moving_match:
+                    context.append(f"Moving to {candidate_moving}")
+                rating = ratings.get(candidate_id, {"average": 0, "count": 0, "label": "New member"})
+                score = 100
+                score += 60 if state == "CONNECTED" else 0
+                score += min(mutual, 4) * 18
+                score += min(shared, 3) * 7
+                score += 22 if local_match else 14 if moving_match else 0
+                score += min(int(rating.get("count") or 0), 5)
+                display_city = candidate_local or candidate_moving
+                suggestions.append({
+                    "id": candidate_id,
+                    "name": clean_text_value(row_value(row, "name"), 120) or "FairFares member",
+                    "photoUrl": avatar_delivery_path(row_value(row, "profile_photo_url"), candidate_id),
+                    "companyName": company_label,
+                    "reason": " · ".join(context),
+                    "ratingSummary": rating,
+                    "city": display_city,
+                    **member_city_map_location(display_city),
+                    "mutualCount": mutual,
+                    "sharedCount": shared,
+                    "leadKind": "SCHOOL" if school_match else "WORK",
+                    "score": score,
+                })
+    except sqlite3.Error:
+        return []
+    suggestions.sort(key=lambda item: (-int(item["score"]), -int(item["mutualCount"]), -int(item["sharedCount"]), str(item["name"]).casefold(), int(item["id"])))
+    return [{key: value for key, value in item.items() if key != "score"} for item in suggestions[:max(1, min(int(limit or 6), 12))]]
+
+
 def backfill_existing_housing_member_cities(con: sqlite3.Connection) -> int:
     """One-time city-only backfill; preserve saved locations and visibility."""
     key = "existing_housing_member_cities_v1"
@@ -22899,20 +23030,11 @@ def mobile_housing_posts(
     ranked_payloads.sort(key=lambda entry: (entry[0], entry[1]))
     ranked_page = ranked_payloads[offset:offset + limit] if area or radius_search else ranked_payloads[:limit]
     matched_posts = [item for _, _, item in ranked_page]
-    sample_limit = max(0, limit - len(matched_posts)) if offset == 0 else 0
-    sample_posts = mobile_sample_housing_posts(
-        city=city,
-        area=area,
-        need=need,
-        category=category,
-        gender=gender,
-        budget=budget,
-        radius=radius,
-        center_lat=center_lat,
-        center_lng=center_lng,
-        limit=sample_limit,
-    )
-    return [*matched_posts, *sample_posts]
+    # Marketplace search must represent only real member listings and Ask
+    # offers.  Do not fill an empty result with generated demo properties:
+    # doing so makes removed content appear to remain live and undermines
+    # trust in availability.
+    return matched_posts
 
 
 def mobile_housing_area_stats(city: str = "", area: str = "", limit: int = 6) -> list[dict[str, object]]:
@@ -26875,37 +26997,21 @@ def queue_promotional_campaign(campaign: dict[str, str], campaign_key: str) -> d
 
 
 def run_promotional_push_automation(now: datetime | None = None) -> dict[str, object]:
-    """Send useful promotional pushes on alternating weekdays to opted-in users."""
-    now = now or datetime.now()
+    """Send a small number of useful weekly promotional pushes to opted-in users."""
+    source_now = now or datetime.now(FAIRFARES_TZ)
+    now = source_now.astimezone(FAIRFARES_TZ) if source_now.tzinfo else source_now.replace(tzinfo=FAIRFARES_TZ)
     festival_campaign = festival_campaign_for_day(now.date())
     if festival_campaign:
         return queue_promotional_campaign(festival_campaign, f"festival-{festival_campaign['slug']}-{now.year}")
     week_number = int(now.strftime("%V"))
-    scheduled_slots = {0: 0, 2: 1, 4: 2}  # Monday, Wednesday, Friday.
-    slot = scheduled_slots.get(now.weekday())
-    if slot is None:
+    # Housing discovery has its own city-specific daily digest. Keep broad
+    # promotional pushes to two useful moments each week: carpool on Monday
+    # and rentals on Friday. This is intentionally much less noisy than the
+    # former three-day rotating campaign.
+    scheduled_campaign = {0: "carpool", 4: "rentals"}.get(now.weekday())
+    if not scheduled_campaign:
         return {"sent": 0, "campaign": "", "status": "not scheduled today"}
     with db() as con:
-        cheapest_car = con.execute(
-            """
-            SELECT name, daily_price
-            FROM cars
-            WHERE UPPER(TRIM(status)) = 'AVAILABLE'
-              AND daily_price > 0
-            ORDER BY daily_price ASC, sort_order ASC, id ASC
-            LIMIT 1
-            """
-        ).fetchone()
-        available_room_count = int(con.execute(
-            """
-            SELECT COUNT(*)
-            FROM accommodation_posts
-            WHERE post_mode = 'HAVE_PLACE'
-              AND visibility_status = 'ACTIVE'
-              AND (expires_at IS NULL OR expires_at = '' OR datetime(expires_at) > datetime(?))
-            """,
-            (now.isoformat(sep=" ", timespec="seconds"),),
-        ).fetchone()[0])
         available_ride_count = int(con.execute(
             """
             SELECT COUNT(*)
@@ -26928,23 +27034,8 @@ def run_promotional_push_automation(now: datetime | None = None) -> dict[str, ob
             """,
             (now.date().isoformat(),),
         ).fetchone()[0])
-    if cheapest_car:
-        cheapest_price = float(row_value(cheapest_car, "daily_price") or 0)
-        rental_title = f"🚗 Need 4 wheels? We found one from ${cheapest_price:.2f}/day 👀"
-        rental_body = "Verrry cheap... Compare your dates and grab it while this car is available."
-    else:
-        rental_title = "🚗 Need 4 wheels? We found affordable rentals 👀"
-        rental_body = "Verrry cheap... Compare daily and weekly prices for your dates."
-    housing_title = (
-        f"🏡 {available_room_count} rooms are available 👀"
-        if available_room_count >= 3
-        else "🏡 Got an extra room? Someone's looking 👀"
-    )
-    housing_body = (
-        "Explore active housing listings and find a place that fits."
-        if available_room_count >= 3
-        else "Create a housing listing and connect with nearby renters."
-    )
+    rental_title = "Rent a car from $25/day"
+    rental_body = "Compare available cars for your dates. Taxes & fees may apply."
     carpool_title = (
         f"🚗 {available_ride_count} rides are available"
         if available_ride_count >= 3
@@ -26956,21 +27047,14 @@ def run_promotional_push_automation(now: datetime | None = None) -> dict[str, ob
         else "List your route, match with riders going your way, and share the travel cost."
     )
     campaigns = {
-        0: {
+        "carpool": {
             "slug": "carpool",
             "title": carpool_title,
             "body": carpool_body,
             "target": "carpool",
             "image_path": "/static/img/notifications/carpool-state-move.jpg",
         },
-        1: {
-            "slug": "housing",
-            "title": housing_title,
-            "body": housing_body,
-            "target": "housing",
-            "image_path": "/static/img/notifications/housing-share-rent.jpg",
-        },
-        2: {
+        "rentals": {
             "slug": "denver-rentals",
             "title": rental_title,
             "body": rental_body,
@@ -26978,15 +27062,93 @@ def run_promotional_push_automation(now: datetime | None = None) -> dict[str, ob
             "image_path": "/static/img/notifications/denver-rental-deals.jpg",
         },
     }
-    # During launch, favor the categories with the broadest inventory. Over a
-    # two-week window rentals run three times, housing twice, and carpool once.
-    weighted_rotation = (
-        (2, 1, 2),  # Even ISO weeks: rentals, housing, rentals.
-        (1, 0, 2),  # Odd ISO weeks: housing, carpool, rentals.
-    )
-    campaign = campaigns[weighted_rotation[week_number % 2][slot]]
+    campaign = campaigns[scheduled_campaign]
     campaign_key = f"{now:%G}-W{week_number:02d}-{now:%a}-{campaign['slug']}"
     return queue_promotional_campaign(campaign, campaign_key)
+
+
+def run_daily_local_housing_discovery(now: datetime | None = None) -> dict[str, object]:
+    """Send one city-relevant housing discovery push at 6 PM Mountain.
+
+    This is for members who have saved a current city but have not created an
+    active housing request. Active seekers receive precise match alerts from
+    ``notify_housing_request_matches`` instead, so the two experiences never
+    compete on the same day.
+    """
+    source_now = now or datetime.now(FAIRFARES_TZ)
+    local_now = source_now.astimezone(FAIRFARES_TZ) if source_now.tzinfo else source_now.replace(tzinfo=FAIRFARES_TZ)
+    if local_now.hour != 18:
+        return {"sent": 0, "status": "not scheduled this hour"}
+    campaign_key = f"housing-discovery-{local_now.date().isoformat()}"
+    ready: dict[tuple[str, int], list[int]] = {}
+    try:
+        with db() as con:
+            con.create_function("map_city", 1, people_map_city_key, deterministic=True)
+            candidates = con.execute(
+                """
+                WITH active_places AS (
+                    SELECT map_city(city) AS city_key,
+                           MIN(trim(city)) AS city,
+                           COUNT(*) AS place_count
+                    FROM accommodation_posts
+                    WHERE post_mode = 'HAVE_PLACE'
+                      AND visibility_status = 'ACTIVE'
+                      AND trim(city) != ''
+                      AND (expires_at IS NULL OR expires_at = '' OR datetime(expires_at) > datetime('now'))
+                    GROUP BY map_city(city)
+                )
+                SELECT DISTINCT users.id, active_places.city, active_places.place_count
+                FROM users
+                JOIN active_places ON map_city(users.local_city) = active_places.city_key
+                JOIN mobile_push_tokens tokens ON tokens.user_id = users.id AND tokens.enabled = 1
+                JOIN mobile_notification_preferences preferences
+                  ON preferences.user_id = users.id AND preferences.marketing_enabled = 1
+                WHERE users.is_verified = 1
+                  AND users.guest_account = 0
+                  AND users.suspended_at IS NULL
+                  AND users.promo_push_opt_in = 1
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ask_community_posts requests
+                    WHERE requests.author_id = users.id
+                      AND requests.category IN ('NEED_PLACE', 'NEED_ROOMMATE')
+                      AND requests.status IN ('PUBLISHED', 'LOCKED')
+                      AND requests.fulfillment_status = 'OPEN'
+                      AND (requests.expires_at IS NULL OR requests.expires_at = '' OR datetime(requests.expires_at) > datetime('now'))
+                  )
+                """
+            ).fetchall()
+            for row in candidates:
+                user_id = int(row_value(row, "id") or 0)
+                if not user_id:
+                    continue
+                inserted = con.execute(
+                    "INSERT OR IGNORE INTO mobile_promo_push_sends (campaign_key, user_id) VALUES (?, ?)",
+                    (campaign_key, user_id),
+                ).rowcount
+                if inserted:
+                    city = clean_text_value(row_value(row, "city"), 120)
+                    count = int(row_value(row, "place_count") or 0)
+                    ready.setdefault((city, count), []).append(user_id)
+    except sqlite3.Error:
+        return {"sent": 0, "status": "database unavailable"}
+    sent = 0
+    for (city, count), user_ids in ready.items():
+        noun = "place" if count == 1 else "places"
+        send_mobile_push_for_users(
+            user_ids,
+            f"{count} {noun} near {city}",
+            "Explore homes and rooms available near your current city.",
+            {
+                "type": "FAIRFARES_PROMO",
+                "campaign": "housing-discovery",
+                "target": "housing",
+                "city": city,
+                "placeCount": count,
+                "imageUrl": f"{schema_origin()}/static/img/notifications/housing-share-rent.jpg",
+            },
+        )
+        sent += len(user_ids)
+    return {"sent": sent, "status": "queued" if sent else "no eligible members"}
 
 
 def start_promotional_push_scheduler() -> None:
@@ -26999,6 +27161,7 @@ def start_promotional_push_scheduler() -> None:
         threading.Event().wait(60)
         while True:
             try:
+                run_daily_local_housing_discovery()
                 run_promotional_push_automation()
             except Exception as exc:
                 print(f"Promotional push automation failed: {exc}")
@@ -29923,6 +30086,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/mobile/people/suggestions":
             self.api_mobile_people_suggestions()
+            return
+        if parsed.path == "/api/mobile/people/referral-leads":
+            self.api_mobile_referral_leads()
             return
         if parsed.path == "/api/mobile/people/connections":
             self.api_mobile_people_connections()
@@ -44597,6 +44763,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             self.send_json({"ok": False, "login_required": True, "error": "Sign in to view people suggestions."}, 401)
             return
         self.send_json({"ok": True, "suggestions": people_suggestions_for_user(int(row_value(user, "id") or 0))})
+
+    def api_mobile_referral_leads(self) -> None:
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "login_required": True, "error": "Sign in to view referral leads."}, 401)
+            return
+        self.send_json({"ok": True, "suggestions": referral_lead_suggestions_for_user(int(row_value(user, "id") or 0))})
 
     def api_mobile_people_connections(self) -> None:
         """Explicit, accepted connections only. Contact matches never become friends implicitly."""
