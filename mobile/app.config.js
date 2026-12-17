@@ -1,21 +1,18 @@
-// Expo reads this at native build time. Keep the Android Maps key out of the
-// committed app.json and inject it through EAS/local environment variables.
-const appJson = require("./app.json");
+const appJson = require('./app.json');
 
-const mapsApiKey = process.env.GOOGLE_MAPS_ANDROID_API_KEY
-  || process.env.EXPO_PUBLIC_GOOGLE_MAPS_ANDROID_API_KEY
-  || "";
+/**
+ * Keep native-target generation enabled for EAS and prebuilds, but avoid
+ * re-running it every time Metro starts. The target already exists in ios/;
+ * this prevents the apple-targets plugin from blocking the local dev server.
+ */
+module.exports = () => {
+  const config = appJson.expo;
+  const isLocalMetro = process.env.EXPO_NO_APPLE_TARGETS === '1';
 
-module.exports = {
-  ...appJson.expo,
-  android: {
-    ...appJson.expo.android,
-    config: {
-      ...(appJson.expo.android?.config || {}),
-      googleMaps: {
-        ...(appJson.expo.android?.config?.googleMaps || {}),
-        apiKey: mapsApiKey,
-      },
-    },
-  },
+  return {
+    ...config,
+    plugins: isLocalMetro
+      ? config.plugins.filter((plugin) => plugin !== '@bacons/apple-targets')
+      : config.plugins,
+  };
 };

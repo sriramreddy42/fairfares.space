@@ -1558,6 +1558,35 @@ def store_rental_handoff_photo(*, data_url: str, fallback_name: str) -> str:
     )
 
 
+def store_manual_driver_identity_photo(*, data_url: str, fallback_name: str) -> str:
+    """Store a driver-review image privately; it is never returned in public ride payloads."""
+    parts = data_url_upload_parts(
+        data_url,
+        fallback_name,
+        allowed_mime_types={"image/jpeg", "image/png", "image/webp"},
+        max_bytes=2_000_000,
+    )
+    if not parts:
+        return ""
+    filename, mime_type, payload = parts
+    file_data = {"filename": filename, "mime_type": mime_type, "payload": payload}
+    if r2_storage_configured():
+        return save_file_payload_to_r2(
+            folder_name="manual-driver-identity",
+            file_data=file_data,
+            fallback_name=fallback_name,
+            allowed_mime_types={"image/jpeg", "image/png", "image/webp"},
+            max_bytes=2_000_000,
+        )
+    return save_file_payload_locally(
+        folder_name="manual-driver-identity",
+        file_data=file_data,
+        fallback_name=fallback_name,
+        allowed_mime_types={"image/jpeg", "image/png", "image/webp"},
+        max_bytes=2_000_000,
+    )
+
+
 def rental_handoff_photo_parts(booking_id: int, field: str) -> tuple[str, str, bytes] | None:
     """Load one private inspection or licence image for an authenticated staff viewer."""
     if booking_id <= 0 or field not in RENTAL_PRIVATE_HANDOFF_PHOTO_FIELDS:
@@ -2671,7 +2700,7 @@ def delete_stored_upload_reference(value: str) -> bool:
         client.delete_object(Bucket=bucket, Key=object_key)
         return True
     local_prefix = next((prefix for prefix in (
-        "local://uploads/chat/", "local://uploads/profiles/", "local://uploads/group-avatars/"
+        "local://uploads/chat/", "local://uploads/profiles/", "local://uploads/group-avatars/", "local://uploads/manual-driver-identity/"
     ) if value.startswith(prefix)), "")
     if local_prefix:
         folder = local_prefix.removeprefix("local://uploads/").rstrip("/")
@@ -4092,7 +4121,7 @@ for _rate_limited_group_path in (
 
 for _rate_limited_marketplace_path in (
     "/api/mobile/housing", "/api/mobile/housing/complete", "/api/mobile/rides", "/api/mobile/rides/dispatch",
-    "/api/mobile/rides/rating",
+    "/api/mobile/rides/rating", "/api/mobile/rides/delete",
     "/api/mobile/rides/driver-profile", "/api/mobile/rentals/book",
     "/api/mobile/rentals/listing", "/api/mobile/rentals/checkout-session",
     "/api/mobile/rentals/security-deposit-session", "/api/mobile/rentals/cancel-request",
@@ -5235,6 +5264,42 @@ def create_stripe_identity_session_for(
             f"{datetime.now(UTC).strftime('%Y%m%d%H%M')}"
         ),
     )
+
+
+def create_stripe_driver_identity_session_for(user: sqlite3.Row, return_url: str) -> tuple[dict[str, object], str]:
+    """Create a reusable government-ID plus selfie check for carpool drivers.
+
+    The document is handled only by Stripe.  FairFares stores status and the
+    provider session reference, never the document image or number.
+    """
+    if not stripe_identity_enabled():
+        return {}, "Stripe Identity is not configured on this server."
+    params = {
+        "type": "document",
+        "return_url": return_url,
+        "metadata[user_id]": row_value(user, "id"),
+        "metadata[verification_scope]": "CARPOOL_DRIVER",
+        "options[document][allowed_types][]": "driving_license",
+        "options[document][require_matching_selfie]": "true",
+        "options[document][require_live_capture]": "true",
+    }
+    email = str(row_value(user, "email") or "").strip()
+    if email and "@" in email:
+        params["provided_details[email]"] = email
+    return stripe_api_request(
+        "identity/verification_sessions",
+        params,
+        idempotency_key=f"carpool-driver-identity-{row_value(user, 'id')}-{datetime.now(UTC).strftime('%Y%m%d%H%M')}",
+    )
+
+
+def user_has_verified_identity(user_id: int) -> bool:
+    with db() as con:
+        row = con.execute(
+            "SELECT 1 FROM identity_verifications WHERE user_id = ? AND status = 'VERIFIED' LIMIT 1",
+            (user_id,),
+        ).fetchone()
+    return bool(row)
 
 
 def latest_external_identity_check(user_id: int | None = None, booking_id: int | None = None) -> sqlite3.Row | None:
@@ -8048,6 +8113,21 @@ def init_db() -> None:
                 FOREIGN KEY(user_id) REFERENCES users(id)
             );
 
+            CREATE TABLE IF NOT EXISTS carpool_driver_verifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL UNIQUE,
+                license_image_url TEXT NOT NULL DEFAULT '',
+                selfie_image_url TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                review_notes TEXT NOT NULL DEFAULT '',
+                reviewed_by INTEGER,
+                reviewed_at TEXT,
+                submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(user_id) REFERENCES users(id),
+                FOREIGN KEY(reviewed_by) REFERENCES users(id)
+            );
+
             CREATE TABLE IF NOT EXISTS identity_verifications (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -8549,6 +8629,10 @@ def init_db() -> None:
             """
         )
         ensure_column(con, "users", "role", "role TEXT NOT NULL DEFAULT 'CUSTOMER'")
+        # Structured ride feedback is deliberately stored separately from the
+        # written review.  Safety reports remain private; only aggregated,
+        # well-supported positive signals are eligible for public badges.
+        ensure_column(con, "ride_ratings", "feedback_tags", "feedback_tags TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ask_community_posts", "details_json", "details_json TEXT NOT NULL DEFAULT '{}'")
         ensure_column(con, "ask_community_posts", "fulfillment_status", "fulfillment_status TEXT NOT NULL DEFAULT 'OPEN'")
         ensure_column(con, "ask_community_posts", "expires_at", "expires_at TEXT")
@@ -14433,6 +14517,60 @@ def user_rating_summary(user_id: int) -> dict[str, object]:
     }
 
 
+def driver_trust_summary(user_id: int) -> dict[str, object]:
+    """Return only earned, non-sensitive driver trust labels.
+
+    A rider can report a serious concern, but a single unreviewed report must
+    never turn into a public accusation.  Public labels therefore come only
+    from completed-trip volume, actual driver cancellations, and aggregated
+    positive safety feedback.
+    """
+    user_id = int(user_id or 0)
+    empty = {"completedRides": 0, "cancelledRides": 0, "labels": []}
+    if user_id <= 0:
+        return empty
+    try:
+        with db() as con:
+            status_rows = con.execute(
+                """
+                SELECT status, COUNT(*) AS count
+                FROM ride_dispatch_notifications
+                WHERE driver_user_id = ?
+                GROUP BY status
+                """,
+                (user_id,),
+            ).fetchall()
+            safe_feedback = con.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM ride_ratings
+                WHERE rated_user_id = ?
+                  AND instr(',' || replace(upper(feedback_tags), ' ', '') || ',', ',SAFE_DRIVER,') > 0
+                """,
+                (user_id,),
+            ).fetchone()
+    except sqlite3.Error:
+        return empty
+    counts = {str(row_value(row, "status") or "").upper(): int(row_value(row, "count") or 0) for row in status_rows}
+    completed = counts.get("COMPLETED", 0)
+    cancelled = counts.get("CANCELLED", 0)
+    started = completed + cancelled
+    labels: list[str] = []
+    if completed < 5:
+        labels.append("New to FairFares")
+    # Cancellation labels only appear after enough booked rides to avoid a
+    # one-off emergency becoming someone's public reputation.
+    if started >= 5 and cancelled / started >= 0.20:
+        labels.append("Frequently cancels")
+    elif started >= 10 and cancelled <= 1:
+        labels.append("Rarely cancels")
+    # Five independent completed-ride ratings avoids turning one compliment
+    # into a public safety claim.
+    if int(row_value(safe_feedback, "count") or 0) >= 5:
+        labels.append("Safe driver")
+    return {"completedRides": completed, "cancelledRides": cancelled, "labels": labels}
+
+
 def user_rating_summaries(con: sqlite3.Connection, user_ids: Iterable[int]) -> dict[int, dict[str, object]]:
     """Load rating badges for a collection of people in two aggregate queries."""
     ids = sorted({int(user_id) for user_id in user_ids if int(user_id or 0) > 0})
@@ -18835,6 +18973,18 @@ def format_distance_miles_label(distance: float) -> str:
     return f"{distance:.1f} mi" if distance < 10 else f"{round(distance)} mi"
 
 
+def format_ride_distance_label(distance_miles: float, location: object = "") -> str:
+    """Present carpool distance in the local unit without changing stored miles."""
+    distance = max(0.0, float(distance_miles or 0))
+    currency_code, _currency_symbol = accommodation_currency(location)
+    if currency_code == "INR":
+        kilometers = distance * 1.609344
+        if kilometers < 0.1:
+            return "less than 0.1 km"
+        return f"{kilometers:.1f} km" if kilometers < 10 else f"{round(kilometers)} km"
+    return format_distance_miles_label(distance)
+
+
 GAS_FUEL_TYPES = {
     "regular": "REGULAR_UNLEADED",
     "midgrade": "MIDGRADE",
@@ -21824,6 +21974,71 @@ def ride_route_direction_compatible(
     return end_progress + progress_tolerance >= start_progress
 
 
+def ride_route_corridor_metrics(
+    row: sqlite3.Row | dict[str, object],
+    origin_point: dict[str, object],
+    destination_point: dict[str, object],
+) -> dict[str, object]:
+    """Measure how far a requested pickup/drop-off sits from an offered route."""
+    driver_origin_lat = ride_coordinate_value(row, "origin_lat", "originLat")
+    driver_origin_lng = ride_coordinate_value(row, "origin_lng", "originLng")
+    driver_dest_lat = ride_coordinate_value(row, "destination_lat", "destinationLat")
+    driver_dest_lng = ride_coordinate_value(row, "destination_lng", "destinationLng")
+    query_origin_lat = float(origin_point.get("lat") or 0)
+    query_origin_lng = float(origin_point.get("lng") or 0)
+    query_dest_lat = float(destination_point.get("lat") or 0)
+    query_dest_lng = float(destination_point.get("lng") or 0)
+    if not all((driver_origin_lat, driver_origin_lng, driver_dest_lat, driver_dest_lng, query_origin_lat, query_origin_lng, query_dest_lat, query_dest_lng)):
+        return {"pickupMiles": None, "dropoffMiles": None, "pickupProgress": None, "dropoffProgress": None, "withinCorridor": False}
+
+    # Project into miles around the route's latitude. At this local scale it is
+    # more stable than comparing raw degrees.
+    reference_lat = math.radians((driver_origin_lat + driver_dest_lat + query_origin_lat + query_dest_lat) / 4.0)
+    longitude_scale = max(0.2, math.cos(reference_lat))
+    earth_miles = 3958.7613
+
+    def projected(lat: float, lng: float) -> tuple[float, float]:
+        return (math.radians(lng) * longitude_scale * earth_miles, math.radians(lat) * earth_miles)
+
+    start = projected(driver_origin_lat, driver_origin_lng)
+    end = projected(driver_dest_lat, driver_dest_lng)
+    pickup = projected(query_origin_lat, query_origin_lng)
+    dropoff = projected(query_dest_lat, query_dest_lng)
+    vector = (end[0] - start[0], end[1] - start[1])
+    denominator = vector[0] * vector[0] + vector[1] * vector[1]
+    if denominator <= 1e-8:
+        return {"pickupMiles": None, "dropoffMiles": None, "pickupProgress": None, "dropoffProgress": None, "withinCorridor": False}
+
+    def point_metrics(point: tuple[float, float]) -> tuple[float, float]:
+        progress = ((point[0] - start[0]) * vector[0] + (point[1] - start[1]) * vector[1]) / denominator
+        nearest_progress = min(1.0, max(0.0, progress))
+        nearest = (start[0] + vector[0] * nearest_progress, start[1] + vector[1] * nearest_progress)
+        return progress, math.hypot(point[0] - nearest[0], point[1] - nearest[1])
+
+    pickup_progress, pickup_miles = point_metrics(pickup)
+    dropoff_progress, dropoff_miles = point_metrics(dropoff)
+    # Default to a useful 30 km city/intercity tolerance. A smaller driver
+    # detour/pickup setting still takes precedence.
+    allowed_miles = min(ride_allowed_detour_miles(row), float(os.environ.get("FAIRFARES_RIDE_ROUTE_CORRIDOR_MILES", "18.64")))
+    route_miles = max(1.0, math.sqrt(denominator))
+    endpoint_tolerance = min(0.25, max(0.04, allowed_miles / route_miles))
+    within_corridor = (
+        pickup_miles <= allowed_miles
+        and dropoff_miles <= allowed_miles
+        and pickup_progress >= -endpoint_tolerance
+        and dropoff_progress <= 1.0 + endpoint_tolerance
+        and dropoff_progress + 0.02 >= pickup_progress
+    )
+    return {
+        "pickupMiles": round(pickup_miles, 1),
+        "dropoffMiles": round(dropoff_miles, 1),
+        "pickupProgress": round(pickup_progress, 3),
+        "dropoffProgress": round(dropoff_progress, 3),
+        "allowedMiles": round(allowed_miles, 1),
+        "withinCorridor": within_corridor,
+    }
+
+
 def ride_route_detour_details(
     row: sqlite3.Row | dict[str, object],
     origin_point: dict[str, object],
@@ -21955,6 +22170,7 @@ def ride_route_match_metrics(
         "routeDeviationMinutes": route_deviation_minutes,
         "routeDeviationSource": route_deviation_details.get("source"),
         "directionCompatible": ride_route_direction_compatible(row, origin_point, destination_point),
+        "routeCorridor": ride_route_corridor_metrics(row, origin_point, destination_point),
     }
 
 
@@ -21975,6 +22191,12 @@ def ride_route_match_is_valid(
     except (TypeError, ValueError):
         return False
     if deviation_miles <= allowed_miles:
+        return True
+    # Two valid selections for the same city can differ by several kilometres
+    # and inflate their combined start/end detour. Keep a same-direction trip
+    # when both points remain inside the offered route's local corridor.
+    corridor = metrics.get("routeCorridor")
+    if isinstance(corridor, dict) and bool(corridor.get("withinCorridor")):
         return True
     # Search shortlisting uses a fast great-circle estimate. On long interstate
     # trips that estimate can falsely reject a legitimate intermediate stop
@@ -22033,9 +22255,39 @@ def ride_effective_trip_date(row: sqlite3.Row | dict[str, object]) -> date | Non
         return None
 
 
-def ride_post_expired(row: sqlite3.Row | dict[str, object]) -> bool:
+def ride_post_pickup_at(row: sqlite3.Row | dict[str, object]) -> datetime | None:
+    """Return the scheduled local pickup moment when the ride has a valid time."""
     trip_date = ride_effective_trip_date(row)
-    return bool(trip_date and trip_date < datetime.now(FAIRFARES_TZ).date())
+    pickup_time = str(row_value(row, "pickup_time") or "").strip()
+    if not trip_date or not pickup_time:
+        return None
+    try:
+        parsed_time = datetime.strptime(pickup_time, "%I:%M %p").time()
+    except ValueError:
+        # Older or flexible-time records retain the prior date-only expiry.
+        return None
+    return datetime.combine(trip_date, parsed_time, tzinfo=FAIRFARES_TZ)
+
+
+def ride_post_expired(
+    row: sqlite3.Row | dict[str, object],
+    now: datetime | None = None,
+) -> bool:
+    """Hide active rides shortly after their real pickup time, retaining history."""
+    current = now or datetime.now(FAIRFARES_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=FAIRFARES_TZ)
+    else:
+        current = current.astimezone(FAIRFARES_TZ)
+
+    pickup_at = ride_post_pickup_at(row)
+    if pickup_at:
+        # Keep a brief window for a driver or rider running a little late.
+        grace_minutes = positive_int_env("FAIRFARES_RIDE_PICKUP_GRACE_MINUTES", 30)
+        return current >= pickup_at + timedelta(minutes=grace_minutes)
+
+    trip_date = ride_effective_trip_date(row)
+    return bool(trip_date and trip_date < current.date())
 
 
 def ride_effective_status(row: sqlite3.Row | dict[str, object]) -> str:
@@ -22063,6 +22315,20 @@ def mobile_ride_payload(
     owner_user_id = int(row_value(row, "user_id") or 0)
     owner_name = row_value(row, "owner_name")
     owner_photo = row_value(row, "owner_photo")
+    driver_verified = False
+    driver_verification_status = "NONE"
+    if owner_user_id and row_value(row, "ride_type") == "CARPOOL_OFFER":
+        try:
+            with db() as con:
+                verification = con.execute(
+                    "SELECT status FROM carpool_driver_verifications WHERE user_id = ? LIMIT 1",
+                    (owner_user_id,),
+                ).fetchone()
+            driver_verification_status = str(row_value(verification, "status") or "PENDING").upper() if verification else "NONE"
+            driver_verified = driver_verification_status == "VERIFIED"
+        except sqlite3.Error:
+            driver_verified = False
+            driver_verification_status = "NONE"
     # Search and activity queries join the owner fields. An empty avatar is a
     # valid loaded value, not a reason to reopen SQLite once per ride.
     if owner_user_id and not owner_profile_loaded and (not owner_name or not owner_photo):
@@ -22085,6 +22351,9 @@ def mobile_ride_payload(
         "ownerUserId": owner_user_id,
         "ownerName": owner_name,
         "ownerPhotoUrl": avatar_delivery_path(owner_photo, owner_user_id),
+        "driverVerified": driver_verified,
+        "driverVerificationStatus": driver_verification_status,
+        "driverTrust": driver_trust_summary(owner_user_id) if row_value(row, "ride_type") == "CARPOOL_OFFER" else {"completedRides": 0, "cancelledRides": 0, "labels": []},
         "ownerRatingSummary": owner_rating_summary if owner_rating_summary is not None else user_rating_summary(owner_user_id),
         "title": row_value(row, "title"),
         "origin": row_value(row, "origin_label"),
@@ -22347,11 +22616,59 @@ def create_ride_instances(con: sqlite3.Connection, ride_post_id: int, start_date
         current += timedelta(days=1)
 
 
+def clone_carpool_offer_occurrence(
+    con: sqlite3.Connection,
+    template: sqlite3.Row,
+    *,
+    pickup_date: str,
+    pickup_time: str,
+    reverse_route: bool = False,
+) -> int:
+    """Create one future carpool-offer occurrence from a published offer.
+
+    A repeat schedule stays as independently searchable ride posts, so riders
+    can book a specific date without accidentally booking every future ride.
+    """
+    public_id = ride_public_id()
+    while con.execute("SELECT 1 FROM ride_posts WHERE public_id = ?", (public_id,)).fetchone():
+        public_id = ride_public_id()
+    origin_label = row_value(template, "destination_label") if reverse_route else row_value(template, "origin_label")
+    origin_lat = row_value(template, "destination_lat") if reverse_route else row_value(template, "origin_lat")
+    origin_lng = row_value(template, "destination_lng") if reverse_route else row_value(template, "origin_lng")
+    destination_label = row_value(template, "origin_label") if reverse_route else row_value(template, "destination_label")
+    destination_lat = row_value(template, "origin_lat") if reverse_route else row_value(template, "destination_lat")
+    destination_lng = row_value(template, "origin_lng") if reverse_route else row_value(template, "destination_lng")
+    title = f"Ride offered from {origin_label} to {destination_label}"
+    cursor = con.execute(
+        """
+        INSERT INTO ride_posts
+        (public_id, user_id, ride_type, rider_role, title, origin_label, origin_lat, origin_lng,
+         destination_label, destination_lat, destination_lng, city_label, pickup_date, pickup_time,
+         start_date, end_date, days_of_week, seats, luggage, accessibility, max_detour_minutes,
+         max_pickup_distance_miles, departure_flex_minutes, contribution_per_seat, approval_required,
+         vehicle_make_model, vehicle_year, vehicle_color, license_plate, license_state, preferences, notes, status)
+        VALUES (?, ?, 'CARPOOL_OFFER', 'DRIVER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
+        """,
+        (
+            public_id, int(row_value(template, "user_id") or 0), title,
+            origin_label, origin_lat, origin_lng, destination_label, destination_lat, destination_lng,
+            origin_label, pickup_date, pickup_time, pickup_date,
+            row_value(template, "seats"), row_value(template, "luggage"), row_value(template, "accessibility"),
+            row_value(template, "max_detour_minutes"), row_value(template, "max_pickup_distance_miles"), row_value(template, "departure_flex_minutes"),
+            row_value(template, "contribution_per_seat"), row_value(template, "approval_required"),
+            row_value(template, "vehicle_make_model"), row_value(template, "vehicle_year"), row_value(template, "vehicle_color"),
+            row_value(template, "license_plate"), row_value(template, "license_state"), row_value(template, "preferences"), row_value(template, "notes"),
+        ),
+    )
+    return int(cursor.lastrowid or 0)
+
+
 def create_ride_dispatch_notifications(
     con: sqlite3.Connection,
     request_row: sqlite3.Row,
     requester_user_id: int,
     driver_ride_post_id: int = 0,
+    allow_instant_accept: bool = False,
 ) -> dict[str, object]:
     if row_value(request_row, "ride_type") not in {"SCHEDULED_REQUEST", "GENERAL_REQUEST", "CARPOOL_REQUEST"}:
         return {"notifiedCount": 0, "nearestRadius": 0, "radiusBuckets": []}
@@ -22412,6 +22729,8 @@ def create_ride_dispatch_notifications(
     nearest_radius = next((radius for radius in (10, 20, 30, 50) if verified_by_radius.get(radius)), 0)
     notified_count = 0
     notified_driver_user_ids: list[int] = []
+    instant_driver_user_ids: list[int] = []
+    instant_accepted = False
     driver_detours: dict[int, dict[str, object]] = {}
     for driver, metrics in verified_by_radius.get(nearest_radius, []):
         pickup_distance = float(metrics.get("pickupDistanceMiles") or 0)
@@ -22436,13 +22755,27 @@ def create_ride_dispatch_notifications(
             ),
         )
         if cursor.rowcount:
-            notified_count += 1
             driver_user_id = int(row_value(driver, "user_id") or 0)
-            notified_driver_user_ids.append(driver_user_id)
-            driver_detours[driver_user_id] = {
-                "minutes": route_deviation_minutes,
-                "miles": round(route_deviation, 1),
-            }
+            if allow_instant_accept and not bool(int(row_value(driver, "approval_required") or 0)):
+                con.execute(
+                    "UPDATE ride_dispatch_notifications SET status = 'ACCEPTED', responded_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (int(cursor.lastrowid or 0),),
+                )
+                con.execute(
+                    "UPDATE ride_dispatch_notifications SET status = 'EXPIRED', responded_at = COALESCE(responded_at, CURRENT_TIMESTAMP) WHERE request_ride_post_id = ? AND id != ? AND status = 'PENDING'",
+                    (int(row_value(request_row, "id") or 0), int(cursor.lastrowid or 0)),
+                )
+                con.execute("UPDATE ride_posts SET status = 'ACCEPTED' WHERE id = ?", (int(row_value(request_row, "id") or 0),))
+                instant_accepted = True
+                if driver_user_id:
+                    instant_driver_user_ids.append(driver_user_id)
+            else:
+                notified_count += 1
+                notified_driver_user_ids.append(driver_user_id)
+                driver_detours[driver_user_id] = {
+                    "minutes": route_deviation_minutes,
+                    "miles": round(route_deviation, 1),
+                }
     buckets = [
         {"radiusMiles": radius, "notifiedCount": notified_count if radius == nearest_radius else 0}
         for radius in (10, 20, 30, 50)
@@ -22454,6 +22787,8 @@ def create_ride_dispatch_notifications(
         "radiusBuckets": buckets,
         "driverUserIds": [user_id for user_id in dict.fromkeys(notified_driver_user_ids) if user_id],
         "driverDetours": driver_detours,
+        "instantAccepted": instant_accepted,
+        "instantDriverUserIds": [user_id for user_id in dict.fromkeys(instant_driver_user_ids) if user_id],
     }
 
 
@@ -22532,7 +22867,7 @@ def notify_riders_of_new_ride_match(offer_row: sqlite3.Row | None, matched_rider
 def apply_ride_dispatch_action(user_id: int, ride_public_id: str, action: str) -> tuple[int, dict[str, object]]:
     ride_public_id = clean_text_value(ride_public_id, 40)
     action = clean_text_value(action, 40).upper()
-    allowed_actions = {"ACCEPT", "DECLINE", "EN_ROUTE", "ARRIVED", "COMPLETED"}
+    allowed_actions = {"ACCEPT", "DECLINE", "EN_ROUTE", "ARRIVED", "COMPLETED", "CANCELLED", "RIDER_ARRIVED", "NO_SHOW"}
     if action not in allowed_actions:
         return 400, {"ok": False, "error": "Unsupported ride action."}
     with db() as con:
@@ -22543,26 +22878,35 @@ def apply_ride_dispatch_action(user_id: int, ride_public_id: str, action: str) -
             return 404, {"ok": False, "error": "Ride request was not found."}
         if ride_post_expired(request_row):
             return 409, {"ok": False, "error": "This ride date has passed."}
+        rider_action = action in {"RIDER_ARRIVED", "NO_SHOW"}
         notification = con.execute(
             """
             SELECT *
             FROM ride_dispatch_notifications
             WHERE request_ride_post_id = ?
-              AND driver_user_id = ?
+              AND (%s)
             LIMIT 1
-            """,
-            (int(row_value(request_row, "id") or 0), user_id),
+            """ % ("driver_user_id = ?" if not rider_action else "? = ?"),
+            (int(row_value(request_row, "id") or 0), user_id) if not rider_action else (int(row_value(request_row, "id") or 0), user_id, int(row_value(request_row, "user_id") or 0)),
         ).fetchone()
         if not notification:
-            return 403, {"ok": False, "error": "This ride request is not assigned to your driver account."}
+            return 403, {"ok": False, "error": "You cannot update this ride."}
         current_status = str(row_value(notification, "status") or "PENDING").upper()
-        next_status = "DECLINED" if action == "DECLINE" else "ACCEPTED" if action == "ACCEPT" else action
+        next_status = (
+            "DECLINED" if action == "DECLINE" else
+            "ACCEPTED" if action == "ACCEPT" else
+            "IN_PROGRESS" if action == "RIDER_ARRIVED" else
+            action
+        )
         valid_transitions = {
             "PENDING": {"ACCEPTED", "DECLINED"},
-            "ACCEPTED": {"EN_ROUTE", "COMPLETED"},
-            "EN_ROUTE": {"ARRIVED", "COMPLETED"},
-            "ARRIVED": {"COMPLETED"},
+            "ACCEPTED": {"EN_ROUTE", "CANCELLED"},
+            "EN_ROUTE": {"ARRIVED", "CANCELLED"},
+            "ARRIVED": {"IN_PROGRESS", "NO_SHOW", "COMPLETED"},
+            "IN_PROGRESS": {"COMPLETED"},
             "COMPLETED": set(),
+            "CANCELLED": set(),
+            "NO_SHOW": set(),
             "DECLINED": set(),
             "EXPIRED": set(),
         }
@@ -22588,8 +22932,9 @@ def apply_ride_dispatch_action(user_id: int, ride_public_id: str, action: str) -
                 (int(row_value(request_row, "id") or 0), int(row_value(notification, "id") or 0)),
             )
             con.execute("UPDATE ride_posts SET status = 'ACCEPTED' WHERE id = ?", (int(row_value(request_row, "id") or 0),))
-        elif next_status == "COMPLETED":
-            con.execute("UPDATE ride_posts SET status = 'COMPLETED' WHERE id = ?", (int(row_value(request_row, "id") or 0),))
+        elif next_status in {"COMPLETED", "NO_SHOW", "CANCELLED"}:
+            post_status = "COMPLETED" if next_status == "COMPLETED" else next_status
+            con.execute("UPDATE ride_posts SET status = ? WHERE id = ?", (post_status, int(row_value(request_row, "id") or 0)))
         updated = con.execute(
             """
             SELECT requests.*,
@@ -22621,6 +22966,7 @@ def apply_ride_dispatch_action(user_id: int, ride_public_id: str, action: str) -
             (int(row_value(notification, "id") or 0),),
         ).fetchone()
         requester_user_id = int(row_value(request_row, "user_id") or 0)
+        driver_user_id = int(row_value(notification, "driver_user_id") or 0)
         route_label = " → ".join(
             value for value in (
                 clean_text_value(row_value(request_row, "origin_label") or row_value(request_row, "origin"), 90),
@@ -22651,20 +22997,29 @@ def apply_ride_dispatch_action(user_id: int, ride_public_id: str, action: str) -
         "EN_ROUTE": "Your carpool driver is en route",
         "ARRIVED": "Your carpool driver has arrived",
         "COMPLETED": "Carpool ride completed",
+        "CANCELLED": "Carpool ride cancelled",
+        "NO_SHOW": "Driver did not arrive",
+        "IN_PROGRESS": "Carpool ride started",
     }
     push_body_parts: list[str] = []
     if next_status == "ARRIVED" and vehicle_number:
         push_body_parts.append(f"Vehicle: {vehicle_number}.")
     if next_status == "EN_ROUTE" and all((driver_lat, driver_lng, request_origin_lat, request_origin_lng)):
-        distance_label = format_distance_miles_label(distance_miles_between(driver_lat, driver_lng, request_origin_lat, request_origin_lng))
+        distance_label = format_ride_distance_label(
+            distance_miles_between(driver_lat, driver_lng, request_origin_lat, request_origin_lng),
+            row_value(request_row, "city_label") or row_value(request_row, "origin_label"),
+        )
         push_body_parts.append(f"Driver is {distance_label} from pickup.")
     elif next_status == "ARRIVED" and all((driver_lat, driver_lng, request_destination_lat, request_destination_lng)):
-        distance_label = format_distance_miles_label(distance_miles_between(driver_lat, driver_lng, request_destination_lat, request_destination_lng))
+        distance_label = format_ride_distance_label(
+            distance_miles_between(driver_lat, driver_lng, request_destination_lat, request_destination_lng),
+            row_value(request_row, "city_label") or row_value(request_row, "destination_label"),
+        )
         push_body_parts.append(f"Destination is {distance_label} away.")
     if route_label:
         push_body_parts.append(route_label)
     send_mobile_push_for_users(
-        [requester_user_id],
+        [driver_user_id if rider_action else requester_user_id],
         status_titles.get(next_status, "Carpool request updated"),
         " ".join(push_body_parts).strip() or "Open FairFares to review your carpool activity.",
         {"type": "CARPOOL_STATUS", "rideId": ride_public_id, "status": next_status, "target": "activity"},
@@ -27442,56 +27797,16 @@ def run_promotional_push_automation(now: datetime | None = None) -> dict[str, ob
     if festival_campaign:
         return queue_promotional_campaign(festival_campaign, f"festival-{festival_campaign['slug']}-{now.year}")
     week_number = int(now.strftime("%V"))
-    # Housing discovery has its own city-specific daily digest. Keep broad
-    # promotional pushes to two useful moments each week: carpool on Monday
-    # and rentals on Friday. This is intentionally much less noisy than the
-    # former three-day rotating campaign.
-    scheduled_campaign = {0: "carpool", 4: "rentals"}.get(now.weekday())
+    # Route alerts are never promotional: a member hears about carpool only
+    # when a newly listed offer actually matches their saved route. Keep this
+    # weekly scheduler for rentals, where the message is deliberately a broad
+    # price-led discovery reminder rather than a claim that a route matches.
+    scheduled_campaign = {4: "rentals"}.get(now.weekday())
     if not scheduled_campaign:
         return {"sent": 0, "campaign": "", "status": "not scheduled today"}
-    with db() as con:
-        available_ride_count = int(con.execute(
-            """
-            SELECT COUNT(*)
-            FROM ride_posts
-            WHERE ride_type = 'CARPOOL_OFFER'
-              AND status = 'ACTIVE'
-              AND seats > 0
-              AND (
-                    COALESCE(
-                        NULLIF(substr(pickup_date, 1, 10), ''),
-                        NULLIF(substr(end_date, 1, 10), ''),
-                        NULLIF(substr(start_date, 1, 10), '')
-                    ) IS NULL
-                    OR date(COALESCE(
-                        NULLIF(substr(pickup_date, 1, 10), ''),
-                        NULLIF(substr(end_date, 1, 10), ''),
-                        NULLIF(substr(start_date, 1, 10), '')
-                    )) >= date(?)
-              )
-            """,
-            (now.date().isoformat(),),
-        ).fetchone()[0])
     rental_title = "Rent a car from $25/day"
     rental_body = "Compare available cars for your dates. Taxes & fees may apply."
-    carpool_title = (
-        f"🚗 {available_ride_count} rides are available"
-        if available_ride_count >= 3
-        else "⛽ Gas isn't cheap. Split the ride! 🚗"
-    )
-    carpool_body = (
-        "Explore active carpool routes and find one going your way."
-        if available_ride_count >= 3
-        else "List your route, match with riders going your way, and share the travel cost."
-    )
     campaigns = {
-        "carpool": {
-            "slug": "carpool",
-            "title": carpool_title,
-            "body": carpool_body,
-            "target": "carpool",
-            "image_path": "/static/img/notifications/carpool-state-move.jpg",
-        },
         "rentals": {
             "slug": "denver-rentals",
             "title": rental_title,
@@ -30986,7 +31301,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "/api/mobile/community/status": self.api_mobile_update_community_status,
             "/api/mobile/community/delete": self.api_mobile_delete_community_post,
             "/api/mobile/rides": self.api_mobile_create_ride,
+            "/api/mobile/rides/manual-driver-verification": self.api_mobile_submit_manual_driver_verification,
             "/api/mobile/rides/dispatch": self.api_mobile_ride_dispatch_action,
+            "/api/mobile/rides/delete": self.api_mobile_delete_ride,
             "/api/mobile/rides/driver-location": self.api_mobile_update_ride_driver_location,
             "/api/mobile/rides/rating": self.api_mobile_ride_rating,
             "/api/mobile/user-rating": self.api_mobile_user_rating,
@@ -45628,6 +45945,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     SELECT *
                     FROM ride_posts
                     WHERE user_id = ?
+                      -- Deleted listings are retained for audit purposes, but
+                      -- must never come back into the owner's active activity
+                      -- or Manage listings surface.
+                      AND status != 'DELETED'
                     ORDER BY created_at DESC, id DESC
                     LIMIT 80
                 ), dispatch_summary AS (
@@ -45702,7 +46023,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                                ) AS response_rank
                         FROM ride_dispatch_notifications notifications
                         WHERE notifications.request_ride_post_id IN ({request_placeholders})
-                          AND notifications.status IN ('ACCEPTED', 'DECLINED', 'EN_ROUTE', 'ARRIVED', 'COMPLETED')
+                          AND notifications.status IN ('ACCEPTED', 'DECLINED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'NO_SHOW')
                     )
                     SELECT notifications.*, notifications.id AS dispatch_notification_id,
                            users.name AS driver_name, driver_posts.public_id AS driver_ride_public_id,
@@ -45864,6 +46185,77 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             invalidate_mobile_search_cache("rides")
         self.send_json(response, status_code)
 
+    def api_mobile_delete_ride(self) -> None:
+        """Withdraw an owner's unbooked carpool offer from public search.
+
+        We retain the row as DELETED for audit/history purposes rather than
+        physically removing it. An offer with an active accepted rider cannot
+        be silently withdrawn; the driver must cancel that ride explicitly so
+        the rider receives the correct status notification.
+        """
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "login_required": True, "error": "Login is required to delete a ride listing."}, 401)
+            return
+        payload = self.read_json_body()
+        ride_public_id = clean_text_value(payload.get("rideId") or payload.get("ride_id"), 40)
+        if not ride_public_id:
+            self.send_json({"ok": False, "error": "Choose a ride listing to delete."}, 400)
+            return
+        user_id = int(row_value(user, "id") or 0)
+        withdrawn_rider_ids: list[int] = []
+        with db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            ride = con.execute(
+                "SELECT * FROM ride_posts WHERE public_id = ? AND user_id = ? LIMIT 1",
+                (ride_public_id, user_id),
+            ).fetchone()
+            if not ride:
+                self.send_json({"ok": False, "error": "That ride listing was not found."}, 404)
+                return
+            if row_value(ride, "ride_type") != "CARPOOL_OFFER":
+                self.send_json({"ok": False, "error": "Only your listed carpool rides can be deleted here."}, 400)
+                return
+            if str(row_value(ride, "status") or "").upper() == "DELETED":
+                self.send_json({"ok": True, "alreadyDeleted": True})
+                return
+            active_booking = con.execute(
+                """
+                SELECT 1 FROM ride_dispatch_notifications
+                WHERE driver_ride_post_id = ?
+                  AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
+                LIMIT 1
+                """,
+                (int(row_value(ride, "id") or 0),),
+            ).fetchone()
+            if active_booking:
+                self.send_json({"ok": False, "error": "This ride has a confirmed rider. Cancel the ride from Requests so the rider is notified."}, 409)
+                return
+            pending_rows = con.execute(
+                """
+                SELECT requests.user_id
+                FROM ride_dispatch_notifications notifications
+                JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
+                WHERE notifications.driver_ride_post_id = ? AND notifications.status = 'PENDING'
+                """,
+                (int(row_value(ride, "id") or 0),),
+            ).fetchall()
+            withdrawn_rider_ids = [int(row_value(row, "user_id") or 0) for row in pending_rows if int(row_value(row, "user_id") or 0) > 0]
+            con.execute("UPDATE ride_dispatch_notifications SET status = 'EXPIRED', responded_at = CURRENT_TIMESTAMP WHERE driver_ride_post_id = ? AND status = 'PENDING'", (int(row_value(ride, "id") or 0),))
+            con.execute("UPDATE ride_posts SET status = 'DELETED', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (int(row_value(ride, "id") or 0),))
+        invalidate_mobile_search_cache("rides")
+        if withdrawn_rider_ids:
+            try:
+                send_mobile_push_for_users(
+                    withdrawn_rider_ids,
+                    "Ride offer withdrawn",
+                    "A driver withdrew a ride that matched your route. We will keep looking for another match.",
+                    {"type": "CARPOOL_STATUS", "rideId": ride_public_id, "status": "WITHDRAWN", "target": "activity"},
+                )
+            except Exception as exc:
+                print(f"Ride withdrawal push enqueue failed: {exc}")
+        self.send_json({"ok": True, "deletedRideId": ride_public_id})
+
     def api_mobile_ride_rating(self) -> None:
         user = self.current_user()
         if not user:
@@ -45872,6 +46264,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         payload = self.read_json_body()
         ride_public_id = clean_text_value(payload.get("rideId") or payload.get("ride_id"), 40)
         comment = clean_text_value(payload.get("comment"), 500)
+        requested_tags = payload.get("tags") or []
+        if not isinstance(requested_tags, list):
+            requested_tags = []
+        allowed_feedback_tags = {"SAFE_DRIVER", "CLEAN_CAR", "FRIENDLY", "RUDE", "RASH_DRIVING", "INTOXICATED", "UNSAFE"}
+        feedback_tags = sorted({clean_text_value(tag, 32).upper() for tag in requested_tags if clean_text_value(tag, 32).upper() in allowed_feedback_tags})
         try:
             score = int(payload.get("score"))
         except (TypeError, ValueError):
@@ -45906,14 +46303,18 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 con.execute(
                     """
                     INSERT INTO ride_ratings
-                    (dispatch_notification_id, rater_user_id, rated_user_id, rater_role, score, comment)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    (dispatch_notification_id, rater_user_id, rated_user_id, rater_role, score, comment, feedback_tags)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (int(row_value(dispatch, "id") or 0), user_id, rated_user_id, rater_role, score, comment),
+                    (int(row_value(dispatch, "id") or 0), user_id, rated_user_id, rater_role, score, comment, ",".join(feedback_tags)),
                 )
             except sqlite3.IntegrityError:
                 self.send_json({"ok": False, "error": "You already rated this trip."}, 409)
                 return
+        if {"INTOXICATED", "RASH_DRIVING", "UNSAFE"}.intersection(feedback_tags):
+            # Serious feedback is recorded but intentionally never displayed as
+            # a public badge. Staff can review the ride and contact members.
+            print(f"Safety feedback received for carpool {ride_public_id}: {','.join(feedback_tags)}")
         send_mobile_push_for_users(
             [rated_user_id],
             "New carpool rating",
@@ -47041,6 +47442,104 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             }
         )
 
+    def api_mobile_submit_manual_driver_verification(self) -> None:
+        """Receive private DL + selfie evidence for a staff review, without a paid KYC provider."""
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "error": "Login is required to submit driver verification."}, 401)
+            return
+        payload = self.read_json_body()
+        license_image = str(payload.get("licenseImage") or payload.get("license_image") or "").strip()
+        selfie_image = str(payload.get("selfieImage") or payload.get("selfie_image") or "").strip()
+        if not license_image or not selfie_image:
+            self.send_json({"ok": False, "error": "Add your driver license and a selfie to continue."}, 400)
+            return
+        user_id = int(row_value(user, "id") or 0)
+        license_reference = store_manual_driver_identity_photo(
+            data_url=license_image,
+            fallback_name=f"driver-{user_id}-license-{uuid.uuid4().hex}",
+        )
+        selfie_reference = store_manual_driver_identity_photo(
+            data_url=selfie_image,
+            fallback_name=f"driver-{user_id}-selfie-{uuid.uuid4().hex}",
+        )
+        if not license_reference or not selfie_reference:
+            if license_reference:
+                delete_stored_upload_reference(license_reference)
+            if selfie_reference:
+                delete_stored_upload_reference(selfie_reference)
+            self.send_json({"ok": False, "error": "Use a clear JPG, PNG, or WebP image under 2 MB."}, 400)
+            return
+        previous_license = ""
+        previous_selfie = ""
+        try:
+            with db() as con:
+                previous = con.execute(
+                    "SELECT license_image_url, selfie_image_url FROM carpool_driver_verifications WHERE user_id = ? LIMIT 1",
+                    (user_id,),
+                ).fetchone()
+                previous_license = str(row_value(previous, "license_image_url") or "")
+                previous_selfie = str(row_value(previous, "selfie_image_url") or "")
+                con.execute(
+                    """
+                    INSERT INTO carpool_driver_verifications
+                    (user_id, license_image_url, selfie_image_url, status, review_notes, reviewed_by, reviewed_at, submitted_at, updated_at)
+                    VALUES (?, ?, ?, 'PENDING', '', NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                      license_image_url = excluded.license_image_url,
+                      selfie_image_url = excluded.selfie_image_url,
+                      status = 'PENDING', review_notes = '', reviewed_by = NULL, reviewed_at = NULL,
+                      submitted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (user_id, license_reference, selfie_reference),
+                )
+        except Exception:
+            delete_stored_upload_reference(license_reference)
+            delete_stored_upload_reference(selfie_reference)
+            raise
+        for reference in {previous_license, previous_selfie} - {license_reference, selfie_reference, ""}:
+            try:
+                delete_stored_upload_reference(reference)
+            except Exception:
+                pass
+        self.send_json({"ok": True, "status": "PENDING", "message": "Your driver license and selfie were sent for manual review."}, 201)
+
+    def api_mobile_ride_driver_identity_session(self) -> None:
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "error": "Login is required to verify your identity."}, 401)
+            return
+        if not stripe_identity_enabled():
+            self.send_json({"ok": False, "error": "Government ID verification is not configured yet."}, 503)
+            return
+        user_id = int(row_value(user, "id") or 0)
+        if user_has_verified_identity(user_id):
+            self.send_json({"ok": True, "verified": True, "status": "VERIFIED", "message": "Your government ID is verified."})
+            return
+        existing = latest_identity_verification(user_id)
+        if existing:
+            refreshed = refresh_identity_verification_from_stripe(existing)
+            if str(row_value(refreshed, "status") or "").upper() == "VERIFIED":
+                self.send_json({"ok": True, "verified": True, "status": "VERIFIED", "message": "Your government ID is verified."})
+                return
+            session_id = str(row_value(refreshed, "provider_session_id") or "").strip()
+            if session_id:
+                session, status = stripe_api_get(f"identity/verification_sessions/{urllib.parse.quote(session_id)}")
+                if str(session.get("status") or "") == "requires_input" and str(session.get("url") or "").startswith("https://"):
+                    self.send_json({"ok": True, "url": session["url"], "status": "ACTION_REQUIRED", "message": "Continue secure government ID verification."})
+                    return
+        payload = self.read_json_body()
+        return_url = str(payload.get("returnUrl") or payload.get("return_url") or "").strip()
+        if not is_safe_mobile_return_url(return_url):
+            return_url = f"{self.public_origin().rstrip('/')}/carpool?identity=return"
+        session, status = create_stripe_driver_identity_session_for(user, return_url)
+        url = str(session.get("url") or "")
+        if not url:
+            self.send_json({"ok": False, "error": status or "Could not start government ID verification."}, 502)
+            return
+        save_identity_verification_from_session(session, user_id)
+        self.send_json({"ok": True, "url": url, "status": "PENDING", "message": "Complete your government ID and selfie check with Stripe."})
+
     def api_mobile_create_ride(self) -> None:
         user = self.current_user()
         if not user:
@@ -47067,6 +47566,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         destination_coordinates_supplied = any(payload.get(key) not in {None, ""} for key in ("destinationLat", "destination_lat", "destinationLng", "destination_lng"))
         pickup_date = clean_text_value(payload.get("pickupDate") or payload.get("pickup_date") or "", 30)
         pickup_time = clean_text_value(payload.get("pickupTime") or payload.get("pickup_time") or "", 30)
+        round_trip = str(payload.get("roundTrip") or payload.get("round_trip") or "").lower() in {"1", "true", "yes"}
+        return_date = clean_text_value(payload.get("returnDate") or payload.get("return_date") or pickup_date, 30)
+        return_time = clean_text_value(payload.get("returnTime") or payload.get("return_time") or "", 30)
+        raw_recurrence_dates = payload.get("recurrenceDates") or payload.get("recurrence_dates") or []
+        recurrence_dates = raw_recurrence_dates if isinstance(raw_recurrence_dates, list) else []
         start_date = clean_text_value(payload.get("startDate") or payload.get("start_date") or pickup_date, 30)
         end_date = clean_text_value(payload.get("endDate") or payload.get("end_date") or "", 30)
         raw_days = payload.get("daysOfWeek") or payload.get("days_of_week") or []
@@ -47081,7 +47585,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         max_pickup_distance = max(0, min(float_from_value(payload.get("maxPickupDistanceMiles") or payload.get("max_pickup_distance_miles") or "0"), 50))
         flex_minutes = max(0, min(int(float_from_value(payload.get("departureFlexMinutes") or payload.get("departure_flex_minutes") or "0")), 240))
         contribution = max(0, min(float_from_value(payload.get("contributionPerSeat") or payload.get("contribution_per_seat") or "0"), 5000))
-        approval_required = 0 if str(payload.get("approvalRequired") or payload.get("approval_required") or "").lower() in {"0", "false", "no"} else 1
+        # Preserve an explicit JSON `false`; using `or` here would silently
+        # turn it into the default and make instant booking impossible to opt
+        # into from the native listing form.
+        raw_approval_required = payload.get("approvalRequired") if "approvalRequired" in payload else payload.get("approval_required", True)
+        approval_required = 0 if str(raw_approval_required).lower() in {"0", "false", "no"} else 1
+        selected_driver_offer_public_id = clean_text_value(payload.get("selectedDriverOfferId") or payload.get("selected_driver_offer_id"), 80)
         vehicle_make_model = clean_text_value(payload.get("vehicleMakeModel") or payload.get("vehicle_make_model"), 120)
         vehicle_year = clean_text_value(payload.get("vehicleYear") or payload.get("vehicle_year"), 12)
         vehicle_color = clean_text_value(payload.get("vehicleColor") or payload.get("vehicle_color"), 40)
@@ -47138,12 +47647,33 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             if requested_pickup.date() < datetime.now(FAIRFARES_TZ).date():
                 self.send_json({"ok": False, "error": "Pickup date must not be in the past."}, 400)
                 return
+        occurrence_dates: list[str] = [pickup_date] if pickup_date else []
+        if ride_type == "CARPOOL_OFFER" and recurrence_dates:
+            try:
+                start_day = datetime.strptime(pickup_date, "%Y-%m-%d").date()
+                requested_days = sorted({datetime.strptime(clean_text_value(value, 30), "%Y-%m-%d").date() for value in recurrence_dates})
+            except ValueError:
+                self.send_json({"ok": False, "error": "Choose valid repeat dates."}, 400)
+                return
+            if len(requested_days) > 20 or any(day < start_day or day > start_day + timedelta(days=19) for day in requested_days):
+                self.send_json({"ok": False, "error": "Repeat rides can include up to 20 dates starting from the pickup date."}, 400)
+                return
+            occurrence_dates = sorted({pickup_date, *(day.isoformat() for day in requested_days)})
+        if ride_type == "CARPOOL_OFFER" and round_trip:
+            try:
+                parsed_return_date = datetime.strptime(return_date, "%Y-%m-%d").date()
+                datetime.strptime(return_time, "%I:%M %p")
+                if parsed_return_date < datetime.strptime(pickup_date, "%Y-%m-%d").date():
+                    raise ValueError
+            except ValueError:
+                self.send_json({"ok": False, "error": "Choose a valid return date and time for the round trip."}, 400)
+                return
         if ride_type == "CARPOOL_OFFER":
             if not vehicle_make_model:
                 self.send_json({"ok": False, "error": "Vehicle make/model is required for this ride listing."}, 400)
                 return
-            if not license_plate or not license_state:
-                self.send_json({"ok": False, "error": "License plate and state are required for this ride listing."}, 400)
+            if not license_plate:
+                self.send_json({"ok": False, "error": "License plate is required for this ride listing."}, 400)
                 return
         # The app clears coordinates when a member edits place text. A valid
         # coordinate pair therefore accompanies a chosen/verified place and
@@ -47230,11 +47760,28 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         matched_riders: list[dict[str, object]] = []
         with db() as con:
+            selected_driver_offer_id = 0
+            if selected_driver_offer_public_id:
+                if ride_type != "CARPOOL_REQUEST":
+                    self.send_json({"ok": False, "error": "A selected driver can only be used when booking a carpool ride."}, 400)
+                    return
+                selected_driver_offer = con.execute(
+                    "SELECT id, user_id FROM ride_posts WHERE public_id = ? AND ride_type = 'CARPOOL_OFFER' AND status = 'ACTIVE' LIMIT 1",
+                    (selected_driver_offer_public_id,),
+                ).fetchone()
+                if not selected_driver_offer or int(row_value(selected_driver_offer, "user_id") or 0) == int(row_value(user, "id") or 0):
+                    self.send_json({"ok": False, "error": "That driver offer is no longer available."}, 409)
+                    return
+                selected_driver_offer_id = int(row_value(selected_driver_offer, "id") or 0)
             recent_rides = int(con.execute(
                 "SELECT COUNT(*) AS count FROM ride_posts WHERE user_id = ? AND datetime(created_at) >= datetime('now', '-1 hour')",
                 (int(row_value(user, "id") or 0),),
             ).fetchone()["count"] or 0)
-            if recent_rides >= 8:
+            occurrence_count = max(1, len(occurrence_dates))
+            batch_count = occurrence_count + (occurrence_count if ride_type == "CARPOOL_OFFER" and round_trip else 0)
+            is_multi_listing = ride_type == "CARPOOL_OFFER" and (len(occurrence_dates) > 1 or round_trip)
+            hourly_limit = 48 if is_multi_listing else 8
+            if recent_rides + batch_count > hourly_limit:
                 self.send_json({"ok": False, "error": "You have reached the hourly ride posting limit. Please try again later."}, 429)
                 return
             duplicate_ride = con.execute(
@@ -47305,14 +47852,46 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             if ride_type == "SCHEDULED_REQUEST":
                 create_ride_instances(con, ride_post_id, start_date, end_date, days_of_week, pickup_time)
             row = con.execute("SELECT * FROM ride_posts WHERE id = ?", (ride_post_id,)).fetchone()
+            extra_listing_count = 0
+            if row and ride_type == "CARPOOL_OFFER":
+                # The primary post is the outbound ride on the first selected
+                # date. Create independent future posts so every date can be
+                # found and booked on its own.
+                for occurrence_date in occurrence_dates:
+                    if occurrence_date != pickup_date:
+                        clone_carpool_offer_occurrence(
+                            con, row, pickup_date=occurrence_date, pickup_time=pickup_time,
+                        )
+                        extra_listing_count += 1
+                if round_trip:
+                    outbound_day = datetime.strptime(pickup_date, "%Y-%m-%d").date()
+                    original_return_day = datetime.strptime(return_date, "%Y-%m-%d").date()
+                    return_offset = max(0, (original_return_day - outbound_day).days)
+                    for occurrence_date in occurrence_dates:
+                        occurrence_day = datetime.strptime(occurrence_date, "%Y-%m-%d").date()
+                        clone_carpool_offer_occurrence(
+                            con,
+                            row,
+                            pickup_date=(occurrence_day + timedelta(days=return_offset)).isoformat(),
+                            pickup_time=return_time,
+                            reverse_route=True,
+                        )
+                        extra_listing_count += 1
             if row and ride_type == "CARPOOL_OFFER":
                 matched_request_count = create_dispatch_for_ride_offer(con, row, matched_riders)
-                dispatch = {"notifiedCount": 0, "nearestRadius": 0, "radiusBuckets": [], "matchedRequestCount": matched_request_count}
+                dispatch = {"notifiedCount": 0, "nearestRadius": 0, "radiusBuckets": [], "matchedRequestCount": matched_request_count, "additionalListingCount": extra_listing_count}
             else:
-                dispatch = create_ride_dispatch_notifications(con, row, int(row_value(user, "id") or 0)) if row else {"notifiedCount": 0, "nearestRadius": 0, "radiusBuckets": []}
+                dispatch = create_ride_dispatch_notifications(
+                    con,
+                    row,
+                    int(row_value(user, "id") or 0),
+                    driver_ride_post_id=selected_driver_offer_id,
+                    allow_instant_accept=bool(selected_driver_offer_id),
+                ) if row else {"notifiedCount": 0, "nearestRadius": 0, "radiusBuckets": []}
         invalidate_mobile_search_cache("rides")
         notify_riders_of_new_ride_match(row, matched_riders)
         notified_driver_user_ids = list(dispatch.pop("driverUserIds", []))
+        instant_driver_user_ids = list(dispatch.pop("instantDriverUserIds", []))
         driver_detours = dict(dispatch.pop("driverDetours", {}))
         if notified_driver_user_ids:
             requester_name = clean_text_value(row_value(user, "name"), 80) or "A FairFares rider"
@@ -47321,13 +47900,25 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 detour = driver_detours.get(driver_user_id, {})
                 detour_minutes = int(detour.get("minutes") or 0)
                 detour_miles = float(detour.get("miles") or 0)
-                detour_copy = f"Total detour: {detour_minutes} min · {detour_miles:g} mi added."
+                detour_copy = (
+                    f"Total detour: {detour_minutes} min · "
+                    f"{format_ride_distance_label(detour_miles, origin_label or destination_label)} added."
+                )
                 send_mobile_push_for_users(
                     [driver_user_id],
                     "🚗 A new ride matches your route",
                     f"{requester_name}: {route_label}. {detour_copy}"[:240],
                     {"type": "CARPOOL_REQUEST", "rideId": public_id, "target": "requests"},
                 )
+        if instant_driver_user_ids:
+            requester_name = clean_text_value(row_value(user, "name"), 80) or "A FairFares rider"
+            route_label = " → ".join(value for value in (origin_label, destination_label) if value)
+            send_mobile_push_for_users(
+                instant_driver_user_ids,
+                "Ride booked instantly",
+                f"{requester_name} booked your ride: {route_label}."[:240],
+                {"type": "CARPOOL_INSTANT_BOOKING", "rideId": public_id, "target": "activity"},
+            )
         self.send_json(
             {
                 "ok": True,

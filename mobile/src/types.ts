@@ -382,6 +382,8 @@ export type RidePost = {
   ownerUserId?: number;
   ownerName?: string;
   ownerPhotoUrl?: string;
+  driverVerified?: boolean;
+  driverVerificationStatus?: "NONE" | "PENDING" | "VERIFIED" | "REJECTED";
   ownerRatingSummary?: UserRatingSummary;
   title: string;
   origin: string;
@@ -407,6 +409,7 @@ export type RidePost = {
   contributionPerSeat: number;
   approvalRequired: boolean;
   vehicleMakeModel?: string;
+  vehicleModel?: string;
   vehicleYear?: string;
   vehicleColor?: string;
   licensePlate?: string;
@@ -446,11 +449,13 @@ export type RidePost = {
   matchedContributionPerSeat?: number;
   pickupPin?: string;
   myRating?: number;
+  driverTrust?: { completedRides: number; cancelledRides: number; labels: string[] };
 };
 
 export type RideDispatchSummary = {
   notifiedCount: number;
   nearestRadius: number;
+  instantAccepted?: boolean;
   matchedRequestCount?: number;
   radiusBuckets: Array<{
     radiusMiles: number;
@@ -504,13 +509,20 @@ export type RideInput = {
   departureFlexMinutes: string;
   contributionPerSeat: string;
   approvalRequired: boolean;
+  roundTrip?: boolean;
+  returnDate?: string;
+  returnTime?: string;
+  recurrenceDates?: string[];
   vehicleMakeModel?: string;
+  vehicleModel?: string;
   vehicleYear?: string;
   vehicleColor?: string;
   licensePlate?: string;
   licenseState?: string;
   preferences: string;
   notes: string;
+  /** Present only when a rider books one chosen driver offer. */
+  selectedDriverOfferId?: string;
 };
 
 export type Car = {

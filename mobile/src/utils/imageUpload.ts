@@ -337,6 +337,41 @@ export async function pickCompressedImages(limit = 4, maxWidth = 1280, quality =
   return images;
 }
 
+/** A small, camera-only data URL for private identity-review evidence. */
+export async function takeCompressedCameraImage(maxWidth = 1280, quality = 0.72) {
+  const permission = await ImagePicker.requestCameraPermissionsAsync();
+  if (!permission.granted) throw new Error(permission.canAskAgain ? "Allow camera access to take a selfie." : "CAMERA_SETTINGS_REQUIRED");
+  const result = await ImagePicker.launchCameraAsync({
+    mediaTypes: ["images"],
+    allowsEditing: false,
+    base64: false,
+    quality,
+  });
+  if (result.canceled || !result.assets.length) return "";
+  const asset = result.assets[0];
+  const encoding = preferredImageEncoding();
+  let width = maxWidth;
+  let compression = quality;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const image = await manipulateImageSafely(asset.uri, !asset.width || asset.width > width ? width : null, {
+      base64: true,
+      compress: compression,
+      format: encoding.format,
+    });
+    try {
+      const value = image.base64 ? `data:${encoding.mimeType};base64,${image.base64}` : "";
+      if (value && value.length <= 2_300_000) return value;
+    } finally {
+      if (Platform.OS !== "web" && image.uri && image.uri !== asset.uri) {
+        await FileSystem.deleteAsync(image.uri, { idempotent: true }).catch(() => undefined);
+      }
+    }
+    width = Math.max(360, Math.round(width * 0.78));
+    compression = Math.max(0.36, compression - 0.1);
+  }
+  throw new Error("This selfie could not be reduced to a safe upload size. Please retake it.");
+}
+
 export type CommunityVideoFile = { uri: string; name: string; mimeType: string; temporary?: boolean };
 
 /** Select the original video without a picker-side transcode. */

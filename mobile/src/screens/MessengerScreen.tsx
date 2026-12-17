@@ -8,6 +8,7 @@ import * as Location from "expo-location";
 import * as Sharing from "expo-sharing";
 import { useAudioPlayer } from "expo-audio";
 import { BlurView } from "expo-blur";
+import { LinearGradient } from "expo-linear-gradient";
 import { sha256 } from "@noble/hashes/sha256";
 import { utf8ToBytes } from "@noble/hashes/utils";
 import { useVideoPlayer, VideoView } from "expo-video";
@@ -102,6 +103,7 @@ import { cleanupPersistentChitthiMedia, copyPersistentChitthiMedia, persistentCh
 import { decryptChunkedAttachmentFile, deleteChunkedTemporaryFile, encryptAttachmentFileForDevices, parseChunkedAttachmentDescriptor } from "../utils/chitthiChunkedCrypto";
 import { FairFaresCrypto } from "../../modules/fairfares-crypto/src";
 import { logDevelopmentPerformance } from "../utils/performanceDiagnostics";
+import { useLanguage } from "../i18n";
 
 type Props = {
   data: BootstrapPayload | null;
@@ -2220,6 +2222,7 @@ function GuestCommunityLetters({ onRequireSignup, onOpenCommunityPost }: { onReq
 }
 
 export function MessengerScreen({ data, isVisible = true, preferredSuggestionCity, pendingPost, pendingRide, pendingGroupInvite, notificationConversationId, notificationMessageId, androidBackRequestToken = 0, onRequireLogin, onRequireSignup, onClearPendingPost, onClearPendingRide, onClearPendingGroupInvite, onClearNotificationConversation, onThreadModeChange, onThreadBackGestureChange, onMediaTransferActiveChange, onUnreadCountChange, onCardMessageSent, onOpenCommunityPost }: Props) {
+  const { t } = useLanguage();
   const isLight = isLightAppearance(useColorScheme());
   const safeAreaInsets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
@@ -8754,8 +8757,13 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
       layout.isTablet && { maxWidth: layout.contentMaxWidth, width: "100%", alignSelf: "center" }
     ]}>
       <View pointerEvents="none" style={[styles.chittiBackdrop, isLight && styles.chittiBackdropLight]}>
-        <View style={styles.chittiGlowTop} />
-        <View style={styles.chittiGlowBottom} />
+        <LinearGradient
+          colors={["#292929", "#171717", "#000000"]}
+          locations={[0, 0.48, 1]}
+          start={{ x: 0, y: 0.5 }}
+          end={{ x: 1, y: 0.5 }}
+          style={styles.chittiDarkGradient}
+        />
       </View>
       <View style={[styles.header, isLight && styles.headerLight]}>
         <View style={styles.chittiHeaderMascotWrap}>
@@ -8769,7 +8777,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
           <TouchableOpacity
             style={[styles.headerIcon, isLight && styles.headerControlLight]}
             accessibilityRole="button"
-            accessibilityLabel="Chitthi options"
+            accessibilityLabel={t("chitthiOptions")}
             onPress={() => Alert.alert("Chitthi", "Choose an inbox action.", [
               { text: "Refresh inbox", onPress: () => void refreshMessenger() },
               { text: "Find contacts", onPress: () => void findPeopleFromContacts() },
@@ -8781,7 +8789,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
         <TouchableOpacity
           style={[styles.iconButton, isLight && styles.headerControlLight]}
           onPress={() => (signedIn ? setCreatingGroup((value) => !value) : onRequireLogin())}
-          accessibilityLabel="Create a Chitthi group"
+          accessibilityLabel={t("createChitthiGroup")}
         >
           <Text style={[styles.iconButtonText, isLight && styles.headerIconTextLight]}>✐</Text>
         </TouchableOpacity>
@@ -8789,7 +8797,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
 
       <View style={styles.searchRow}>
         <TextInput
-          placeholder="Search people, groups, or messages"
+          placeholder={t("searchChitthi")}
           placeholderTextColor={theme.colors.muted}
           style={[styles.search, styles.searchInput, isLight && styles.searchLight]}
           value={search}
@@ -8817,7 +8825,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
       <View style={styles.tabs}>
         {(["All", "Unread", "Groups", "Communities", "Contacts"] as MessengerTab[]).map((item) => (
           <TouchableOpacity key={item} onPress={() => { setTab(item); if (item === "Contacts") void findPeopleFromContacts(); }} style={[styles.tab, isLight && styles.tabLight, tab === item && styles.activeTab, isLight && tab === item && styles.activeTabLight]} accessibilityRole="tab" accessibilityState={{ selected: tab === item }}>
-            <Text style={[styles.tabText, isLight && styles.tabTextLight, tab === item && styles.activeTabText, isLight && tab === item && styles.activeTabTextLight]}>{item}</Text>
+            <Text style={[styles.tabText, isLight && styles.tabTextLight, tab === item && styles.activeTabText, isLight && tab === item && styles.activeTabTextLight]}>{item === "All" ? t("all") : item === "Unread" ? t("unread") : item === "Groups" ? t("groups") : item === "Communities" ? t("communities") : t("contacts")}</Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -9039,8 +9047,8 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
         {signedIn && !loading && tab !== "Contacts" && !filteredConversations.length && !filteredCommunities.length && !searchedContacts.length && !messageSearchResults.length && (!searchingInbox || (!hasMoreConversations && !searchHistoryLoadFailed && !searchingMessages)) ? (
           <View style={styles.letterEmptyCard}>
             <Text style={styles.letterEmptyIcon}>📬</Text>
-            <Text style={[styles.letterEmptyTitle, isLight && styles.letterEmptyTitleLight]}>{tab === "Unread" ? "No new letters today" : "No letters found"}</Text>
-            <Text style={[styles.letterEmptyCopy, isLight && styles.letterEmptyCopyLight]}>{searchingInbox ? "No matching chats. Try another name or find someone in your contacts." : tab === "Unread" ? "You are all caught up." : "Message a listing poster or create a community group."}</Text>
+            <Text style={[styles.letterEmptyTitle, isLight && styles.letterEmptyTitleLight]}>{tab === "Unread" ? t("noNewLetters") : t("noLetters")}</Text>
+            <Text style={[styles.letterEmptyCopy, isLight && styles.letterEmptyCopyLight]}>{searchingInbox ? t("noMatchingChats") : tab === "Unread" ? t("allCaughtUp") : t("messageOrCreateGroup")}</Text>
           </View>
         ) : null}
 
@@ -9049,12 +9057,12 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
             <View style={styles.groupSuggestionsHeader}>
               <View style={styles.groupSuggestionsCopy}>
                 <Text style={[styles.groupSuggestionsTitle, isLight && styles.groupSuggestionsTitleLight]}>
-                  Join {suggestionCity.split(",", 1)[0].trim() || "local"} public groups
+                  {t("joinPublicGroups", { city: suggestionCity.split(",", 1)[0].trim() || t("localPosts") })}
                 </Text>
               </View>
               <TouchableOpacity
                 style={[styles.groupSuggestionsDismiss, isLight && styles.groupSuggestionsDismissLight]}
-                accessibilityLabel="Dismiss public groups"
+                accessibilityLabel={t("dismissPublicGroups")}
                 onPress={() => setGroupSuggestionsDismissed(true)}
               >
                 <Text style={[styles.groupSuggestionsDismissText, isLight && styles.groupSuggestionsDismissTextLight]}>×</Text>
@@ -9065,9 +9073,9 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
                 <View style={[styles.avatar, styles.groupAvatar]}><InitialsAvatar photoUrl={community.photoUrl} label={community.name} imageStyle={styles.avatarImage} textStyle={styles.avatarText} /></View>
                 <View style={styles.chatCopy}>
                   <Text style={[styles.chatName, isLight && styles.chatNameLight]}>{community.name}</Text>
-                  <Text style={[styles.chatLast, isLight && styles.chatLastLight]} numberOfLines={1}>{community.description || community.area || "Public FairFares group"}</Text>
+                  <Text style={[styles.chatLast, isLight && styles.chatLastLight]} numberOfLines={1}>{community.description || community.area || t("publicFairFaresGroup")}</Text>
                 </View>
-                <TouchableOpacity style={styles.suggestedJoinButton} onPress={() => void openCommunityThread(community)} accessibilityLabel={`Join ${community.name}`}><Text style={styles.suggestedJoinText}>Join</Text></TouchableOpacity>
+                <TouchableOpacity style={styles.suggestedJoinButton} onPress={() => void openCommunityThread(community)} accessibilityLabel={`${t("join")} ${community.name}`}><Text style={styles.suggestedJoinText}>{t("join")}</Text></TouchableOpacity>
               </View>
             ))}
           </View>
@@ -9129,13 +9137,12 @@ function SendIcon() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: "#03100f", paddingHorizontal: theme.spacing.md, paddingTop: theme.spacing.md, position: "relative", overflow: "hidden" },
+  screen: { flex: 1, backgroundColor: "#000000", paddingHorizontal: theme.spacing.md, paddingTop: theme.spacing.md, position: "relative", overflow: "hidden" },
   screenLight: { backgroundColor: "#f3f4f6" },
   screenAndroid: { paddingTop: 10 },
-  chittiBackdrop: { ...StyleSheet.absoluteFillObject, overflow: "hidden" },
+  chittiBackdrop: { ...StyleSheet.absoluteFillObject, overflow: "hidden", backgroundColor: "#000000" },
   chittiBackdropLight: { opacity: 0.06 },
-  chittiGlowTop: { position: "absolute", width: 270, height: 270, borderRadius: 135, top: -120, right: -100, backgroundColor: "rgba(19,102,70,0.20)" },
-  chittiGlowBottom: { position: "absolute", width: 240, height: 240, borderRadius: 120, bottom: 20, left: -140, backgroundColor: "rgba(3,76,55,0.13)" },
+  chittiDarkGradient: { ...StyleSheet.absoluteFillObject },
   // This remains visible around the native thread overlay and under the iOS
   // status area. It must match the header exactly—otherwise it reads as a
   // separate pale band above the conversation.
@@ -9182,25 +9189,25 @@ const styles = StyleSheet.create({
   wallpaperGlowOne: { top: -90, right: -100 },
   wallpaperGlowTwo: { bottom: 90, left: -130 },
   wallpaperPattern: { position: "absolute", top: "47%", left: -20, color: "rgba(27,86,63,0.075)", fontSize: 25, letterSpacing: 13, transform: [{ rotate: "-12deg" }] },
-  header: { minHeight: 58, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8, gap: 6 },
+  header: { minHeight: 66, flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8, gap: 6 },
   headerLight: { backgroundColor: "#f3f4f6", marginHorizontal: -16, marginTop: -16, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 7, minHeight: 76, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "rgba(15,23,42,0.06)" },
   eyebrow: { color: theme.colors.muted, fontSize: 11, fontWeight: "600", textTransform: "uppercase" },
   title: { color: theme.colors.text, ...theme.typography.screenTitle },
-  chatBrandWrap: { flex: 1, minWidth: 0, height: 48, alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  chatBrandWrap: { flex: 1, minWidth: 0, height: 60, alignItems: "center", justifyContent: "center" },
   chatBrandWrapLight: { position: "absolute", left: 68, right: 68, height: 66, alignItems: "center", justifyContent: "center" },
   chatBrand: { width: 132, height: 42 },
   chittiHeaderMascotWrap: { width: 48, height: 44, alignItems: "flex-start", justifyContent: "center" },
   chittiHeaderMascot: { width: 34, height: 42 },
   chittiHeaderBadge: { position: "absolute", top: 12, left: 25, minWidth: 20, height: 20, paddingHorizontal: 5, borderRadius: 10, overflow: "hidden", backgroundColor: "#3cad50", color: "#fff", textAlign: "center", lineHeight: 20, fontSize: 10, fontWeight: "800" },
-  chittiBrandPaper: { width: 220, height: 62 },
+  chittiBrandPaper: { width: 190, height: 58 },
   headerIcons: { flexDirection: "row", gap: 6, marginLeft: "auto" },
-  headerIcon: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: "rgba(239,189,104,0.65)", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(14,32,29,0.92)" },
+  headerIcon: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: "rgba(239,189,104,0.65)", alignItems: "center", justifyContent: "center", backgroundColor: "#181818" },
   headerIconText: { color: "#efbd68", fontSize: 16, fontWeight: "700", letterSpacing: 1 },
-  iconButton: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: "rgba(239,189,104,0.65)", backgroundColor: "rgba(14,32,29,0.92)", alignItems: "center", justifyContent: "center" },
+  iconButton: { width: 34, height: 34, borderRadius: 10, borderWidth: 1, borderColor: "rgba(239,189,104,0.65)", backgroundColor: "#181818", alignItems: "center", justifyContent: "center" },
   iconButtonText: { color: "#efbd68", fontSize: 20, fontWeight: "600", marginTop: -2 },
   headerControlLight: { width: 38, height: 38, borderRadius: 19, backgroundColor: "#f0f2f5", borderColor: "transparent" },
   headerIconTextLight: { color: "#176b4a" },
-  search: { backgroundColor: "rgba(15,29,28,0.98)", color: theme.colors.text, borderRadius: theme.radius.pill, borderWidth: 1.25, borderColor: "rgba(239,189,104,0.4)", paddingHorizontal: 17, minHeight: 54, fontSize: 15, fontWeight: "700" },
+  search: { backgroundColor: "#181818", color: theme.colors.text, borderRadius: theme.radius.pill, borderWidth: 1.25, borderColor: "rgba(239,189,104,0.4)", paddingHorizontal: 17, minHeight: 54, fontSize: 15, fontWeight: "700" },
   searchLight: { backgroundColor: "#ffffff", borderColor: "rgba(15,23,42,0.06)", minHeight: 46, shadowColor: "#14251f", shadowOpacity: 0.07, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 2, fontWeight: "500" },
   searchRow: { position: "relative", flexDirection: "row", alignItems: "center", gap: 8, shadowColor: "#efbd68", shadowOpacity: 0.07, shadowRadius: 7, shadowOffset: { width: 0, height: 3 }, elevation: 3 },
   searchInput: { flex: 1, minWidth: 0, paddingRight: 52 },
@@ -9243,9 +9250,9 @@ const styles = StyleSheet.create({
   contactPickerPrivacy: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, paddingHorizontal: 16, paddingVertical: 12 },
   contactPickerPrivacyLight: { color: "#65676b", backgroundColor: "#ffffff" },
   tabs: { flexDirection: "row", gap: 5, marginTop: 7, marginBottom: 8, width: "100%" },
-  tab: { flex: 1, minWidth: 0, minHeight: 31, borderWidth: 1, borderColor: "rgba(226,181,101,0.22)", borderRadius: theme.radius.pill, paddingHorizontal: 2, paddingVertical: 6, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(5,18,17,0.50)" },
+  tab: { flex: 1, minWidth: 0, minHeight: 31, borderWidth: 1, borderColor: "rgba(239,189,104,0.24)", borderRadius: theme.radius.pill, paddingHorizontal: 2, paddingVertical: 6, alignItems: "center", justifyContent: "center", backgroundColor: "#111111" },
   tabLight: { backgroundColor: "#ffffff", borderColor: "rgba(15,23,42,0.05)", shadowColor: "#14251f", shadowOpacity: 0.04, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 1 },
-  activeTab: { backgroundColor: "rgba(31,101,52,0.72)", borderColor: "rgba(68,153,78,0.44)" },
+  activeTab: { backgroundColor: "#303030", borderColor: "rgba(239,189,104,0.7)" },
   activeTabLight: { backgroundColor: "#dff3e9", borderColor: "transparent", shadowOpacity: 0, elevation: 0 },
   tabText: { color: "#e9e2d4", fontSize: 9.25, fontWeight: "500" },
   tabTextLight: { color: "#65676b" },
@@ -9927,7 +9934,7 @@ const styles = StyleSheet.create({
   listContentLight: { backgroundColor: "#f3f4f6" },
   loadMoreLetters: { alignSelf: "center", borderWidth: 1, borderColor: theme.colors.warning, borderRadius: theme.radius.pill, paddingHorizontal: 22, paddingVertical: 11, marginTop: 8, marginBottom: 12 },
   loadMoreLettersText: { color: theme.colors.warning, fontWeight: "800", fontSize: 14 },
-  chatRow: { minHeight: 76, flexDirection: "row", alignItems: "center", paddingHorizontal: 12, paddingVertical: 10, gap: 11, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "rgba(219,180,107,0.16)" },
+  chatRow: { minHeight: 76, flexDirection: "row", alignItems: "center", paddingHorizontal: 12, paddingVertical: 10, gap: 11, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "rgba(255,255,255,0.13)" },
   chatRowLight: { minHeight: 74, marginBottom: 0, paddingHorizontal: 18, paddingVertical: 10, backgroundColor: "#ffffff", borderWidth: 0, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "rgba(15,23,42,0.09)", borderRadius: 0, shadowOpacity: 0, elevation: 0 },
   searchResultsSection: { marginTop: 14, marginBottom: 2 },
   searchSectionTitle: { color: "#F5F3EB", fontSize: 22, lineHeight: 28, fontWeight: "800", paddingHorizontal: 4, marginBottom: 8 },
@@ -9956,10 +9963,10 @@ const styles = StyleSheet.create({
   unreadAccent: { position: "absolute", left: 0, top: 15, bottom: 15, width: 3, borderTopRightRadius: 3, borderBottomRightRadius: 3, backgroundColor: "#45C56A" },
   communityRow: {},
   avatarWrap: { position: "relative" },
-  avatar: { width: 52, height: 52, borderRadius: 26, backgroundColor: "#123c27", alignItems: "center", justifyContent: "center", overflow: "hidden", borderWidth: 1.5, borderColor: "rgba(210,167,89,0.54)" },
+  avatar: { width: 52, height: 52, borderRadius: 26, backgroundColor: "#202020", alignItems: "center", justifyContent: "center", overflow: "hidden", borderWidth: 1.5, borderColor: "rgba(210,167,89,0.54)" },
   avatarImage: { width: "100%", height: "100%" },
-  inboxOnlineDot: { position: "absolute", width: 11, height: 11, borderRadius: 6, right: 0, bottom: 1, backgroundColor: "#3dbb59", borderWidth: 2, borderColor: "#051b13" },
-  groupAvatar: { backgroundColor: "#123c27" },
+  inboxOnlineDot: { position: "absolute", width: 11, height: 11, borderRadius: 6, right: 0, bottom: 1, backgroundColor: "#D7B36D", borderWidth: 2, borderColor: "#171717" },
+  groupAvatar: { backgroundColor: "#202020" },
   avatarText: { color: "#ffffff", fontWeight: "700", fontSize: 16 },
   chatCopy: { flex: 1, minWidth: 0, gap: 3 },
   chatTitleRow: { flexDirection: "row", alignItems: "center", gap: 8 },

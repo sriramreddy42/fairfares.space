@@ -10,6 +10,9 @@ type Props = {
   minimumDate?: string;
   maximumDate?: string;
   placeholder?: string;
+  displayValue?: string;
+  flexibleLabel?: string;
+  onFlexible?: () => void;
   style?: StyleProp<ViewStyle>;
   darkSurface?: boolean;
   hideLabel?: boolean;
@@ -48,7 +51,7 @@ function timeLabel(hour: number, minute: number) {
 
 const timeOptions = Array.from({ length: 48 }, (_item, index) => timeLabel(Math.floor(index / 2), (index % 2) * 30));
 
-export function DateTimeField({ label, value, mode, onChange, minimumDate = "", maximumDate = "", placeholder, style, darkSurface = false, hideLabel = false }: Props) {
+export function DateTimeField({ label, value, mode, onChange, minimumDate = "", maximumDate = "", placeholder, displayValue, flexibleLabel, onFlexible, style, darkSurface = false, hideLabel = false }: Props) {
   const [open, setOpen] = useState(false);
   const initialDate = parseIso(value) || parseIso(minimumDate) || new Date();
   const [visibleMonth, setVisibleMonth] = useState(new Date(initialDate.getFullYear(), initialDate.getMonth(), 1));
@@ -76,7 +79,7 @@ export function DateTimeField({ label, value, mode, onChange, minimumDate = "", 
   const canGoPrevious = !minimumMonth || visibleMonthKey > minimumMonth.getFullYear() * 12 + minimumMonth.getMonth();
   const canGoNext = !maximumMonth || visibleMonthKey < maximumMonth.getFullYear() * 12 + maximumMonth.getMonth();
 
-  const display = mode === "date" ? dateLabel(value, placeholder || "Select date") : value || placeholder || "Select time";
+  const display = displayValue ?? (mode === "date" ? dateLabel(value, placeholder || "Select date") : value || placeholder || "Select time");
 
   return (
     <>
@@ -122,6 +125,11 @@ export function DateTimeField({ label, value, mode, onChange, minimumDate = "", 
               </>
             ) : (
               <ScrollView style={styles.timeScroll} contentContainerStyle={styles.timeGrid} showsVerticalScrollIndicator={false}>
+                {flexibleLabel && onFlexible ? (
+                  <TouchableOpacity style={[styles.timeOption, styles.flexibleTimeOption, displayValue && styles.timeSelected]} onPress={() => { onFlexible(); setOpen(false); }}>
+                    <Text style={[styles.timeText, styles.flexibleTimeText, displayValue && styles.timeSelectedText]}>{flexibleLabel}</Text>
+                  </TouchableOpacity>
+                ) : null}
                 {timeOptions.map((option) => <TouchableOpacity key={option} style={[styles.timeOption, value === option && styles.timeSelected]} onPress={() => { onChange(option); setOpen(false); }}><Text style={[styles.timeText, value === option && styles.timeSelectedText]}>{option}</Text></TouchableOpacity>)}
               </ScrollView>
             )}
@@ -167,6 +175,8 @@ const styles = StyleSheet.create({
   timeScroll: { maxHeight: 470 },
   timeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 4 },
   timeOption: { width: "31%", minHeight: 42, borderRadius: theme.radius.pill, borderWidth: 1, borderColor: theme.colors.line, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.panel2 },
+  flexibleTimeOption: { width: "100%" },
+  flexibleTimeText: { fontWeight: "900" },
   timeText: { color: theme.colors.soft, fontSize: 13, fontWeight: "700" },
   timeSelected: { backgroundColor: theme.colors.blue, borderColor: theme.colors.blue },
   timeSelectedText: { color: "#fff", fontWeight: "900" },

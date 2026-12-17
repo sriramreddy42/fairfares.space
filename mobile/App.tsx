@@ -8,6 +8,7 @@ import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { BlurView } from "expo-blur";
+import { LinearGradient } from "expo-linear-gradient";
 import { GoogleSignin, isSuccessResponse } from "@react-native-google-signin/google-signin";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, Image, InteractionManager, Keyboard, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
@@ -39,6 +40,7 @@ import { ServicesScreen } from "./src/screens/ServicesScreen";
 import { StaffPickupScreen } from "./src/screens/StaffPickupScreen";
 import { CommunityScreen } from "./src/screens/CommunityScreen";
 import { GasStationsScreen } from "./src/screens/GasStationsScreen";
+import { LanguageProvider, useLanguage } from "./src/i18n";
 
 declare const process: {
   env: {
@@ -298,7 +300,9 @@ const amenityToggles: Array<[keyof MobileHousingPostInput, string]> = [
 export default function App() {
   const content = (
     <SafeAreaProvider>
-      <FairFaresApp />
+      <LanguageProvider>
+        <FairFaresApp />
+      </LanguageProvider>
     </SafeAreaProvider>
   );
   return (
@@ -309,6 +313,7 @@ export default function App() {
 }
 
 function FairFaresApp() {
+  const { t } = useLanguage();
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
   const safeAreaInsets = useSafeAreaInsets();
   const systemColorScheme = useColorScheme();
@@ -1376,19 +1381,28 @@ function FairFaresApp() {
           else Alert.alert("Ride unavailable", "This matching ride is no longer available.");
         }).catch(() => Alert.alert("Ride unavailable", "Could not open this ride. Please try again."));
       }
-    } else if (type === "CARPOOL_REQUEST" || type === "CARPOOL_STATUS" || type === "CARPOOL_RATING") {
+    } else if (type === "CARPOOL_REQUEST") {
       const rideId = diagnosticNotification ? "" : String(response?.notification.request.content.data?.rideId || "");
       setPendingPost(null);
       setPendingRide(null);
       setRideOwnerFocusId(rideId);
-      // Drivers receive a CARPOOL_REQUEST; riders receive CARPOOL_STATUS.
-      // Both open the same focused activity surface, where the row role
-      // determines whether response controls or rider trip details appear.
+      // This needs a driver decision, so send the driver straight to their
+      // actionable Requests surface rather than the read-only activity feed.
       setRideOwnerOpenTarget("requests");
       setRideOwnerReturnTab("activity");
       setSelectedNeed("ride_offer");
       setActiveTab("housing");
       setRideOwnerOpenToken((value) => value + 1);
+    } else if (type === "CARPOOL_STATUS" || type === "CARPOOL_RATING" || type === "CARPOOL_INSTANT_BOOKING") {
+      // Status and rating notifications describe an existing trip. Activity
+      // is the canonical timeline for accepted, en-route, arrived, completed,
+      // cancelled, and review-ready rides.
+      setPendingPost(null);
+      setPendingRide(null);
+      setRideOwnerOpenToken(0);
+      setRideOwnerFocusId("");
+      setRideOwnerReturnTab(null);
+      setActiveTab("activity");
     } else if (type.startsWith("HOUSING_")) {
       const listingId = String(response?.notification.request.content.data?.listingId || response?.notification.request.content.data?.postId || "");
       const diagnosticId = String(response?.notification.request.content.data?.diagnosticId || "");
@@ -2875,7 +2889,13 @@ function FairFaresApp() {
   function renderListingIntentChoices() {
     return (
       <View style={styles.listingIntentList}>
-        {listingIntentChoices.map(({ value, title, description }) => (
+        {listingIntentChoices.map(({ value, title, description }) => {
+          const localized = value === "need_place"
+            ? { title: t("needPlace"), description: t("findRoomsHomes") }
+            : value === "have_place"
+              ? { title: t("havePlace"), description: t("listRoomProperty") }
+              : { title: t("needRoommates"), description: t("findPeopleShare") };
+          return (
           <TouchableOpacity
             key={value}
             style={[styles.listingIntentCard, listingIntent === value && styles.listingIntentCardActive]}
@@ -2887,11 +2907,11 @@ function FairFaresApp() {
               {listingIntent === value ? <View style={styles.listingIntentRadioDot} /> : null}
             </View>
             <View style={styles.listingIntentCopy}>
-              <Text style={[styles.listingIntentTitle, listingIntent === value && styles.listingIntentTitleActive]}>{title}</Text>
-              <Text style={styles.listingIntentDescription}>{description}</Text>
+              <Text style={[styles.listingIntentTitle, listingIntent === value && styles.listingIntentTitleActive]}>{localized.title}</Text>
+              <Text style={styles.listingIntentDescription}>{localized.description}</Text>
             </View>
           </TouchableOpacity>
-        ))}
+        ); })}
       </View>
     );
   }
@@ -3442,7 +3462,20 @@ function FairFaresApp() {
           setActiveTab("home");
         }}
         onOpenRides={(target = "ride", rideId = "") => {
-          const opensFocusedActivity = target === "requests" || target === "activity";
+          // Ride-status notices (for example, “Your rider is at pickup”) are
+          // timeline updates. They belong in the primary Activity tab, never
+          // in the driver decision queue.
+          if (target === "activity") {
+            setRentalFocusKey(0);
+            setRideOwnerOpenToken(0);
+            setRideOwnerOpenTarget("workspace");
+            setRideOwnerEditId("");
+            setRideOwnerFocusId("");
+            setRideOwnerReturnTab(null);
+            setActiveTab("activity");
+            return;
+          }
+          const opensFocusedActivity = target === "requests";
           setRentalFocusKey(0);
           setRideOwnerOpenTarget(opensFocusedActivity ? "requests" : "workspace");
           setRideOwnerEditId("");
@@ -3817,9 +3850,19 @@ function FairFaresApp() {
       style={[styles.safe, { backgroundColor: effectiveColorScheme === "light" ? "#f3f4f6" : activeTab === "community" ? "#050706" : "#101010" }, activeTab === "messenger" && (effectiveColorScheme === "light" ? styles.chittiSafeLight : styles.chittiSafe), activeTab === "messenger" && bottomTabsHidden && styles.chittiThreadSafe, launchVisible && { backgroundColor: "#020817" }]}
       edges={fullBleedTop ? ["right", "left"] : ["top", "right", "left"]}
     >
+      {activeTab === "messenger" && !bottomTabsHidden && effectiveColorScheme !== "light" ? (
+        <LinearGradient
+          pointerEvents="none"
+          colors={["#292929", "#171717", "#000000"]}
+          locations={[0, 0.48, 1]}
+          start={{ x: 0, y: 0.5 }}
+          end={{ x: 1, y: 0.5 }}
+          style={[styles.chittiStatusGradient, { height: safeAreaInsets.top }]}
+        />
+      ) : null}
       <StatusBar
         style={launchVisible ? "light" : activeTab === "messenger" && bottomTabsHidden ? "dark" : effectiveColorScheme === "light" ? "dark" : "light"}
-        backgroundColor={launchVisible ? "#020817" : marketplaceFullBleedTop ? "#dff3ff" : activeTab === "messenger" ? (bottomTabsHidden ? "#C4D9CE" : effectiveColorScheme === "light" ? "#f3f4f6" : "#052017") : effectiveColorScheme === "light" ? "#f3f4f6" : activeTab === "community" ? "#050706" : "#101010"}
+        backgroundColor={launchVisible ? "#020817" : marketplaceFullBleedTop ? "#dff3ff" : activeTab === "messenger" ? (bottomTabsHidden ? "#C4D9CE" : effectiveColorScheme === "light" ? "#f3f4f6" : "#292929") : effectiveColorScheme === "light" ? "#f3f4f6" : activeTab === "community" ? "#050706" : "#101010"}
         translucent
       />
       <CriticalBrandAssetPreloader />
@@ -3892,6 +3935,11 @@ function FairFaresApp() {
                 }
               ]}
             />
+          </View>
+          <View style={[styles.launchRoadOffer, wideLaunchLayout && styles.launchRoadOfferWide]}>
+            <Text style={styles.launchRoadOfferLead}>Rent a car</Text>
+            <Text style={styles.launchRoadOfferPrice}>from $25/day</Text>
+            <Text style={styles.launchRoadOfferTerms}>Taxes &amp; fees may apply</Text>
           </View>
           <ActivityIndicator style={styles.launchSpinner} color={theme.colors.blue} size="small" />
         </Animated.View>
@@ -4512,30 +4560,30 @@ function FairFaresApp() {
         <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === "ios" ? "padding" : undefined}>
           <ScrollView style={[styles.modalCard, styles.listingModalCard]} contentContainerStyle={styles.listingForm} keyboardShouldPersistTaps="handled">
             <View style={styles.modalHeaderRow}>
-              <TouchableOpacity style={styles.modalBackButton} onPress={requestListingClose} accessibilityRole="button" accessibilityLabel="Back">
+              <TouchableOpacity style={styles.modalBackButton} onPress={requestListingClose} accessibilityRole="button" accessibilityLabel={t("back")}>
                 <Text style={styles.modalBackGlyph}>‹</Text>
               </TouchableOpacity>
               <Text style={styles.modalTitle}>
-                {listingForm.listingId ? "Edit listing" : listingIsHavePlace ? "List your place" : listingIsRoommateSearch ? "Find roommates" : "Find a place"}
+                {listingForm.listingId ? "Edit listing" : listingIsHavePlace ? "List your place" : listingIsRoommateSearch ? t("needRoommates") : t("findPlace")}
               </Text>
             </View>
-            <Text style={styles.modalCopy}>Start with the essentials. You can add more after your post is live.</Text>
+            <Text style={styles.modalCopy}>{t("essentialsCopy")}</Text>
             <View style={styles.listingTypeSummary}>
               <View>
-                <Text style={styles.listingTypeSummaryLabel}>POST TYPE</Text>
+                <Text style={styles.listingTypeSummaryLabel}>{t("postType")}</Text>
                 <Text style={styles.listingTypeSummaryValue}>{listingIntentChoices.find((choice) => choice.value === listingIntent)?.title || "Housing post"}</Text>
               </View>
-              <TouchableOpacity onPress={() => setListingIntentPickerOpen((current) => !current)} accessibilityRole="button" accessibilityLabel="Change post type">
-                <Text style={styles.listingTypeSummaryAction}>{listingIntentPickerOpen ? "Done" : "Change"}</Text>
+              <TouchableOpacity onPress={() => setListingIntentPickerOpen((current) => !current)} accessibilityRole="button" accessibilityLabel={t("changePostType")}>
+                <Text style={styles.listingTypeSummaryAction}>{listingIntentPickerOpen ? t("done") : t("change")}</Text>
               </TouchableOpacity>
             </View>
-            {listingIntentPickerOpen ? renderFormSection(
-              "Choose post type",
+                {listingIntentPickerOpen ? renderFormSection(
+              t("choosePostType"),
               <>
                 {renderListingIntentChoices()}
                 {listingIsRoommateSearch ? (
                   <View style={[styles.roommatePathBlock, listingValidation.roommatePlaceChoice && styles.listingValidationSection]}>
-                    <Text style={styles.roommatePathQuestion}>Do you already have the place? *</Text>
+                    <Text style={styles.roommatePathQuestion}>{t("alreadyHavePlace")} *</Text>
                     <View style={styles.choiceRow}>
                       <TouchableOpacity
                         style={[styles.choicePill, styles.roommatePathChoice, roommatePlaceChoice === true && styles.choicePillActive]}
@@ -4543,7 +4591,7 @@ function FairFaresApp() {
                         accessibilityRole="radio"
                         accessibilityState={{ checked: roommatePlaceChoice === true }}
                       >
-                        <Text style={[styles.choiceText, roommatePlaceChoice === true && styles.choiceTextActive]}>Yes, fill my place</Text>
+                        <Text style={[styles.choiceText, roommatePlaceChoice === true && styles.choiceTextActive]}>{t("yesFillMyPlace")}</Text>
                       </TouchableOpacity>
                       <TouchableOpacity
                         style={[styles.choicePill, styles.roommatePathChoice, roommatePlaceChoice === false && styles.choicePillActive]}
@@ -4551,7 +4599,7 @@ function FairFaresApp() {
                         accessibilityRole="radio"
                         accessibilityState={{ checked: roommatePlaceChoice === false }}
                       >
-                        <Text style={[styles.choiceText, roommatePlaceChoice === false && styles.choiceTextActive]}>No, search together</Text>
+                        <Text style={[styles.choiceText, roommatePlaceChoice === false && styles.choiceTextActive]}>{t("noSearchTogether")}</Text>
                       </TouchableOpacity>
                     </View>
                     {listingFieldError("roommatePlaceChoice")}
@@ -4559,37 +4607,37 @@ function FairFaresApp() {
                 ) : null}
               </>
             ) : listingIsRoommateSearch ? renderFormSection(
-              "Your roommate plan",
+              t("needRoommates"),
               <>
-                <Text style={styles.listingFieldHint}>Do you already have a place?</Text>
+                <Text style={styles.listingFieldHint}>{t("alreadyHavePlace")}</Text>
                 <View style={styles.choiceRow}>
-                  <TouchableOpacity style={[styles.choicePill, styles.roommatePathChoice, roommatePlaceChoice === true && styles.choicePillActive]} onPress={() => updateRoommatePlaceStatus(true)}><Text style={[styles.choiceText, roommatePlaceChoice === true && styles.choiceTextActive]}>Yes, fill my place</Text></TouchableOpacity>
-                  <TouchableOpacity style={[styles.choicePill, styles.roommatePathChoice, roommatePlaceChoice === false && styles.choicePillActive]} onPress={() => updateRoommatePlaceStatus(false)}><Text style={[styles.choiceText, roommatePlaceChoice === false && styles.choiceTextActive]}>No, search together</Text></TouchableOpacity>
+                  <TouchableOpacity style={[styles.choicePill, styles.roommatePathChoice, roommatePlaceChoice === true && styles.choicePillActive]} onPress={() => updateRoommatePlaceStatus(true)}><Text style={[styles.choiceText, roommatePlaceChoice === true && styles.choiceTextActive]}>{t("yesFillMyPlace")}</Text></TouchableOpacity>
+                  <TouchableOpacity style={[styles.choicePill, styles.roommatePathChoice, roommatePlaceChoice === false && styles.choicePillActive]} onPress={() => updateRoommatePlaceStatus(false)}><Text style={[styles.choiceText, roommatePlaceChoice === false && styles.choiceTextActive]}>{t("noSearchTogether")}</Text></TouchableOpacity>
                 </View>
                 {listingFieldError("roommatePlaceChoice")}
               </>
             ) : null}
             {renderFormSection(
-              "Where is it?",
+              t("whereIsIt"),
               <>
                 <View style={styles.listingCountryRow}>
-                  <Text style={styles.listingFieldLabel}>Country</Text>
+                  <Text style={styles.listingFieldLabel}>{t("country")}</Text>
                   <View style={styles.listingCountryChoices}>
                     <TouchableOpacity style={[styles.listingCountryChoice, listingCountry === "US" && styles.listingCountryChoiceActive]} onPress={() => selectListingCountry("US")} accessibilityRole="radio" accessibilityState={{ checked: listingCountry === "US" }}><Text style={[styles.listingCountryChoiceText, listingCountry === "US" && styles.listingCountryChoiceTextActive]}>United States</Text></TouchableOpacity>
                     <TouchableOpacity style={[styles.listingCountryChoice, listingCountry === "IN" && styles.listingCountryChoiceActive]} onPress={() => selectListingCountry("IN")} accessibilityRole="radio" accessibilityState={{ checked: listingCountry === "IN" }}><Text style={[styles.listingCountryChoiceText, listingCountry === "IN" && styles.listingCountryChoiceTextActive]}>India</Text></TouchableOpacity>
                   </View>
                 </View>
                 <View style={styles.listingCityStateLabels}>
-                  <View style={styles.listingCityStateLabelCity}><Text style={styles.listingFieldLabel}>City <Text style={styles.listingFieldRequired}>*</Text></Text></View>
-                  <View style={styles.listingCityStateLabelRight}><Text style={styles.listingFieldLabel}>State</Text></View>
+                  <View style={styles.listingCityStateLabelCity}><Text style={styles.listingFieldLabel}>{t("city")} <Text style={styles.listingFieldRequired}>*</Text></Text></View>
+                  <View style={styles.listingCityStateLabelRight}><Text style={styles.listingFieldLabel}>{t("state")}</Text></View>
                   <View style={styles.listingCityStateLabelZip}><Text style={styles.listingFieldLabel}>ZIP</Text></View>
                 </View>
                 <View style={[styles.listingCityStateControl, (listingValidation.city || listingValidation.zipCode) && styles.listingInputInvalid]}>
                   <TextInput value={listingCityName(listingForm.city)} onChangeText={updateListingCityName} placeholder="Denver" placeholderTextColor={theme.colors.muted} style={styles.listingCityStateCityInput} autoCorrect={false} autoCapitalize="words" />
                   <View style={styles.listingCityStateDivider} />
-                  <TouchableOpacity style={[styles.listingCityStatePicker, !listingCityName(listingForm.city) && styles.listingStatePickerDisabled]} onPress={() => { Keyboard.dismiss(); setListingStatePickerOpen((open) => !open); }} disabled={!listingCityName(listingForm.city)} accessibilityRole="button" accessibilityLabel="Choose state"><Text numberOfLines={1} style={[styles.listingStatePickerText, !listingStateCode(listingForm.city) && styles.listingStatePickerPlaceholder]}>{listingStateCode(listingForm.city) || "Select"}</Text><Text style={styles.listingStatePickerChevron}>{listingStatePickerOpen ? "⌃" : "⌄"}</Text></TouchableOpacity>
+                  <TouchableOpacity style={[styles.listingCityStatePicker, !listingCityName(listingForm.city) && styles.listingStatePickerDisabled]} onPress={() => { Keyboard.dismiss(); setListingStatePickerOpen((open) => !open); }} disabled={!listingCityName(listingForm.city)} accessibilityRole="button" accessibilityLabel={t("chooseState")}><Text numberOfLines={1} style={[styles.listingStatePickerText, !listingStateCode(listingForm.city) && styles.listingStatePickerPlaceholder]}>{listingStateCode(listingForm.city) || t("chooseState")}</Text><Text style={styles.listingStatePickerChevron}>{listingStatePickerOpen ? "⌃" : "⌄"}</Text></TouchableOpacity>
                   <View style={styles.listingCityStateDivider} />
-                  <TextInput value={listingForm.zipCode} onChangeText={(text) => updateListingForm("zipCode", text)} placeholder="Optional" placeholderTextColor={theme.colors.muted} style={styles.listingCityStateZipInput} keyboardType="number-pad" />
+                  <TextInput value={listingForm.zipCode} onChangeText={(text) => updateListingForm("zipCode", text)} placeholder={t("optional")} placeholderTextColor={theme.colors.muted} style={styles.listingCityStateZipInput} keyboardType="number-pad" />
                 </View>
                 {listingFieldError("city")}
                 {listingFieldError("zipCode")}
@@ -4603,7 +4651,7 @@ function FairFaresApp() {
                 </View> : null}
                 {listingCityLoading ? <View style={styles.addressStatusRow}><ActivityIndicator size="small" color={theme.colors.blue} /><Text style={styles.addressStatusText}>Finding cities…</Text></View> : null}
                 {listingCitySuggestions.length ? <View style={styles.addressSuggestionPanel}>
-                  <Text style={styles.addressSuggestionTitle}>Choose your city</Text>
+                  <Text style={styles.addressSuggestionTitle}>{t("chooseCity")}</Text>
                   {listingCitySuggestions.map((suggestion) => <TouchableOpacity key={suggestion} style={styles.addressSuggestion} onPress={() => selectListingCity(suggestion)}>
                     <Text style={styles.addressSuggestionPin}>⌖</Text>
                     <Text style={styles.addressSuggestionMain}>{suggestion}</Text>
@@ -4611,10 +4659,10 @@ function FairFaresApp() {
                 </View> : null}
                 {!listingForm.listingId ? <View style={{ gap: 10 }}>
                   {!data?.user?.localCity ? <>
-                    <Text style={styles.addressSuggestionTitle}>Which city do you currently live in?</Text>
-                    <TextInput accessibilityLabel="Current home city" value={moveCurrentCity} onChangeText={setMoveCurrentCity} placeholder="Houston, TX" placeholderTextColor={theme.colors.muted} style={styles.input} editable={!listingSubmitting} />
+                    <Text style={styles.addressSuggestionTitle}>{t("currentHomeCity")}</Text>
+                    <TextInput accessibilityLabel={t("currentHomeCity")} value={moveCurrentCity} onChangeText={setMoveCurrentCity} placeholder="Houston, TX" placeholderTextColor={theme.colors.muted} style={styles.input} editable={!listingSubmitting} />
                   </> : <Text style={styles.addressStatusText}>Currently living in {moveCurrentCity}</Text>}
-          {!listingMovesCity ? <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: listingMoveVisible }} onPress={() => setListingMoveVisible((value) => !value)}><Text style={styles.addressSuggestionMain}>{listingMoveVisible ? "☑" : "☐"} Show me in this city on the people map</Text></TouchableOpacity> : null}
+          {!listingMovesCity ? <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: listingMoveVisible }} onPress={() => setListingMoveVisible((value) => !value)}><Text style={styles.addressSuggestionMain}>{listingMoveVisible ? "☑" : "☐"} {t("showOnPeopleMap")}</Text></TouchableOpacity> : null}
                   {listingMovesCity ? <>
                     <Text style={styles.addressSuggestionTitle}>{listingHasPropertyDetails ? "Are you also moving" : "Are you moving"} from {moveCurrentCity} to {listingForm.city}?</Text>
                     {(["YES", "NO"] as const).map((answer) => <TouchableOpacity key={answer} disabled={listingSubmitting} accessibilityRole="radio" accessibilityState={{ checked: listingMoveAnswer === answer }} onPress={() => { setListingMoveAnswer(answer); setListingMoveVisible(false); }} style={styles.addressSuggestion}>
@@ -4651,7 +4699,7 @@ function FairFaresApp() {
                   </>
                 ) : (
                   <>
-                    {renderListingField(listingIsRoommateSearch ? "Preferred area" : "Area or landmark", <TextInput value={listingForm.area} onChangeText={(text) => updateListingLocationField("area", text)} placeholder={listingIsRoommateSearch ? "Near CU Denver" : "Capitol Hill or DU"} placeholderTextColor={theme.colors.muted} style={[styles.input, listingAddressValidated && styles.validatedInput, listingValidation.location && styles.listingInputInvalid]} autoCorrect={false} />, { required: true, errorKey: "location" })}
+                    {renderListingField(listingIsRoommateSearch ? "Preferred area" : t("areaOrLandmark"), <TextInput value={listingForm.area} onChangeText={(text) => updateListingLocationField("area", text)} placeholder={listingIsRoommateSearch ? "Near CU Denver" : "Capitol Hill or DU"} placeholderTextColor={theme.colors.muted} style={[styles.input, listingAddressValidated && styles.validatedInput, listingValidation.location && styles.listingInputInvalid]} autoCorrect={false} />, { required: true, errorKey: "location" })}
                     {listingAddressLoading ? <View style={styles.addressStatusRow}><ActivityIndicator size="small" color={theme.colors.blue} /><Text style={styles.addressStatusText}>Checking location…</Text></View> : null}
                     {listingAddressSuggestions.length ? (
                       <View style={styles.addressSuggestionPanel}>
@@ -4674,20 +4722,20 @@ function FairFaresApp() {
               </>
             )}
             {renderFormSection(
-              `${listingHasPropertyDetails ? "Place details" : listingIsRoommateSearch ? "Roommate search" : "Room requirements"}`,
+              `${listingHasPropertyDetails ? "Place details" : listingIsRoommateSearch ? "Roommate search" : t("roomRequirements")}`,
               <>
-                {renderListingField("Description", <TextInput value={listingForm.description} onChangeText={(text) => updateListingForm("description", text)} placeholder={listingHasPropertyDetails ? "Room, rent, and anything important to know" : listingIsRoommateSearch ? "What you need in a roommate and when" : "What you need and any must-haves"} placeholderTextColor={theme.colors.muted} style={[styles.input, styles.textArea, listingValidation.description && styles.listingInputInvalid]} multiline />, { required: true, errorKey: "description" })}
-                {renderListingField(listingHasPropertyDetails ? "Available from" : "Move-in from", <DateTimeField label={listingHasPropertyDetails ? "Available from" : "Move-in from"} hideLabel value={listingForm.moveInDate} mode="date" minimumDate={todayLocalIso()} onChange={(value) => updateListingForm("moveInDate", value)} style={listingValidation.moveInDate && styles.listingDateInvalid} />, { required: true, errorKey: "moveInDate" })}
+                {renderListingField(t("description"), <TextInput value={listingForm.description} onChangeText={(text) => updateListingForm("description", text)} placeholder={listingHasPropertyDetails ? "Room, rent, and anything important to know" : listingIsRoommateSearch ? "What you need in a roommate and when" : "What you need and any must-haves"} placeholderTextColor={theme.colors.muted} style={[styles.input, styles.textArea, listingValidation.description && styles.listingInputInvalid]} multiline />, { required: true, errorKey: "description" })}
+                {renderListingField(listingHasPropertyDetails ? "Available from" : t("moveInFrom"), <DateTimeField label={listingHasPropertyDetails ? "Available from" : t("moveInFrom")} hideLabel value={listingForm.moveInDate} mode="date" minimumDate={todayLocalIso()} onChange={(value) => updateListingForm("moveInDate", value)} style={listingValidation.moveInDate && styles.listingDateInvalid} />, { required: true, errorKey: "moveInDate" })}
                 <View style={styles.twoCol}>
-                  <View style={styles.twoColField}><Text style={styles.listingFieldLabel}>{listingHasPropertyDetails ? "Monthly rent" : "Budget"} <Text style={styles.listingFieldRequired}>*</Text></Text><TextInput value={listingForm.rentMin} onChangeText={(text) => updateListingForm("rentMin", text)} placeholder={listingHasPropertyDetails ? "$950" : "$800"} placeholderTextColor={theme.colors.muted} style={[styles.input, styles.twoColInput, listingValidation.rentMin && styles.listingInputInvalid]} keyboardType="number-pad" /></View>
-                  <View style={styles.twoColField}><Text style={styles.listingFieldLabel}>{listingHasPropertyDetails ? "Up to" : "Maximum"}</Text><TextInput value={listingForm.rentMax} onChangeText={(text) => updateListingForm("rentMax", text)} placeholder="$1,100" placeholderTextColor={theme.colors.muted} style={[styles.input, styles.twoColInput]} keyboardType="number-pad" /></View>
+                  <View style={styles.twoColField}><Text style={styles.listingFieldLabel}>{listingHasPropertyDetails ? "Monthly rent" : t("budget")} <Text style={styles.listingFieldRequired}>*</Text></Text><TextInput value={listingForm.rentMin} onChangeText={(text) => updateListingForm("rentMin", text)} placeholder={listingHasPropertyDetails ? "$950" : "$800"} placeholderTextColor={theme.colors.muted} style={[styles.input, styles.twoColInput, listingValidation.rentMin && styles.listingInputInvalid]} keyboardType="number-pad" /></View>
+                  <View style={styles.twoColField}><Text style={styles.listingFieldLabel}>{listingHasPropertyDetails ? "Up to" : t("maximum")}</Text><TextInput value={listingForm.rentMax} onChangeText={(text) => updateListingForm("rentMax", text)} placeholder="$1,100" placeholderTextColor={theme.colors.muted} style={[styles.input, styles.twoColInput]} keyboardType="number-pad" /></View>
                 </View>
                 {listingFieldError("rentMin")}
               </>
             )}
             {listingIsNeedPlace ? renderFormSection(
-              "Need a place",
-              <Text style={styles.photoHelp}>Photos are not needed for a housing request.</Text>
+              t("needPlace"),
+              <Text style={styles.photoHelp}>{t("photosNotNeeded")}</Text>
             ) : renderFormSection(
               listingHasPropertyDetails ? "Photos *" : "Photos",
               <>
@@ -4717,7 +4765,7 @@ function FairFaresApp() {
               onPress={() => setListingOptionalDetailsOpen((current) => !current)}
               accessibilityRole="button"
               accessibilityState={{ expanded: listingOptionalDetailsOpen }}
-              accessibilityLabel="Add optional listing details"
+              accessibilityLabel={t("addOptionalDetails")}
             >
               <View style={styles.optionalDetailsCopy}>
                 <Text style={styles.optionalDetailsTitle}>Add details to improve matches</Text>
@@ -4766,7 +4814,7 @@ function FairFaresApp() {
               </>
             ) : <View style={styles.contactDetailsReady}><Text style={styles.contactDetailsReadyText}>✓ Replies will go to Chitthi using your verified FairFares profile.</Text></View>}
             <TouchableOpacity style={[styles.primaryButton, listingSubmitting && { opacity: 0.6 }]} onPress={submitListing} disabled={listingSubmitting}>
-              <View style={styles.buttonLoadingContent}>{listingSubmitting ? <ActivityIndicator size="small" color="#fff" /> : null}<Text style={styles.primaryButtonText}>{listingSubmitting ? (listingForm.listingId ? "Saving changes…" : "Posting…") : listingForm.listingId ? "Save changes" : "Post listing"}</Text></View>
+              <View style={styles.buttonLoadingContent}>{listingSubmitting ? <ActivityIndicator size="small" color="#fff" /> : null}<Text style={styles.primaryButtonText}>{listingSubmitting ? (listingForm.listingId ? "Saving changes…" : "Posting…") : listingForm.listingId ? "Save changes" : t("postListing")}</Text></View>
             </TouchableOpacity>
             <TouchableOpacity onPress={requestListingClose}>
               <Text style={styles.switchText}>Cancel</Text>
@@ -4783,16 +4831,16 @@ function FairFaresApp() {
                 <TouchableOpacity style={styles.modalBackButton} onPress={() => setSearchOpen(false)} accessibilityRole="button" accessibilityLabel="Back">
                   <Text style={styles.modalBackGlyph}>‹</Text>
                 </TouchableOpacity>
-                <Text style={styles.modalTitle}>Search housing</Text>
+                <Text style={styles.modalTitle}>{t("housingSearchTitle")}</Text>
               </View>
-              <Text style={styles.modalCopy}>Enter a metro city, then narrow results by neighborhood, building, campus, or nearby landmark.</Text>
+              <Text style={styles.modalCopy}>{t("housingSearchCopy")}</Text>
               <View style={styles.miniGroup}>
-                <Text style={styles.miniLabel}>What are you looking for?</Text>
+                <Text style={styles.miniLabel}>{t("lookingFor")}</Text>
                 <View style={styles.chipRow}>
                   {[
-                    ["need_place", "I need a place"],
-                    ["need_roommates", "I need roommates"],
-                    ["have_place", "I have a place, need people"]
+                    ["need_place", t("needPlace")],
+                    ["need_roommates", t("needRoommates")],
+                    ["have_place", t("havePlaceNeedPeople")]
                   ].map(([value, label]) => (
                     <TouchableOpacity key={value} style={[styles.chip, searchNeed === value && styles.chipActive]} onPress={() => setSearchNeed(value)}>
                       <Text style={[styles.chipText, searchNeed === value && styles.chipTextActive]}>{label}</Text>
@@ -4811,7 +4859,7 @@ function FairFaresApp() {
                     setSearchSuggestions([]);
                     setSearchSuggestionMetro("");
                   }}
-                  placeholder="City or metro"
+                  placeholder={`${t("city")} / Metro`}
                   placeholderTextColor={theme.colors.muted}
                   autoCorrect={false}
                   spellCheck={false}
@@ -4854,7 +4902,7 @@ function FairFaresApp() {
                 <TextInput
                   value={searchArea}
                   onChangeText={setSearchArea}
-                  placeholder="Area or landmark"
+                  placeholder={t("areaOrLandmark")}
                   placeholderTextColor={theme.colors.muted}
                   autoCorrect={false}
                   spellCheck={false}
@@ -4875,10 +4923,10 @@ function FairFaresApp() {
               <View style={styles.suggestionPanel}>
                 <Text style={styles.suggestionTitle}>
                   {searchSuggestionsLoading
-                    ? "Loading nearby areas..."
+                    ? t("loadingNearbyAreas")
                     : searchSuggestions.length
-                      ? `Nearby areas for ${searchSuggestionMetro || normalizeCityInput(searchCity)}`
-                      : "Nearby area suggestions"}
+                      ? t("nearbyAreas", { city: searchSuggestionMetro || normalizeCityInput(searchCity) })
+                      : t("areaSuggestions")}
                 </Text>
                 <ScrollView style={styles.suggestionList} contentContainerStyle={styles.suggestionListContent} nestedScrollEnabled keyboardShouldPersistTaps="handled">
                   {searchSuggestionChips().map((chip) => (
@@ -4888,7 +4936,7 @@ function FairFaresApp() {
                   ))}
                   {!searchSuggestions.length && !searchCity.toLowerCase().includes("denver") ? (
                     <Text style={styles.suggestionHint}>
-                      {searchSuggestionsLoading ? "Loading nearby areas..." : "No matching area is in the offline catalogue yet. You can still type the area and search listings."}
+                      {searchSuggestionsLoading ? t("loadingNearbyAreas") : t("noAreaSuggestions")}
                     </Text>
                   ) : null}
                 </ScrollView>
@@ -4897,8 +4945,8 @@ function FairFaresApp() {
                 </TouchableOpacity>
               </View>
               <View style={styles.miniGroup}>
-                <Text style={styles.miniLabel}>Search scope</Text>
-                <Text style={styles.suggestionHint}>Metro shows listings across the selected city’s local area. Choose a radius to search near a specific place.</Text>
+                <Text style={styles.miniLabel}>{t("searchScope")}</Text>
+                <Text style={styles.suggestionHint}>{t("searchScopeCopy")}</Text>
                 <View style={styles.chipRow}>
                   {["", "5", "10", "20", "60"].map((chip) => (
                     <TouchableOpacity key={chip} style={[styles.chip, searchRadius === chip && styles.chipActive]} onPress={() => setSearchRadius(chip)}>
@@ -4909,10 +4957,10 @@ function FairFaresApp() {
               </View>
               <View style={styles.searchModalActions}>
                 <TouchableOpacity style={[styles.primaryButton, styles.searchPrimaryButton]} onPress={() => runSearch()}>
-                  <Text style={styles.primaryButtonText}>Search listings</Text>
+                  <Text style={styles.primaryButtonText}>{t("searchListings")}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.secondaryButton} onPress={() => setSearchOpen(false)}>
-                  <Text style={styles.secondaryButtonText}>Close</Text>
+                  <Text style={styles.secondaryButtonText}>{t("close")}</Text>
                 </TouchableOpacity>
               </View>
             </ScrollView>
@@ -4934,7 +4982,8 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.bg,
   },
   safe: { flex: 1, backgroundColor: theme.colors.bg },
-  chittiSafe: { backgroundColor: "#052017" },
+  chittiSafe: { backgroundColor: "#292929" },
+  chittiStatusGradient: { position: "absolute", top: 0, left: 0, right: 0, zIndex: 1 },
   chittiSafeLight: { backgroundColor: "#f3f4f6" },
   chittiThreadSafe: { backgroundColor: "#C4D9CE" },
   appContent: { flex: 1 },
@@ -5085,8 +5134,13 @@ const styles = StyleSheet.create({
   launchCarStageWide: { top: "70%" },
   launchCarGlow: { position: "absolute", width: "64%", height: 58, bottom: 14, borderRadius: 999, backgroundColor: "rgba(0,128,255,0.16)", shadowColor: "#008cff", shadowOpacity: 0.72, shadowRadius: 28, shadowOffset: { width: 0, height: 0 } },
   launchCar: { width: "100%", height: "100%" },
+  launchRoadOffer: { position: "absolute", top: "71%", left: "12.5%", width: "75%", zIndex: 2, transform: [{ rotate: "-7deg" }], alignItems: "center" },
+  launchRoadOfferWide: { top: "74%", left: "16%" },
+  launchRoadOfferLead: { color: "#f7fffb", fontSize: 34, lineHeight: 39, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -0.85, textShadowColor: "rgba(255,255,255,.48)", textShadowRadius: 7, textShadowOffset: { width: 0, height: 1 } },
+  launchRoadOfferPrice: { color: "#a6ecd5", fontSize: 18, lineHeight: 23, fontWeight: "900", letterSpacing: .45, marginTop: -3, textShadowColor: "rgba(51,220,173,.38)", textShadowRadius: 6, textShadowOffset: { width: 0, height: 1 } },
+  launchRoadOfferTerms: { color: "rgba(218,229,224,.72)", fontSize: 10, lineHeight: 13, fontWeight: "700", letterSpacing: .2, marginTop: -1 },
   launchSpinner: { position: "absolute", bottom: "4%", zIndex: 3 },
-  launchTaglineGroup: { alignItems: "center", gap: 7 },
+  launchTaglineGroup: { width: "75%", alignItems: "center", gap: 7 },
   launchTagline: { color: "#e8eef8", fontSize: 15, fontWeight: "900", letterSpacing: 0.7 },
   launchPromise: { color: "#ffffff", fontSize: 16, fontWeight: "900", letterSpacing: 0.35 },
   loader: { flex: 1, alignItems: "center", justifyContent: "center", gap: theme.spacing.md },

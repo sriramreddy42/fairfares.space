@@ -13,9 +13,9 @@
     }
   },
   "scripts": {
-    "start": "expo start",
-    "start:go": "expo start --go",
-    "start:dev": "expo start --dev-client",
+    "start": "EXPO_NO_APPLE_TARGETS=1 expo start",
+    "start:go": "EXPO_NO_APPLE_TARGETS=1 expo start --go",
+    "start:dev": "EXPO_NO_APPLE_TARGETS=1 expo start --dev-client",
     "export:web": "expo export --platform web && node scripts/sanitize-web-export.cjs",
     "sanitize:web": "node scripts/sanitize-web-export.cjs",
     "android": "expo run:android",
@@ -52,6 +52,7 @@
     "expo-glass-effect": "~0.1.10",
     "expo-image-manipulator": "~14.0.8",
     "expo-image-picker": "~17.0.11",
+    "expo-linear-gradient": "~15.0.8",
     "expo-location": "~19.0.8",
     "expo-notifications": "~0.32.17",
     "expo-secure-store": "~15.0.8",

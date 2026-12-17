@@ -951,7 +951,7 @@ class MobileAuthTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
-    def test_relocation_suggestions_require_both_members_to_opt_in(self):
+    def test_relocation_suggestions_include_verified_members_with_matching_city(self):
         with app.db() as con:
             def add_member(name, email, local_city, destination, moving, local_connection):
                 con.execute(
@@ -966,10 +966,13 @@ class MobileAuthTest(unittest.TestCase):
             viewer_id = add_member("Mover", "mover@example.com", "Denver, CO", "Austin, TX", 1, 0)
             local_id = add_member("Austin Local", "local@example.com", "Austin, TX", "", 0, 1)
             fellow_mover_id = add_member("Fellow Mover", "fellow@example.com", "Parker, CO", "Austin, TX", 1, 0)
-            add_member("Private Austin", "private@example.com", "Austin, TX", "", 0, 0)
+            private_austin_id = add_member("Private Austin", "private@example.com", "Austin, TX", "", 0, 0)
 
         suggestions = app.relocation_suggestions_for_user(viewer_id)
-        self.assertEqual({item["id"] for item in suggestions}, {local_id, fellow_mover_id})
+        # People discovery is now enabled for every verified member. The
+        # original per-feature opt-in columns are retained for migration
+        # compatibility but intentionally do not hide a city-level result.
+        self.assertEqual({item["id"] for item in suggestions}, {local_id, fellow_mover_id, private_austin_id})
         self.assertEqual(
             {item["relationship"] for item in suggestions},
             {"LOCAL", "SAME_DESTINATION"},
@@ -1052,6 +1055,65 @@ class MobileAuthTest(unittest.TestCase):
         ids = [item["id"] for item in app.people_suggestions_for_user(viewer_id)]
         self.assertEqual(ids[:5], [nearby_mutual_id, remote_mutual_id, nearby_group_id, remote_group_id, nearby_plain_id])
 
+    def test_referral_leads_require_exact_affiliation_and_rank_relationship_context(self):
+        """Referral leads are real company/school matches, not generic nearby people."""
+        with app.db() as con:
+            def member(name, email, company, city):
+                con.execute(
+                    """INSERT INTO users
+                       (name, email, password_hash, is_verified, relocation_company, local_city)
+                       VALUES (?, ?, 'unused', 1, ?, ?)""",
+                    (name, email, company, city),
+                )
+                return int(con.execute("SELECT last_insert_rowid()").fetchone()[0])
+
+            def connect(left, right):
+                low_id, high_id = sorted((left, right))
+                con.execute(
+                    """INSERT INTO member_connections
+                       (user_low_id, user_high_id, requested_by_user_id, status)
+                       VALUES (?, ?, ?, 'ACCEPTED')""",
+                    (low_id, high_id, left),
+                )
+
+            viewer_id = member("Viewer", "lead-viewer@example.com", "Meta, Inc.", "Denver, CO")
+            direct_id = member("Direct Meta", "lead-direct@example.com", "Meta", "Austin, TX")
+            mutual_id = member("Mutual Meta", "lead-mutual@example.com", "Meta", "Denver, CO")
+            plain_id = member("Plain Meta", "lead-plain@example.com", "Meta", "Denver, CO")
+            different_company_id = member("Amazon Person", "lead-amazon@example.com", "Amazon", "Denver, CO")
+            hidden_id = member("Hidden Meta", "lead-hidden@example.com", "Meta", "Denver, CO")
+            connect(viewer_id, direct_id)
+            connect(direct_id, mutual_id)
+            con.execute(
+                """INSERT INTO member_suggestion_feedback
+                   (viewer_user_id, suggested_user_id, suggestion_kind, feedback)
+                   VALUES (?, ?, 'PEOPLE', 'HIDDEN')""",
+                (viewer_id, hidden_id),
+            )
+            con.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", ("referral-lead-viewer", viewer_id))
+
+        leads = app.referral_lead_suggestions_for_user(viewer_id)
+        ids = [item["id"] for item in leads]
+        self.assertEqual(ids[:3], [direct_id, mutual_id, plain_id])
+        self.assertNotIn(different_company_id, ids)
+        self.assertNotIn(hidden_id, ids)
+        self.assertEqual(leads[0]["reason"], "Works at Meta · Connected")
+        self.assertIn("1 mutual connection", leads[1]["reason"])
+        self.assertIn("Lives in Denver, CO", leads[1]["reason"])
+        server, thread = self.start_server()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/api/mobile/people/referral-leads",
+                headers={"Authorization": "Bearer referral-lead-viewer"},
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            self.assertEqual([item["id"] for item in payload["suggestions"]][:3], [direct_id, mutual_id, plain_id])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
     def test_contact_discovery_respects_member_preference(self):
         with app.db() as con:
             con.execute("INSERT INTO users (name, email, phone, password_hash, is_verified, chat_phone_discoverable) VALUES (?, ?, ?, 'unused', 1, 1)", ("Finder", "finder@example.com", "+13035550121"))
@@ -1111,7 +1173,7 @@ class MobileAuthTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
-    def test_people_suggestions_require_reciprocal_opt_in_and_honor_hide_feedback(self):
+    def test_people_suggestions_honor_hide_feedback(self):
         with app.db() as con:
             def member(name, email, discoverable=1, share_count=0, configured=0):
                 con.execute(
@@ -1125,8 +1187,7 @@ class MobileAuthTest(unittest.TestCase):
             viewer_id = member("Viewer", "viewer-optin@example.com", 1, 0)
             mutual_id = member("Mutual", "mutual-optin@example.com", 1, 1)
             visible_id = member("Visible", "visible-optin@example.com", 1, 0)
-            private_id = member("Private", "private-optin@example.com", 0, 1, 1)
-            for left, right in ((viewer_id, mutual_id), (mutual_id, visible_id), (mutual_id, private_id)):
+            for left, right in ((viewer_id, mutual_id), (mutual_id, visible_id)):
                 low_id, high_id = sorted((left, right))
                 con.execute(
                     """INSERT INTO member_connections
@@ -1136,7 +1197,7 @@ class MobileAuthTest(unittest.TestCase):
                 )
             con.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", ("viewer-optin", viewer_id))
         self.assertEqual([item["id"] for item in app.people_suggestions_for_user(viewer_id)], [visible_id])
-        self.assertEqual(app.people_suggestions_for_user(viewer_id)[0]["reason"], "Mutual connection")
+        self.assertEqual(app.people_suggestions_for_user(viewer_id)[0]["reason"], "1 mutual connection")
         server, thread = self.start_server()
         try:
             request = urllib.request.Request(

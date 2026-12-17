@@ -11,8 +11,8 @@ import {
   absoluteAssetUrl, acceptCommunityAnswer, answerCommunityPost, createCommunityPost, deleteCommunityPost,
   ensureCommunityGuestSession,
   getAccommodationLocationOptions, getChatCommunities, getChatLinkPreview, getCommunityFeed, getCommunityPost, joinChatCommunity,
-  findChatPeopleByContactHashes, getPeopleContactPool, getPeopleConnections, getPeopleMapAffiliationOptions, getPeopleMapCityPool, getPeopleMapOverview, getPeopleSuggestions, hidePeopleSuggestion, PeopleMapCityPool, PeopleSuggestion, recordCurrentCityObservation, searchPeople, PeopleSearchResult,
-  getHousing, getHousingActivity, getHousingListing, getRentalBookings, getRideActivity, getCommunityUserProfile,
+  findChatPeopleByContactHashes, getPeopleContactPool, getPeopleConnections, getPeopleMapAffiliationOptions, getPeopleMapCityPool, getPeopleMapOverview, getPeopleSuggestions, getReferralLeadSuggestions, hidePeopleSuggestion, PeopleMapCityPool, PeopleSuggestion, recordCurrentCityObservation, searchPeople, PeopleSearchResult,
+  getHousing, getHousingActivity, getHousingListing, getRentalBookings, getRideActivity, getRides, getCommunityUserProfile,
   createCommunityVideoPost, reactToCommunityContent, reportCommunityContent, resumePendingCommunityVideoUploads, saveCommunityPost,
   updateCommunityAnswer, updateCommunityPost, updateCommunityPostStatus, updateMobileProfile, uploadCommunityVideo,
 } from "../api/client";
@@ -34,6 +34,7 @@ import { contactDiscoveryHash, contactDiscoveryVariants } from "../utils/chatCry
 import { readGasCache } from "../utils/gasPriceCache";
 import { locationCountryCodeFromLabel } from "../utils/locationRegion";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useLanguage } from "../i18n";
 
 type Props = {
   user: FairFaresUser | null;
@@ -69,6 +70,7 @@ const popularTopics = [
   { value: "RENTALS", image: require("../../assets/ask-topic-rental.png"), title: "Car Rental", subtitle: "Find a car", color: "#ffeadb" },
 ] as const;
 const communityHeroPoster = require("../../assets/ask-community-logo-transparent.png");
+const mintGreenCarOutline = require("../../assets/mint-green-car-outline.png");
 const mutualFriendsDiscoveryArtwork = require("../../assets/discover-mutual-friends-map.png");
 const categoryLabels: Record<string, string> = {
   ALL: "For you", GENERAL: "General", NEED_ROOMMATE: "Need a roommate", NEED_PLACE: "Need a place",
@@ -85,6 +87,52 @@ const peopleDiscoverySheenStops = Array.from({ length: 96 }, (_, index) => {
   const blue = Math.round(55 + (6 - 55) * progress);
   return `rgb(${red}, ${green}, ${blue})`;
 });
+
+function KamareddyRideCarIcon() {
+  return <Image source={mintGreenCarOutline} style={styles.kamareddyRideCarImage} resizeMode="contain" accessibilityElementsHidden />;
+}
+
+function rideDepartureTime(ride: RidePost) {
+  const value = `${ride.pickupDate || ""}T${ride.pickupTime || "00:00"}`;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : Number.MAX_SAFE_INTEGER;
+}
+
+function shortRideLocation(value: string) {
+  const first = value.split(",")[0]?.trim();
+  return first || "Your area";
+}
+
+function chooseBestRide(rides: RidePost[]) {
+  const activeOffers = rides.filter((ride) => {
+    const status = String(ride.status || "").toUpperCase();
+    return ride.type === "CARPOOL_OFFER" && !ride.isExpired && !["CANCELLED", "COMPLETED", "EXPIRED"].includes(status);
+  });
+  if (!activeOffers.length) return null;
+
+  const now = Date.now();
+  return [...activeOffers].sort((a, b) => {
+    const aPrice = Number.isFinite(Number(a.contributionPerSeat)) ? Math.max(0, Number(a.contributionPerSeat)) : Number.MAX_SAFE_INTEGER;
+    const bPrice = Number.isFinite(Number(b.contributionPerSeat)) ? Math.max(0, Number(b.contributionPerSeat)) : Number.MAX_SAFE_INTEGER;
+    const aWait = Math.max(0, rideDepartureTime(a) - now);
+    const bWait = Math.max(0, rideDepartureTime(b) - now);
+    // Price is the primary signal; when prices are comparable, prefer the
+    // soonest upcoming departure. This never invents a journey-duration ETA.
+    const aScore = aPrice * 100 + Math.min(aWait / 60_000, 24 * 60) * 0.45;
+    const bScore = bPrice * 100 + Math.min(bWait / 60_000, 24 * 60) * 0.45;
+    return aScore - bScore || aWait - bWait;
+  })[0];
+}
+
+function fallbackRideDestinations(city: string) {
+  const normalized = city.trim().toLocaleLowerCase();
+  if (normalized.includes("kamareddy") || normalized.includes("camareddy")) {
+    // Use the member's live/current city as the origin and provide the most
+    // useful regional corridors while there are no verified offers to rank.
+    return ["Nizamabad", "Hyderabad", "Secunderabad", "Kompally"];
+  }
+  return [];
+}
 const relocationReasons = [
   { value: "NEW_JOB", label: "New job" },
   { value: "SCHOOL_COLLEGE", label: "School / college" },
@@ -118,18 +166,19 @@ function emptyCommunityPostForm() {
   };
 }
 
-function postFieldExamples(category: CommunityPost["category"]) {
+function postFieldExamples(category: CommunityPost["category"], language: "en" | "te") {
+  const isTelugu = language === "te";
   switch (category) {
     case "NEED_PLACE":
-      return { title: "Looking for a room near downtown", body: "Include your preferred area, move-in date, budget, and what you are looking for." };
+      return isTelugu ? { title: "దగ్గర్లో రూమ్ కావాలి", body: "మీకు కావాల్సిన ఏరియా, ఎప్పటి నుంచి కావాలి, బడ్జెట్, ఇంకా మీ అవసరాలు రాయండి." } : { title: "Looking for a room near downtown", body: "Include your preferred area, move-in date, budget, and what you are looking for." };
     case "NEED_ROOMMATE":
-      return { title: "Looking for a roommate from August", body: "Share the area, budget, move-in date, and the kind of roommate you hope to find." };
+      return isTelugu ? { title: "ఆగస్టు నుంచి రూమ్‌మేట్ కావాలి", body: "ఏరియా, బడ్జెట్, ఎప్పటి నుంచి, మీకు కావాల్సిన రూమ్‌మేట్ గురించి రాయండి." } : { title: "Looking for a roommate from August", body: "Share the area, budget, move-in date, and the kind of roommate you hope to find." };
     case "HAVE_PLACE":
-      return { title: "Private room available near campus", body: "Include the area, monthly rent, available date, room type, and who it would suit." };
+      return isTelugu ? { title: "కాలేజ్ దగ్గర ప్రైవేట్ రూమ్ ఉంది", body: "ఏరియా, నెల అద్దె, ఎప్పటి నుంచి అందుబాటులో ఉంది, రూమ్ రకం, ఎవరికి సరిపోతుందో రాయండి." } : { title: "Private room available near campus", body: "Include the area, monthly rent, available date, room type, and who it would suit." };
     case "CARPOOL_RIDE":
-      return { title: "Ride needed from Aurora to Denver", body: "Include where you are leaving from, where you are going, and when you need to travel." };
+      return isTelugu ? { title: "Aurora నుంచి Denverకి రైడ్ కావాలి", body: "ఎక్కడి నుంచి వెళ్తున్నారు, ఎక్కడికి వెళ్తున్నారు, ఎప్పుడు వెళ్లాలో రాయండి." } : { title: "Ride needed from Aurora to Denver", body: "Include where you are leaving from, where you are going, and when you need to travel." };
     default:
-      return { title: "Looking for local recommendations", body: "Explain your question and include the details people need to give you a useful answer." };
+      return isTelugu ? { title: "దగ్గర్లో మంచి సలహాలు కావాలి", body: "మీ ప్రశ్న వివరంగా రాయండి. అప్పుడు ఉపయోగపడే సమాధానాలు వస్తాయి." } : { title: "Looking for local recommendations", body: "Explain your question and include the details people need to give you a useful answer." };
   }
 }
 
@@ -860,6 +909,7 @@ function SharedLinkCard({ url }: { url: string }) {
 }
 
 export function CommunityScreen({ user, city, cars, testimonials = [], onRequireLogin, onRequireSignup, onRequestGuestNotifications, onOpenHousing, onOpenRides, onOpenRentalCars, onOpenRentalBooking, onOpenGas, gasPriceRefreshKey = 0, onOpenCommunity, onOpenUserChat, onProfileUpdated, onBottomTabsHiddenChange, onBottomTabsCompactChange, bottomTabsCompact = false, appearance, initialPostId = "", onInitialPostOpened, initialHousingMatchRequest, onInitialHousingMatchOpened }: Props) {
+  const { language, setLanguage, t } = useLanguage();
   const layout = useResponsiveLayout();
   const { width: viewportWidth } = useWindowDimensions();
   const compactPostActions = !layout.isTablet && viewportWidth < 390;
@@ -893,6 +943,10 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const [nationalHasMore, setNationalHasMore] = useState(() => initialFeedSnapshot?.nationalHasMore || false);
   const [groups, setGroups] = useState<Community[]>(() => initialGroups || []);
   const [peopleSuggestions, setPeopleSuggestions] = useState<PeopleSuggestion[]>([]);
+  const [referralLeadSuggestions, setReferralLeadSuggestions] = useState<PeopleSuggestion[]>([]);
+  const [bestRideRecommendation, setBestRideRecommendation] = useState<RidePost | null>(null);
+  const [nearbyRideOffers, setNearbyRideOffers] = useState<RidePost[]>([]);
+  const [rideRouteIndex, setRideRouteIndex] = useState(0);
   const [contactSuggestions, setContactSuggestions] = useState<FairFaresContact[]>([]);
   const [connections, setConnections] = useState<FairFaresContact[]>([]);
   const [peopleNetworkOpen, setPeopleNetworkOpen] = useState(false);
@@ -958,6 +1012,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const [relocationCityOptionsLoading, setRelocationCityOptionsLoading] = useState(false);
   const [relocationSaving, setRelocationSaving] = useState(false);
   const [groupSuggestionCity, setGroupSuggestionCity] = useState(city);
+  const [currentDeviceCity, setCurrentDeviceCity] = useState("");
   const [cityPickerOpen, setCityPickerOpen] = useState(false);
   const [cityDraft, setCityDraft] = useState("");
   const [cityOptions, setCityOptions] = useState<string[]>([]);
@@ -1152,7 +1207,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     setHousingMoveMonth("");
   }, [listingCity, housingCurrentCity, form.category]);
   const [postValidation, setPostValidation] = useState<{ title?: string; body?: string }>({});
-  const fieldExamples = postFieldExamples(form.category);
+  const fieldExamples = postFieldExamples(form.category, language);
   const composerLinkPreviewUrl = useMemo(() => communityLinkPreviewUrl(form.linkUrl, form.body), [form.linkUrl, form.body]);
   const composerLinkIsFromField = Boolean(form.linkUrl.trim());
   const [publishing, setPublishing] = useState(false);
@@ -1346,6 +1401,46 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     }, 700);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [feedReadyForSecondaryReads, loading, refreshing, user?.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user?.id || !feedReadyForSecondaryReads || loading || refreshing) {
+      setReferralLeadSuggestions([]);
+      return () => { cancelled = true; };
+    }
+    const timer = setTimeout(() => {
+      void getReferralLeadSuggestions()
+        .then((suggestions) => { if (!cancelled) setReferralLeadSuggestions(suggestions); })
+        .catch(() => { if (!cancelled) setReferralLeadSuggestions([]); });
+    }, 1050);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [feedReadyForSecondaryReads, loading, refreshing, user?.id, user?.relocationCompany, user?.relocationReason, user?.localCity, user?.relocationCity]);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Route recommendations are personal: start with the member's saved
+    // current city, rather than the city currently selected for the feed.
+    const routeCity = currentDeviceCity || groupSuggestionCity || city;
+    if (!routeCity || !feedReadyForSecondaryReads || loading || refreshing) {
+      setBestRideRecommendation(null);
+      setNearbyRideOffers([]);
+      return () => { cancelled = true; };
+    }
+    const timer = setTimeout(() => {
+      void getRides(routeCity, "", "", "CARPOOL_OFFER")
+        .then((rides) => {
+          if (cancelled) return;
+          setNearbyRideOffers(rides);
+          setBestRideRecommendation(chooseBestRide(rides));
+        })
+        .catch(() => { if (!cancelled) { setBestRideRecommendation(null); setNearbyRideOffers([]); } });
+    }, 1250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [city, currentDeviceCity, feedReadyForSecondaryReads, groupSuggestionCity, loading, refreshing]);
+
+  useEffect(() => {
+    setRideRouteIndex(0);
+  }, [currentDeviceCity, groupSuggestionCity]);
 
   const dismissPeopleSuggestion = useCallback((suggestion: PeopleSuggestion) => {
     setPeopleSuggestions((current) => current.filter((item) => item.id !== suggestion.id));
@@ -1869,6 +1964,13 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       setNationalPosts(cached.nationalPosts);
       setLocalHasMore(cached.localHasMore);
       setNationalHasMore(cached.nationalHasMore);
+    } else {
+      // Never leave San Francisco (or any previous city) on screen while the
+      // newly selected city's request is in flight.
+      setPosts([]);
+      setNationalPosts([]);
+      setLocalHasMore(false);
+      setNationalHasMore(false);
     }
     if (!quiet) setLoading(!cached);
     try {
@@ -1984,7 +2086,9 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     void AsyncStorage.getItem(feedCityStorageKey).then((storedCity) => {
       if (cancelled) return;
       const normalized = normalizedLocationLabel(storedCity || "");
-      if (normalized && normalizedCityKey(normalized)) {
+      // A member can choose a city before AsyncStorage finishes. In that
+      // case, the older saved city must never overwrite their new choice.
+      if (!manualFeedCity.current && normalized && normalizedCityKey(normalized)) {
         manualFeedCity.current = true;
         setGroupSuggestionCity(normalized);
       }
@@ -2005,13 +2109,17 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         if (!fallbackCity) {
           const cached = await readCachedDeviceCity();
           const cachedCity = normalizedLocationLabel(cached?.city || "");
-          if (cachedCity && !cancelled && !manualFeedCity.current) setGroupSuggestionCity(cachedCity);
+          if (cachedCity && !cancelled) {
+            setCurrentDeviceCity(cachedCity);
+            if (!manualFeedCity.current) setGroupSuggestionCity(cachedCity);
+          }
         }
         const result = await resolveCurrentDeviceCity({ allowCachedFallback: true });
         if (!result || cancelled) return;
         setGasPreviewCoordinates({ latitude: result.latitude, longitude: result.longitude });
         const currentCity = normalizedLocationLabel(result.city);
         if (currentCity) {
+          setCurrentDeviceCity(currentCity);
           if (!manualFeedCity.current) setGroupSuggestionCity(currentCity);
           if (user?.id) void recordCurrentCityObservation(currentCity).catch(() => undefined);
         }
@@ -2371,6 +2479,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     }
     manualFeedCity.current = true;
     setSelectedGroup("");
+    setFeedReadyForSecondaryReads(false);
     setGroupSuggestionCity(nextCity);
     setCityPickerOpen(false);
     void AsyncStorage.setItem(feedCityStorageKey, nextCity);
@@ -2399,6 +2508,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       manualFeedCity.current = false;
       setSelectedGroup("");
       setGasPreviewCoordinates({ latitude: result.latitude, longitude: result.longitude });
+      setCurrentDeviceCity(currentCity);
       setGroupSuggestionCity(currentCity);
       setCityPickerOpen(false);
       void AsyncStorage.removeItem(feedCityStorageKey);
@@ -3174,24 +3284,23 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     }
   };
 
-  const referralLeadSuggestions = peopleSuggestions.filter((person) => Boolean(person.companyName?.trim()) || /same (company|school)/i.test(person.reason)).slice(0, 6);
-  const renderCommunitySuggestions = () => suggestedCommunities.length ? (
+  const renderCommunitySuggestions = () => (suggestedCommunities.length || referralLeadSuggestions.length) ? (
     <>
-    <View style={[styles.inlineCommunities, styles.inlineCommunitiesFeatured, isLight && styles.inlineCommunitiesLight]}>
+    {suggestedCommunities.length ? <View style={[styles.inlineCommunities, styles.inlineCommunitiesFeatured, isLight && styles.inlineCommunitiesLight]}>
       <View style={styles.inlineCommunityHead}><View><Text style={styles.inlineCommunityEyebrow}>SUGGESTED · {groupSuggestionCity.split(",", 1)[0].toUpperCase()}</Text><Text style={styles.inlineCommunityTitle}>Join communities</Text></View><View style={styles.inlineCommunitySwipe}><Text style={styles.inlineCommunitySwipeText}>Swipe</Text><Text style={styles.inlineCommunitySwipeArrow}>→</Text></View></View>
       <Text style={styles.inlineCommunityBody}>Connect with local members and conversations near you.</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.inlineCommunityRail}>
         {suggestedCommunities.map((group) => <View key={group.id} style={[styles.inlineCommunityCard, styles.inlineCommunityCardFeatured, isLight && styles.inlineCommunityCardLight]}><UserAvatar photoUrl={group.photoUrl} style={styles.inlineCommunityPhoto} imageStyle={styles.inlineCommunityPhotoImage} fallback={<Text style={styles.inlineCommunityPhotoGlyph}>🏘️</Text>} /><Text style={styles.inlineCommunityName} numberOfLines={2}>{group.name}</Text><Text style={styles.inlineCommunityMeta} numberOfLines={1}>{group.area || group.suggestionCity || groupSuggestionCity}</Text><Text style={styles.inlineCommunityMembers}>{group.memberCount} members</Text><TouchableOpacity style={[styles.inlineJoinButton, group.joined && styles.inlineJoinedButton]} disabled={Boolean(groupBusyId)} accessibilityRole="button" accessibilityLabel={`${group.joined ? "Open" : "Join"} ${group.name}`} onPress={() => void joinSuggestedCommunity(group)}><Text style={[styles.inlineJoinText, group.joined && styles.inlineJoinedText]}>{groupBusyId === group.id ? "…" : group.joined ? "Open" : "Join"}</Text></TouchableOpacity></View>)}
       </ScrollView>
-    </View>
+    </View> : null}
     {referralLeadSuggestions.length ? <View style={[styles.referralLeads, isLight && styles.referralLeadsLight]}>
       <View style={styles.referralLeadsHead}><View><Text style={styles.inlineCommunityEyebrow}>YOUR NETWORK</Text><Text style={styles.referralLeadsTitle}>Ask for leads</Text></View><Text style={styles.referralLeadsHint}>Swipe →</Text></View>
-      <Text style={styles.referralLeadsBody}>Find people who may help with a referral or local advice.</Text>
+      <Text style={styles.referralLeadsBody}>People at your company or school, ranked by connection strength.</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.referralLeadsRail}>
         {referralLeadSuggestions.map((person) => <View key={`lead-${person.id}`} style={[styles.referralLeadCard, isLight && styles.referralLeadCardLight]}>
           <UserAvatar photoUrl={person.photoUrl} style={styles.referralLeadAvatar} imageStyle={styles.referralLeadAvatarImage} fallback={<Text style={styles.referralLeadInitials}>{initials(person.name)}</Text>} />
           <Text style={styles.referralLeadName} numberOfLines={1}>{person.name}</Text>
-          <Text style={styles.referralLeadReason} numberOfLines={1}>{person.companyName ? `Works at ${person.companyName}` : person.reason}</Text>
+          <Text style={styles.referralLeadReason} numberOfLines={2}>{person.reason}</Text>
           <TouchableOpacity style={styles.referralLeadAsk} onPress={() => onOpenUserChat(person.id)} accessibilityRole="button" accessibilityLabel={`Ask ${person.name} for a lead`}><Text style={styles.referralLeadAskText}>Ask</Text></TouchableOpacity>
         </View>)}
       </ScrollView>
@@ -3373,13 +3482,13 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     if (!context) return null;
     if (item.kind === "post") return context.renderPost(item.post);
     if (item.kind === "communities") return context.renderCommunitySuggestions();
-    if (item.kind === "local-empty") return <View style={styles.localFeedNote}><Text style={styles.localFeedNoteTitle}>No posts near {context.groupSuggestionCity.split(",", 1)[0] || "you"} yet</Text><Text style={styles.localFeedNoteBody}>Start a local conversation above, or explore active posts from across the country.</Text></View>;
+    if (item.kind === "local-empty") return <View style={styles.localFeedNote}><Text style={styles.localFeedNoteTitle}>{t("noPostsNear", { city: context.groupSuggestionCity.split(",", 1)[0] || t("yourCity") })}</Text><Text style={styles.localFeedNoteBody}>{t("noPostsNearBody")}</Text></View>;
     if (item.kind === "local-more") return context.renderLocalMore();
     if (item.kind === "national-more") return context.renderNationalMore();
     if (item.kind === "national-heading") return <View style={styles.nationalSectionHead}><View><Text style={styles.nationalEyebrow}>DISCOVER MORE</Text><Text style={styles.nationalTitle}>Across {context.acrossCountryName === "India" ? "India" : "the USA"}</Text><Text style={styles.nationalBody}>Active public posts from FairFares communities nationwide.</Text></View><Text style={styles.nationalIcon}>{context.acrossCountryName === "India" ? "🇮🇳" : "🇺🇸"}</Text></View>;
     if (item.kind === "testimonial") return context.renderCommunityReview();
     if (item.kind === "rental") return context.renderLowestRental();
-    return <Text style={styles.feedEndNote}>Be the first to ask. Your post will appear here for people near {context.groupSuggestionCity.split(",", 1)[0] || "your city"}.</Text>;
+    return <Text style={styles.feedEndNote}>{t("firstPostNear", { city: context.groupSuggestionCity.split(",", 1)[0] || t("yourCity") })}</Text>;
   }, []);
 
   const renderInlineReplyComposer = (parent: CommunityAnswer) => answerReplyTarget?.id === parent.id ? (
@@ -3424,6 +3533,34 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     );
   };
 
+  const recommendationCity = currentDeviceCity || groupSuggestionCity || city;
+  const rideOrigin = shortRideLocation(recommendationCity);
+  const rankedRideOffers = [...nearbyRideOffers]
+    .filter((ride) => ride.type === "CARPOOL_OFFER" && !ride.isExpired)
+    .sort((a, b) => {
+      const aPrice = Math.max(0, Number(a.contributionPerSeat || 0));
+      const bPrice = Math.max(0, Number(b.contributionPerSeat || 0));
+      return aPrice - bPrice || rideDepartureTime(a) - rideDepartureTime(b);
+    });
+  const routeOptions = (() => {
+    const seen = new Set<string>();
+    const live = rankedRideOffers.flatMap((ride) => {
+      const destination = shortRideLocation(ride.destination);
+      const key = destination.toLocaleLowerCase();
+      if (!destination || seen.has(key)) return [];
+      seen.add(key);
+      return [{ destination, ride }];
+    });
+    if (live.length) return live.slice(0, 4);
+    return fallbackRideDestinations(recommendationCity).map((destination) => ({ destination, ride: null as RidePost | null }));
+  })();
+  const selectedRoute = routeOptions.length ? routeOptions[rideRouteIndex % routeOptions.length] : null;
+  const selectedRide = selectedRoute?.ride || bestRideRecommendation;
+  const recommendedRideTitle = selectedRoute ? `${rideOrigin} ↔ ${selectedRoute.destination}` : t("ridesNear", { city: rideOrigin });
+  const recommendedRideMeta = selectedRide && Number.isFinite(Number(selectedRide.contributionPerSeat))
+    ? `${selectedRide.currencySymbol || "$"}${Number(selectedRide.contributionPerSeat).toFixed(0)} · Leaves ${selectedRide.pickupTime || "soon"}`
+    : selectedRoute ? "Popular route from your current city" : "No verified ride offers yet";
+
   return <View style={styles.screen}>
     {expandedReactionTarget && !detail ? <Pressable style={styles.reactionDismissLayer} onPress={() => { reactionLongPressTarget.current = ""; setExpandedReactionTarget(""); }} accessibilityLabel="Close reactions" /> : null}
     <Animated.View
@@ -3431,14 +3568,17 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       style={[
         styles.pullRentalPromo,
         {
-          top: safeAreaInsets.top + 8,
+          top: Math.max(0, safeAreaInsets.top - 12),
           opacity: pullReveal.interpolate({ inputRange: [0, 46, 130], outputRange: [0, 0.82, 1], extrapolate: "clamp" }),
           transform: [{ translateY: pullReveal.interpolate({ inputRange: [0, 46, 130], outputRange: [22, 10, 0], extrapolate: "clamp" }) }, { scale: pullReveal.interpolate({ inputRange: [0, 46, 130], outputRange: [0.94, 0.97, 1], extrapolate: "clamp" }) }],
         },
       ]}
       accessibilityElementsHidden
     >
-      <Text style={styles.pullRentalPromoScript}>Rent a car</Text>
+      <View style={styles.pullRentalPromoTitleRow}>
+        <Text style={styles.pullRentalPromoScript}>Rent a</Text>
+        <Text style={styles.pullRentalPromoScript}> car</Text>
+      </View>
       <Text style={styles.pullRentalPromoOffer}>from $25/day</Text>
       <Text style={styles.pullRentalPromoTerms}>Taxes & fees may apply</Text>
     </Animated.View>
@@ -3460,7 +3600,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       alwaysBounceVertical={false}
       scrollEventThrottle={16}
       onScroll={(event) => handleFeedScroll(event.nativeEvent.contentOffset.y)}
-      refreshControl={<RefreshControl refreshing={refreshing} tintColor={theme.colors.brand} onRefresh={() => { setRefreshing(true); setActionNoticeRefreshKey((current) => current + 1); void load(true); }} />}
+      refreshControl={<RefreshControl refreshing={refreshing} tintColor={theme.colors.brand} progressViewOffset={Platform.OS === "android" ? safeAreaInsets.top + 92 : 0} onRefresh={() => { setRefreshing(true); setActionNoticeRefreshKey((current) => current + 1); void load(true); }} />}
       ListHeaderComponent={<>
       <Animated.View
         style={[styles.heroPosterFrame, {
@@ -3477,26 +3617,25 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       </Animated.View>
       <View style={[styles.quickComposer, isLight && styles.quickComposerLight]}>
         <UserAvatar photoUrl={user?.profilePhotoUrl} style={styles.composerAvatar} imageStyle={styles.composerAvatarImage} fallback={<Text style={styles.avatarInitials}>{initials(user?.name || "FairFares")}</Text>} />
-        <TactilePressable style={[styles.composerPrompt, isLight && styles.composerPromptLight]} onPress={openComposer} accessibilityRole="button" accessibilityLabel="Write a community post"><Text style={[styles.composerPromptText, isLight && styles.textSecondaryLight]}>Write something…</Text></TactilePressable>
-        <TactilePressable style={styles.composerAsk} onPress={openComposer} pressScale={0.94} accessibilityRole="button" accessibilityLabel="Ask community"><Text style={styles.composerAskText}>＋ Ask</Text></TactilePressable>
+        <TactilePressable style={[styles.composerPrompt, isLight && styles.composerPromptLight]} onPress={openComposer} accessibilityRole="button" accessibilityLabel={t("writeSomething")}><Text style={[styles.composerPromptText, isLight && styles.textSecondaryLight]}>{t("writeSomething")}</Text></TactilePressable>
+        <TactilePressable style={styles.composerAsk} onPress={openComposer} pressScale={0.94} accessibilityRole="button" accessibilityLabel={t("ask")}><Text style={styles.composerAskText}>＋ {t("ask")}</Text></TactilePressable>
       </View>
-      <View style={styles.popularTopicsSection}><View style={styles.sectionRow}><Text style={[styles.sectionTitle, isLight && styles.textPrimaryLight]}>Popular topics</Text><TouchableOpacity onPress={() => { setSelectedGroup(""); setCategory("ALL"); }}><Text style={styles.manageLink}>View all  ›</Text></TouchableOpacity></View><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.topicGrid, styles.topicGridOffset]}>{popularTopics.map((item) => <TactilePressable accessibilityRole="button" accessibilityLabel={`${item.title}. ${item.subtitle}`} key={item.value} pressScale={0.94} style={[styles.topicCard, styles.topicCardHorizontal, isLight && styles.topicCardLight, !isLight && styles.topicCardDark, category === item.value && styles.topicSelected]} onPress={() => { if (item.value === "HOUSING") { onOpenHousing(); return; } if (item.value === "RIDES") { onOpenRides(); return; } if (item.value === "RENTALS") { onOpenRentalCars(); return; } }}><View style={[styles.topicInlineLabel, styles.topicInlineLabelHorizontal]}><Text style={[styles.topicInlineIcon, styles.topicInlineIconHorizontal, { fontSize: topicIconSize, lineHeight: topicIconSize + 4 }]}>{item.value === "HOUSING" ? "🏠" : item.value === "RIDES" ? "🚙" : "🚕"}</Text><Text style={[styles.topicTitle, styles.topicTitleHorizontal, { fontSize: topicLabelSize }, category === item.value && styles.topicTitleSelected]} numberOfLines={1}>{item.title}</Text></View></TactilePressable>)}</ScrollView></View>
-      <View style={[styles.feedControls, styles.feedControlsCompact, isLight && styles.feedControlsLight]}><TouchableOpacity style={[styles.feedLocationButton, styles.feedLocationButtonCompact]} onPress={() => { setCityDraft(groupSuggestionCity); setCityPickerOpen(true); }} accessibilityRole="button" accessibilityLabel={groupSuggestionCity ? `Change feed city. Currently ${groupSuggestionCity}` : "Choose a feed city or use current location"}><View><Text style={[styles.relevanceTitle, styles.relevanceTitleCompact, isLight && styles.textPrimaryLight]}>{groupSuggestionCity ? groupSuggestionCity.split(",", 1)[0] : "Choose your location"} <Text style={styles.cityChevron}>⌄</Text></Text><Text style={[styles.relevanceSubtitle, isLight && styles.textSecondaryLight]}>{category !== "ALL" ? categoryLabels[category] : locationResolving && !groupSuggestionCity ? "Finding your current city…" : groupSuggestionCity ? "Local posts" : "Use current location or choose a city"}</Text></View></TouchableOpacity></View>
-      <TouchableOpacity style={styles.peopleDiscoveryTeaser} onPress={() => void openPeopleMap()} activeOpacity={0.88} accessibilityRole="button" accessibilityLabel="Explore People Map">
-        <View pointerEvents="none" style={styles.peopleDiscoverySheen}>{peopleDiscoverySheenStops.map((color, index) => <View key={`people-map-sheen-${index}`} style={[styles.peopleDiscoverySheenStop, { backgroundColor: color }]} />)}</View>
+      <View style={styles.popularTopicsSection}><View style={styles.sectionRow}><Text style={[styles.sectionTitle, isLight && styles.textPrimaryLight]}>{t("popularTopics")}</Text><TouchableOpacity onPress={() => { setSelectedGroup(""); setCategory("ALL"); }}><Text style={styles.manageLink}>{t("viewAll")}  ›</Text></TouchableOpacity></View><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.topicGrid, styles.topicGridOffset]}>{popularTopics.map((item) => { const topicTitle = item.value === "HOUSING" ? t("housing") : item.value === "RIDES" ? t("carpool") : t("carRental"); const topicSubtitle = item.value === "HOUSING" ? t("askOrShare") : item.value === "RIDES" ? t("findOrOffer") : t("findCar"); return <TactilePressable accessibilityRole="button" accessibilityLabel={`${topicTitle}. ${topicSubtitle}`} key={item.value} pressScale={0.94} style={[styles.topicCard, styles.topicCardHorizontal, isLight && styles.topicCardLight, !isLight && styles.topicCardDark, category === item.value && styles.topicSelected]} onPress={() => { if (item.value === "HOUSING") { onOpenHousing(); return; } if (item.value === "RIDES") { onOpenRides(); return; } if (item.value === "RENTALS") { onOpenRentalCars(); return; } }}><View style={[styles.topicInlineLabel, styles.topicInlineLabelHorizontal]}><Text style={[styles.topicInlineIcon, styles.topicInlineIconHorizontal, { fontSize: topicIconSize, lineHeight: topicIconSize + 4 }]}>{item.value === "HOUSING" ? "🏠" : item.value === "RIDES" ? "🚙" : "🚕"}</Text><Text style={[styles.topicTitle, styles.topicTitleHorizontal, { fontSize: topicLabelSize }, category === item.value && styles.topicTitleSelected]} numberOfLines={1}>{topicTitle}</Text></View></TactilePressable>; })}</ScrollView></View>
+      <View style={[styles.feedControls, styles.feedControlsCompact, isLight && styles.feedControlsLight]}><TouchableOpacity style={[styles.feedLocationButton, styles.feedLocationButtonCompact]} onPress={() => { setCityDraft(groupSuggestionCity); setCityPickerOpen(true); }} accessibilityRole="button" accessibilityLabel={groupSuggestionCity ? t("changeFeedCity", { city: groupSuggestionCity }) : t("useCurrentLocation")}><View><Text style={[styles.relevanceTitle, styles.relevanceTitleCompact, isLight && styles.textPrimaryLight]}>{groupSuggestionCity ? groupSuggestionCity.split(",", 1)[0] : t("chooseLocation")} <Text style={styles.cityChevron}>⌄</Text></Text><Text style={[styles.relevanceSubtitle, isLight && styles.textSecondaryLight]}>{category !== "ALL" ? categoryLabels[category] : locationResolving && !groupSuggestionCity ? t("findingCurrentCity") : groupSuggestionCity ? t("localPosts") : t("useCurrentLocation")}</Text></View></TouchableOpacity><TouchableOpacity style={[styles.languageQuickToggle, isLight && styles.languageQuickToggleLight]} onPress={() => setLanguage(language === "en" ? "te" : "en")} accessibilityRole="button" accessibilityLabel={language === "en" ? t("switchToTelugu") : t("switchToEnglish")}><Text style={styles.languageQuickToggleText}>{language === "en" ? "తె" : "EN"}</Text></TouchableOpacity></View>
+      <TouchableOpacity style={styles.peopleDiscoveryTeaser} onPress={() => onOpenRides()} activeOpacity={0.88} accessibilityRole="button" accessibilityLabel={routeOptions.length ? `${routeOptions.length} suggested rides from ${rideOrigin}` : t("ridesNear", { city: rideOrigin })}>
+        <View pointerEvents="none" style={styles.peopleDiscoverySheen}>{peopleDiscoverySheenStops.map((color, index) => <View key={`ride-notice-sheen-${index}`} style={[styles.peopleDiscoverySheenStop, { backgroundColor: color }]} />)}</View>
         <View style={styles.peopleDiscoveryIntro}>
           <View style={styles.peopleDiscoveryCopy}>
-            <Text style={styles.peopleDiscoveryCardEyebrow}>YOUR NETWORK</Text>
-            <Text style={styles.peopleDiscoveryHeading}>FIND.</Text>
-            <Text style={styles.peopleDiscoveryDescription}>Coworkers · Mutual friends · Same area</Text>
+            <Text style={styles.peopleDiscoveryCardEyebrow}>YOUR RIDES</Text>
+            <Text style={styles.peopleDiscoveryHeading} numberOfLines={1}>{t("rideFrom", { city: rideOrigin })}</Text>
+            <Text style={styles.peopleDiscoveryDescription}>{routeOptions.length ? t("choosePopularDestination") : t("findOrOfferNearby")}</Text>
           </View>
-          <View pointerEvents="none" style={styles.peopleDiscoveryMapArt}>
-            {peopleDiscoveryMembers.slice(0, 2).map((member, index) => <UserAvatar key={`map-art-${member.id}-${member.tag}`} photoUrl={member.photoUrl} style={[styles.peopleDiscoveryMapPerson, styles[`peopleDiscoveryMapPerson${index}` as "peopleDiscoveryMapPerson0" | "peopleDiscoveryMapPerson1"]]} imageStyle={styles.peopleDiscoveryMapPersonImage} fallback={<Text style={styles.peopleDiscoveryMapPersonInitials}>{initials(member.name)}</Text>} />)}
-            {peopleDiscoveryPrimaryTags.length ? <View style={styles.peopleDiscoveryReason}>{peopleDiscoveryPrimaryTags.map((tag) => <View key={tag} style={styles.peopleDiscoveryReasonPill}><Text style={styles.peopleDiscoveryReasonText}>{tag}</Text></View>)}</View> : null}
-          </View>
+          <View pointerEvents="none" style={styles.peopleDiscoveryMapArt}><KamareddyRideCarIcon /></View>
         </View>
         <View style={styles.peopleDiscoveryDivider} />
-        <View style={styles.peopleDiscoveryAction}><Text style={styles.peopleDiscoveryActionIcon}>⌾</Text><Text style={styles.peopleDiscoveryActionText}>Explore People Map</Text><Text style={styles.peopleDiscoveryActionArrow}>›</Text></View>
+        {routeOptions.length ? <View style={styles.peopleDiscoveryRideRoutes}>{[routeOptions.slice(0, 2), routeOptions.slice(2, 4)].map((row, rowIndex) => <View key={`ride-row-${rowIndex}`} style={styles.kamareddyRideRouteRow}>{row.map((option) => <View key={option.destination} style={styles.kamareddyRideRoute}><Text style={styles.kamareddyRideRouteLabel} numberOfLines={1}>→ {option.destination}{option.ride ? ` · ${option.ride.currencySymbol || "$"}${Number(option.ride.contributionPerSeat || 0).toFixed(0)}` : ""}</Text></View>)}</View>)}</View> : <Text style={styles.peopleDiscoveryRideFallback}>{recommendedRideMeta}</Text>}
+        <View style={styles.peopleDiscoveryDivider} />
+        <View style={styles.peopleDiscoveryAction}><Text style={styles.peopleDiscoveryActionIcon}>⌾</Text><Text style={styles.peopleDiscoveryActionText}>{t("seeAllRides")}</Text><Text style={styles.peopleDiscoveryActionArrow}>›</Text></View>
       </TouchableOpacity>
       </>}
       ListEmptyComponent={loading ? <ActivityIndicator style={styles.loader} color={theme.colors.brand} size="large" /> : null}
@@ -3763,8 +3902,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     </Modal>
 
     <Modal visible={composerOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={requestCommunityComposerClose}>
-      <View style={styles.modal}><View style={[styles.modalHead, { marginTop: modalHeaderTopInset }]}><TouchableOpacity onPress={requestCommunityComposerClose} accessibilityRole="button" accessibilityLabel="Cancel community post"><Text style={styles.cancel}>Cancel</Text></TouchableOpacity><Text style={styles.modalTitle}>{editingPostId ? "Edit post" : "Create post"}</Text><TouchableOpacity disabled={publishing} onPress={() => void publish()} accessibilityRole="button" accessibilityLabel={editingPostId ? "Save community post" : "Publish community post"} accessibilityState={{ disabled: publishing }}><Text style={[styles.publish, publishing && styles.disabled]}>{publishing ? videoUploadProgress !== null ? `Uploading ${Math.round(videoUploadProgress * 100)}%` : "Posting…" : editingPostId ? "Save" : "Post"}</Text></TouchableOpacity></View><ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
-        <Text style={styles.formLabel}>What do you need?</Text><View style={styles.needGrid}>{categories.slice(1).map((item) => <TouchableOpacity key={item} style={[styles.needOption, form.category === item && styles.optionActive]} onPress={() => setForm((current) => ({ ...current, category: item as CommunityPost["category"] }))} accessibilityRole="button" accessibilityState={{ selected: form.category === item }}><Text style={styles.needIcon}>{categoryIcons[item]}</Text><Text style={[styles.needText, form.category === item && styles.optionTextActive]}>{categoryLabels[item]}</Text></TouchableOpacity>)}</View>
+      <View style={styles.modal}><View style={[styles.modalHead, { marginTop: modalHeaderTopInset }]}><TouchableOpacity onPress={requestCommunityComposerClose} accessibilityRole="button" accessibilityLabel="Cancel community post"><Text style={styles.cancel}>{t("cancel")}</Text></TouchableOpacity><Text style={styles.modalTitle}>{editingPostId ? t("edit") : t("createPost")}</Text><TouchableOpacity disabled={publishing} onPress={() => void publish()} accessibilityRole="button" accessibilityLabel={editingPostId ? "Save community post" : "Publish community post"} accessibilityState={{ disabled: publishing }}><Text style={[styles.publish, publishing && styles.disabled]}>{publishing ? videoUploadProgress !== null ? `Uploading ${Math.round(videoUploadProgress * 100)}%` : t("posting") : editingPostId ? t("saveProfile") : t("post")}</Text></TouchableOpacity></View><ScrollView contentContainerStyle={styles.form} keyboardShouldPersistTaps="handled">
+        <Text style={styles.formLabel}>{t("whatDoYouNeed")}</Text><View style={styles.needGrid}>{categories.slice(1).map((item) => <TouchableOpacity key={item} style={[styles.needOption, form.category === item && styles.optionActive]} onPress={() => setForm((current) => ({ ...current, category: item as CommunityPost["category"] }))} accessibilityRole="button" accessibilityState={{ selected: form.category === item }}><Text style={styles.needIcon}>{categoryIcons[item]}</Text><Text style={[styles.needText, form.category === item && styles.optionTextActive]}>{item === "GENERAL" ? t("general") : item === "NEED_ROOMMATE" ? t("needRoommates") : item === "NEED_PLACE" ? t("needPlace") : item === "HAVE_PLACE" ? t("havePlace") : t("carpoolRide")}</Text></TouchableOpacity>)}</View>
         {isNewHousingPost ? <View style={styles.detailFields}>
           <Text style={styles.fieldLabel}>Listing city</Text>
           <TextInput accessibilityLabel="Listing city" style={styles.input} value={listingCity} onChangeText={setListingCity} placeholder="Denver, CO" placeholderTextColor={theme.colors.muted} editable={!publishing} />
@@ -3783,25 +3922,25 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           </> : null}
         </View> : null}
         {(form.category === "NEED_ROOMMATE" || form.category === "NEED_PLACE") ? <View style={styles.detailFields}>
-          <Text style={styles.formLabel}>Housing details <Text style={styles.formLabelOptional}>Optional</Text></Text>
-          <Text style={styles.fieldLabel}>Monthly budget</Text>
+          <Text style={styles.formLabel}>{t("housingDetails")} <Text style={styles.formLabelOptional}>{t("optional")}</Text></Text>
+          <Text style={styles.fieldLabel}>{t("monthlyBudget")}</Text>
           <TextInput style={styles.input} value={form.details.budget} onChangeText={(value) => setDetailField("budget", value)} placeholder="Example: $900 per month" placeholderTextColor={theme.colors.muted} />
-          <Text style={styles.fieldLabel}>Move-in date</Text>
+          <Text style={styles.fieldLabel}>{t("moveInDate")}</Text>
           <TextInput style={styles.input} value={form.details.moveInDate} onChangeText={(value) => setDetailField("moveInDate", value)} placeholder="Example: August 1" placeholderTextColor={theme.colors.muted} />
-          <Text style={styles.fieldLabel}>Preferences</Text>
+          <Text style={styles.fieldLabel}>{t("preferences")}</Text>
           <TextInput style={styles.input} value={form.details.preference} onChangeText={(value) => setDetailField("preference", value)} placeholder="Example: Quiet home, pet-friendly" placeholderTextColor={theme.colors.muted} />
         </View> : null}
         {form.category === "HAVE_PLACE" ? <View style={styles.detailFields}>
-          <Text style={styles.formLabel}>Place details <Text style={styles.formLabelOptional}>Optional</Text></Text>
-          <Text style={styles.fieldLabel}>Monthly rent</Text>
+          <Text style={styles.formLabel}>{t("placeDetails")} <Text style={styles.formLabelOptional}>{t("optional")}</Text></Text>
+          <Text style={styles.fieldLabel}>{t("monthlyRent")}</Text>
           <TextInput style={styles.input} value={form.details.rent} onChangeText={(value) => setDetailField("rent", value)} placeholder="Example: $950 per month" placeholderTextColor={theme.colors.muted} />
-          <Text style={styles.fieldLabel}>Available from</Text>
+          <Text style={styles.fieldLabel}>{t("availableFrom")}</Text>
           <TextInput style={styles.input} value={form.details.availableDate} onChangeText={(value) => setDetailField("availableDate", value)} placeholder="Example: August 1" placeholderTextColor={theme.colors.muted} />
-          <Text style={styles.fieldLabel}>Room type</Text>
+          <Text style={styles.fieldLabel}>{t("roomType")}</Text>
           <TextInput style={styles.input} value={form.details.roomType} onChangeText={(value) => setDetailField("roomType", value)} placeholder="Example: Private room" placeholderTextColor={theme.colors.muted} />
         </View> : null}
         {form.category === "CARPOOL_RIDE" ? <View style={styles.detailFields}>
-          <Text style={styles.formLabel}>Ride details <Text style={styles.formLabelOptional}>Optional</Text></Text>
+          <Text style={styles.formLabel}>{t("rideDetails")} <Text style={styles.formLabelOptional}>{t("optional")}</Text></Text>
           <Text style={styles.fieldLabel}>Leaving from</Text>
           <TextInput style={styles.input} value={form.details.origin} onChangeText={(value) => setDetailField("origin", value)} placeholder="Example: Aurora" placeholderTextColor={theme.colors.muted} />
           <Text style={styles.fieldLabel}>Going to</Text>
@@ -3814,19 +3953,19 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           </View>
         </View> : null}
         <View style={styles.fieldGroup}>
-          <View style={styles.fieldHeader}><Text style={styles.fieldLabel}>Post title <Text style={styles.fieldRequired}>Required</Text></Text><Text style={styles.fieldHint}>One short summary people can scan.</Text></View>
+          <View style={styles.fieldHeader}><Text style={styles.fieldLabel}>{t("postTitle")} <Text style={styles.fieldRequired}>{t("required")}</Text></Text><Text style={styles.fieldHint}>{t("postTitleHint")}</Text></View>
           <TextInput style={[styles.titleInput, postValidation.title && styles.fieldInputInvalid]} value={form.title} onChangeText={(title) => updatePostTextField("title", title)} maxLength={140} placeholder={fieldExamples.title} placeholderTextColor={theme.colors.muted} accessibilityLabel="Post title" accessibilityHint={postValidation.title || "Use at least 6 characters."} />
           {postValidation.title ? <Text style={styles.fieldError}>{postValidation.title}</Text> : null}
         </View>
         <View style={styles.fieldGroup}>
-          <View style={styles.fieldHeader}><Text style={styles.fieldLabel}>Details <Text style={styles.fieldRequired}>Required</Text></Text><Text style={styles.fieldHint}>The more useful context you share, the better replies you will get.</Text></View>
+          <View style={styles.fieldHeader}><Text style={styles.fieldLabel}>{t("details")} <Text style={styles.fieldRequired}>{t("required")}</Text></Text><Text style={styles.fieldHint}>{t("postDetailsHint")}</Text></View>
           <TextInput style={[styles.bodyInput, postValidation.body && styles.fieldInputInvalid]} value={form.body} onChangeText={(body) => updatePostTextField("body", body)} multiline maxLength={3000} textAlignVertical="top" placeholder={fieldExamples.body} placeholderTextColor={theme.colors.muted} accessibilityLabel="Post details" accessibilityHint={postValidation.body || "Use at least 12 characters."} />
           {postValidation.body ? <Text style={styles.fieldError}>{postValidation.body}</Text> : null}
         </View>
         <View style={styles.counter}><Text style={styles.counterText}>{form.body.length}/3000</Text></View>
         <View style={[styles.attachmentPanel, { backgroundColor: theme.colors.panel, borderColor: theme.colors.line }]}>
-          <View><Text style={styles.attachmentTitle}>Add to your post <Text style={styles.attachmentOptional}>Optional</Text></Text><Text style={styles.attachmentHint}>Add up to 4 photos, or combine photos with one video.</Text></View>
-          <TextInput style={styles.input} value={form.linkUrl} onChangeText={(linkUrl) => setForm((current) => ({ ...current, linkUrl }))} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="🔗 Paste a website link (optional)" placeholderTextColor={theme.colors.muted} />
+          <View><Text style={styles.attachmentTitle}>{t("addPhotosOrVideo")} <Text style={styles.attachmentOptional}>{t("optional")}</Text></Text><Text style={styles.attachmentHint}>{t("choosePhotosOrVideo")}</Text></View>
+          <TextInput style={styles.input} value={form.linkUrl} onChangeText={(linkUrl) => setForm((current) => ({ ...current, linkUrl }))} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder={language === "te" ? "🔗 వెబ్‌సైట్ లింక్ పెట్టండి (ఐచ్చికం)" : "🔗 Paste a website link (optional)"} placeholderTextColor={theme.colors.muted} />
           {composerLinkPreviewUrl ? <View style={styles.composerLinkPreview}>
             <View style={styles.composerLinkPreviewHead}>
               <View><Text style={styles.composerLinkPreviewTitle}>Link preview</Text><Text style={styles.composerLinkPreviewHint}>{composerLinkIsFromField ? "This is how your link will appear" : "Link found in your post details"}</Text></View>
@@ -3835,15 +3974,15 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
             <SharedLinkCard url={composerLinkPreviewUrl} />
           </View> : null}
           {form.media.length ? <ScrollView horizontal contentContainerStyle={styles.imageRow}>{form.media.map((item, index) => <TouchableOpacity key={`${item.url.slice(0, 24)}-${index}`} onPress={() => setForm((current) => ({ ...current, media: current.media.filter((_, target) => target !== index) }))}>{item.type === "VIDEO" ? <View style={styles.previewVideo}><Text style={styles.previewVideoIcon}>▶</Text><Text style={styles.previewVideoText}>Video</Text></View> : <Image source={{ uri: absoluteUrl(item.url) }} style={styles.previewImage} />}<View style={styles.removeImage}><Text style={styles.removeImageText}>×</Text></View></TouchableOpacity>)}</ScrollView> : null}
-          <TouchableOpacity style={[styles.addPhoto, publishing && { opacity: 0.6 }]} onPress={publishing ? undefined : chooseCommunityAttachment} disabled={publishing} accessibilityRole="button" accessibilityLabel="Add photos or video" accessibilityState={{ disabled: publishing }}><Text style={styles.addPhotoIcon}>▣</Text><View style={styles.addPhotoCopy}><Text style={styles.addPhotoTitle}>Add photos or video</Text><Text style={styles.addPhotoBody}>{videoUploadProgress !== null ? `${videoUploadPath === "preparing" ? "Making video color compatible" : videoUploadPath === "direct-r2" ? "Uploading directly to secure storage" : videoUploadPath === "relay" ? "Uploading through FairFares" : "Preparing direct upload"} · ${Math.round(videoUploadProgress * 100)}%` : form.media.some((item) => item.pendingVideo) ? "Video ready · uploads when you post" : form.media.length ? `${form.media.length} of 4 selected · One video max · Tap an attachment to remove it` : "Choose up to 4 photos or one video"}</Text></View><Text style={styles.addPhotoChevron}>›</Text></TouchableOpacity>
+          <TouchableOpacity style={[styles.addPhoto, publishing && { opacity: 0.6 }]} onPress={publishing ? undefined : chooseCommunityAttachment} disabled={publishing} accessibilityRole="button" accessibilityLabel="Add photos or video" accessibilityState={{ disabled: publishing }}><Text style={styles.addPhotoIcon}>▣</Text><View style={styles.addPhotoCopy}><Text style={styles.addPhotoTitle}>{t("addPhotosOrVideo")}</Text><Text style={styles.addPhotoBody}>{videoUploadProgress !== null ? `${language === "te" ? "అప్‌లోడ్ అవుతోంది" : "Uploading"} · ${Math.round(videoUploadProgress * 100)}%` : form.media.some((item) => item.pendingVideo) ? (language === "te" ? "వీడియో రెడీ · పోస్ట్ చేసేటప్పుడు అప్‌లోడ్ అవుతుంది" : "Video ready · uploads when you post") : form.media.length ? (language === "te" ? `${form.media.length}/4 ఎంచుకున్నారు · ఒక వీడియో మాత్రమే · తీసేయడానికి ట్యాప్ చేయండి` : `${form.media.length} of 4 selected · One video max · Tap an attachment to remove it`) : t("choosePhotosOrVideo")}</Text></View><Text style={styles.addPhotoChevron}>›</Text></TouchableOpacity>
           {videoUploadProgress !== null ? <View style={{ height: 7, borderRadius: 999, overflow: "hidden", backgroundColor: isLight ? "#bbf7d0" : "#285f47" }}><View style={{ width: `${Math.max(2, Math.round(videoUploadProgress * 100))}%`, height: "100%", borderRadius: 999, backgroundColor: theme.colors.brand }} /></View> : null}
         </View>
         <View style={styles.fieldGroup}>
-          <View style={styles.fieldHeader}><Text style={styles.fieldLabel}>Location or area <Text style={styles.fieldOptional}>Optional</Text></Text><Text style={styles.fieldHint}>This helps nearby members find your post.</Text></View>
-          <TextInput style={styles.input} value={form.area} onChangeText={(area) => setForm((current) => ({ ...current, area }))} placeholder={`Example: Near downtown · ${city}`} placeholderTextColor={theme.colors.muted} />
+          <View style={styles.fieldHeader}><Text style={styles.fieldLabel}>{t("locationOrArea")} <Text style={styles.fieldOptional}>{t("optional")}</Text></Text><Text style={styles.fieldHint}>{t("nearbyMembersHint")}</Text></View>
+          <TextInput style={styles.input} value={form.area} onChangeText={(area) => setForm((current) => ({ ...current, area }))} placeholder={language === "te" ? `ఉదాహరణ: సిటీ సెంటర్ దగ్గర · ${city}` : `Example: Near downtown · ${city}`} placeholderTextColor={theme.colors.muted} />
         </View>
-        {groupOptions.length ? <><Text style={styles.formLabel}>Audience</Text><ScrollView horizontal showsHorizontalScrollIndicator={false}><TouchableOpacity style={[styles.chip, !form.communityId && styles.chipActive]} onPress={() => setForm((current) => ({ ...current, communityId: "" }))}><Text style={[styles.chipText, !form.communityId && styles.chipTextActive]}>Everyone</Text></TouchableOpacity>{groupOptions.map((group) => <TouchableOpacity key={group.id} style={[styles.chip, form.communityId === group.id && styles.chipActive]} onPress={() => setForm((current) => ({ ...current, communityId: group.id }))}><Text style={[styles.chipText, form.communityId === group.id && styles.chipTextActive]}>{group.name}</Text></TouchableOpacity>)}</ScrollView></> : null}
-        <Text style={[styles.safety, { backgroundColor: theme.colors.panel2 }]}>Keep personal phone numbers, exact home addresses, and sensitive documents out of public posts.</Text>
+        {groupOptions.length ? <><Text style={styles.formLabel}>{t("audience")}</Text><ScrollView horizontal showsHorizontalScrollIndicator={false}><TouchableOpacity style={[styles.chip, !form.communityId && styles.chipActive]} onPress={() => setForm((current) => ({ ...current, communityId: "" }))}><Text style={[styles.chipText, !form.communityId && styles.chipTextActive]}>{t("everyone")}</Text></TouchableOpacity>{groupOptions.map((group) => <TouchableOpacity key={group.id} style={[styles.chip, form.communityId === group.id && styles.chipActive]} onPress={() => setForm((current) => ({ ...current, communityId: group.id }))}><Text style={[styles.chipText, form.communityId === group.id && styles.chipTextActive]}>{group.name}</Text></TouchableOpacity>)}</ScrollView></> : null}
+        <Text style={[styles.safety, { backgroundColor: theme.colors.panel2 }]}>{language === "te" ? "పబ్లిక్ పోస్టుల్లో వ్యక్తిగత ఫోన్ నంబర్లు, పూర్తి ఇంటి అడ్రస్‌లు, సెన్సిటివ్ డాక్యుమెంట్స్ పెట్టొద్దు." : "Keep personal phone numbers, exact home addresses, and sensitive documents out of public posts."}</Text>
       </ScrollView></View>
     </Modal>
 
@@ -3981,28 +4120,60 @@ const styles = StyleSheet.create({
   affiliationPromptSkipButton: { alignSelf: "flex-end", minHeight: 24, justifyContent: "center", paddingHorizontal: 3, zIndex: 1 },
   affiliationPromptSkip: { color: "#5d6866", fontSize: 13, fontWeight: "800", textDecorationLine: "underline" },
   peopleSuggestions: { position: "relative", overflow: "hidden", marginTop: 12, marginBottom: 3, borderRadius: 24, borderWidth: 1, borderColor: "rgba(109, 151, 255, 0.30)", backgroundColor: "#f9fbff", paddingVertical: 12, shadowColor: "#6f8cc7", shadowOpacity: 0.16, shadowRadius: 16, shadowOffset: { width: 0, height: 7 }, elevation: 4 },
-  peopleDiscoveryTeaser: { marginTop: 8, borderRadius: 18, borderWidth: 1, borderColor: "#4e5853", backgroundColor: "#101111", overflow: "hidden", paddingHorizontal: 16, paddingTop: 13, paddingBottom: 7, shadowColor: "#000", shadowOpacity: .24, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 4 },
+  peopleDiscoveryTeaser: { marginTop: 8, borderRadius: 18, borderWidth: 1, borderColor: "#4e5853", backgroundColor: "#101111", overflow: "hidden", paddingHorizontal: 16, paddingTop: 10, paddingBottom: 3, shadowColor: "#000", shadowOpacity: .24, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 4 },
+  kamareddyRideNotice: { minHeight: 174, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 12 },
+  kamareddyRideTop: { minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14 },
+  kamareddyRideCarImage: { width: 58, height: 48, flexShrink: 0 },
+  kamareddyRideCopy: { flex: 1, minWidth: 0 },
+  kamareddyRideTitle: { color: "#f2f5f3", fontSize: 20, lineHeight: 25, letterSpacing: -.35, fontWeight: "800" },
+  kamareddyRideSubtitle: { color: "#aeb8b3", fontSize: 14, lineHeight: 19, fontWeight: "500", marginTop: 2 },
+  kamareddyRideNext: { width: 37, height: 37, marginLeft: 4, alignItems: "center", justifyContent: "center", borderRadius: 19, backgroundColor: "rgba(112,219,178,.10)" },
+  kamareddyRideNextText: { color: "#72dbb2", fontSize: 28, lineHeight: 29, fontWeight: "500", marginTop: -2 },
+  kamareddyRideGrid: { gap: 7, marginTop: 11 },
+  kamareddyRideRouteRow: { flexDirection: "row", alignItems: "center" },
+  kamareddyRideRoute: { flex: 1, minWidth: 0, minHeight: 22, justifyContent: "center", paddingRight: 8 },
+  kamareddyRideRouteLabel: { color: "#c4efda", fontSize: 13, lineHeight: 18, fontWeight: "700" },
+  kamareddyRideBottom: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 11 },
+  kamareddyRideFooter: { flex: 1, minWidth: 0, color: "#aeb8b3", fontSize: 14, lineHeight: 20, letterSpacing: -.05, fontWeight: "500" },
+  kamareddyRideCta: { minHeight: 34, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, borderRadius: 17, backgroundColor: "rgba(112,219,178,.12)", paddingHorizontal: 11 },
+  kamareddyRideCtaText: { color: "#72dbb2", fontSize: 12, lineHeight: 16, fontWeight: "800" },
+  kamareddyRideCtaArrow: { color: "#72dbb2", fontSize: 19, lineHeight: 20, fontWeight: "700", marginTop: -1 },
+  kamareddyRideDots: { height: 8, marginTop: 7, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5 },
+  kamareddyRideDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: "#52605a" },
+  kamareddyRideDotActive: { width: 13, backgroundColor: "#72dbb2" },
+  kamareddyNotice: { minHeight: 78, marginTop: 10, borderRadius: 18, borderWidth: 1, borderColor: "rgba(255,255,255,.12)", backgroundColor: "#181a19", overflow: "hidden", flexDirection: "row", alignItems: "center", paddingHorizontal: 16, shadowColor: "#000", shadowOpacity: .22, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 4 },
+  kamareddyNoticeLight: { backgroundColor: "#ffffff", borderColor: "rgba(15,23,42,.10)", shadowColor: "#101828", shadowOpacity: .10 },
+  kamareddyNoticeAccent: { position: "absolute", left: 0, top: 0, bottom: 0, width: 4, backgroundColor: "#ff8b19" },
+  kamareddyNoticeCopy: { flex: 1, minWidth: 0, paddingLeft: 2 },
+  kamareddyNoticeEyebrow: { color: "#ef9e3c", fontSize: 9, lineHeight: 13, letterSpacing: 1.25, fontWeight: "900" },
+  kamareddyNoticeTitle: { color: "#f4f7f5", fontSize: 18, lineHeight: 23, fontWeight: "800", marginTop: 2 },
+  kamareddyNoticeTitleLight: { color: "#151719" },
+  kamareddyNoticeBody: { color: "#aeb8b3", fontSize: 12, lineHeight: 16, fontWeight: "600", marginTop: 2 },
+  kamareddyNoticeBodyLight: { color: "#66726c" },
+  kamareddyNoticeMark: { fontSize: 28, marginLeft: 14 },
   peopleDiscoverySheen: { ...StyleSheet.absoluteFillObject, flexDirection: "row" },
   peopleDiscoverySheenStop: { flex: 1, height: "100%" },
-  peopleDiscoveryIntro: { minHeight: 96, flexDirection: "row", alignItems: "flex-start" },
+  peopleDiscoveryIntro: { minHeight: 78, flexDirection: "row", alignItems: "flex-start" },
   peopleDiscoveryCopy: { flex: 1, minWidth: 0, paddingRight: 8 },
   peopleDiscoveryCardEyebrow: { color: "#b7c9c0", fontSize: 10, lineHeight: 14, letterSpacing: .45, fontWeight: "600" },
-  peopleDiscoveryHeading: { color: "#f6f7f6", fontSize: 20, lineHeight: 25, letterSpacing: -.35, fontWeight: "700", marginTop: 8 },
-  peopleDiscoveryDescription: { color: "#b9c1bd", fontSize: 12, lineHeight: 16, fontWeight: "400", marginTop: 6 },
+  peopleDiscoveryHeading: { color: "#f6f7f6", fontSize: 20, lineHeight: 24, letterSpacing: -.35, fontWeight: "700", marginTop: 5 },
+  peopleDiscoveryDescription: { color: "#b9c1bd", fontSize: 12, lineHeight: 15, fontWeight: "400", marginTop: 3 },
   peopleDiscoveryReason: { position: "absolute", right: 36, top: 9, width: 260, alignItems: "flex-end", gap: 3 },
   peopleDiscoveryReasonPill: { maxWidth: "100%", borderRadius: 999, backgroundColor: "#0a684d", paddingHorizontal: 8, paddingVertical: 3 },
   peopleDiscoveryReasonText: { color: "#effaf4", fontSize: 9, lineHeight: 12, fontWeight: "800" },
-  peopleDiscoveryMapArt: { width: 92, height: 88, marginTop: 0, marginRight: -15, position: "relative", alignItems: "center", justifyContent: "center" },
+  peopleDiscoveryMapArt: { width: 78, height: 72, marginTop: -1, marginRight: -12, position: "relative", alignItems: "center", justifyContent: "center" },
   peopleDiscoveryMapPerson: { position: "absolute", zIndex: 2, width: 27, height: 27, borderRadius: 14, borderWidth: 1.5, borderColor: "#dff4e9", backgroundColor: "#afd8c6", shadowColor: "#000", shadowOpacity: .20, shadowRadius: 3, shadowOffset: { width: 0, height: 1 }, elevation: 2 },
   peopleDiscoveryMapPerson0: { right: -18, top: 3, zIndex: 3, width: 56, height: 56, borderRadius: 28 },
   peopleDiscoveryMapPerson1: { left: 19, top: 47, zIndex: 2, width: 32, height: 32, borderRadius: 16 },
   peopleDiscoveryMapPersonImage: { borderRadius: 999 },
   peopleDiscoveryMapPersonInitials: { color: "#155940", fontSize: 10, lineHeight: 28, fontWeight: "900", textAlign: "center" },
   peopleDiscoveryDivider: { height: StyleSheet.hairlineWidth, backgroundColor: "#4a5650", marginTop: 3 },
-  peopleDiscoveryAction: { minHeight: 46, flexDirection: "row", alignItems: "center" },
+  peopleDiscoveryAction: { minHeight: 40, flexDirection: "row", alignItems: "center" },
   peopleDiscoveryActionIcon: { color: "#bcebd8", fontSize: 23, lineHeight: 24, marginRight: 11 },
   peopleDiscoveryActionText: { flex: 1, color: "#eff3f1", fontSize: 17, lineHeight: 22, fontWeight: "600" },
   peopleDiscoveryActionArrow: { color: "#eff3f1", fontSize: 30, lineHeight: 30, fontWeight: "300", marginTop: -2 },
+  peopleDiscoveryRideRoutes: { paddingVertical: 6, gap: 3 },
+  peopleDiscoveryRideFallback: { color: "#aeb8b3", fontSize: 13, lineHeight: 18, fontWeight: "600", paddingVertical: 10 },
   peopleDiscoveryTeaserLight: { backgroundColor: "#f8fbff", borderColor: "#cfdbff" },
   peopleDiscoveryTeaserDark: { backgroundColor: "#151515", borderColor: "rgba(255,255,255,.10)", shadowColor: "#000000", shadowOpacity: .28, shadowRadius: 14, shadowOffset: { width: 0, height: 7 }, elevation: 4 },
   peopleDiscoveryTeaserTop: { minHeight: 50, flexDirection: "row", alignItems: "center", gap: 20 },
@@ -4312,7 +4483,7 @@ const styles = StyleSheet.create({
   inlineCommunities: { marginVertical: 10, paddingVertical: 16, gap: 9, borderRadius: 19, borderWidth: 1, borderColor: "rgba(255,255,255,.09)", backgroundColor: "#181818", shadowColor: "#000", shadowOpacity: .28, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 5, overflow: "hidden" }, inlineCommunityHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16 }, inlineCommunityEyebrow: { color: theme.colors.brand, fontSize: 9, fontWeight: "900", letterSpacing: .8 }, inlineCommunityTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "900", marginTop: 2 }, inlineCommunitySwipe: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, minHeight: 31, borderRadius: 999, backgroundColor: "#242424" }, inlineCommunitySwipeText: { color: theme.colors.muted, fontSize: 10, fontWeight: "800" }, inlineCommunitySwipeArrow: { color: theme.colors.brand, fontSize: 20, fontWeight: "900", marginTop: -1 }, inlineCommunityBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, paddingHorizontal: 16 }, inlineCommunityRail: { paddingHorizontal: 16, gap: 10 }, inlineCommunityCard: { width: 140, minHeight: 170, padding: 11, borderRadius: 15, borderWidth: 1, borderColor: "rgba(255,255,255,.07)", backgroundColor: "#242424", alignItems: "center", shadowColor: "#000", shadowOpacity: .24, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 3 }, inlineCommunityPhoto: { width: 54, height: 54, borderRadius: 27, marginBottom: 7, backgroundColor: "#171717" }, inlineCommunityPhotoImage: { borderRadius: 27 }, inlineCommunityPhotoGlyph: { fontSize: 25 }, inlineCommunityName: { color: theme.colors.text, fontSize: 12, lineHeight: 14, fontWeight: "900", minHeight: 28, textAlign: "center" }, inlineCommunityMeta: { color: theme.colors.muted, fontSize: 9, marginTop: 2, maxWidth: "100%" }, inlineCommunityMembers: { color: theme.colors.muted, fontSize: 9, fontWeight: "700", marginTop: 2, marginBottom: 7 }, inlineJoinButton: { width: "100%", minHeight: 31, alignItems: "center", justifyContent: "center", borderRadius: 999, backgroundColor: theme.colors.brand, paddingHorizontal: 11 }, inlineJoinedButton: { borderWidth: 1, borderColor: "rgba(255,255,255,.10)", backgroundColor: "#181818" }, inlineJoinText: { color: "#06291e", fontSize: 11, fontWeight: "900" }, inlineJoinedText: { color: theme.colors.text },
   hero: { minHeight: 136, gap: 11, padding: 16, paddingTop: 23, backgroundColor: "#071e1b", borderWidth: 1, borderColor: "#17604e", borderRadius: 28, overflow: "hidden" }, heroTop: { width: "100%", flexDirection: "row", alignItems: "center", gap: 12 }, heroMark: { width: 92, height: 70, justifyContent: "center" }, askBadge: { width: 82, height: 55, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: "#ef3e42", transform: [{ rotate: "-5deg" }], shadowColor: "#000", shadowOpacity: .25, shadowRadius: 5, shadowOffset: { width: 0, height: 3 } }, askBadgeText: { color: "#fff", fontSize: 29, fontStyle: "italic", fontWeight: "900" }, chatBubbles: { position: "absolute", right: 0, top: -5 }, chatBubbleBlue: { color: "#e8fff7", backgroundColor: "#16a878", borderRadius: 14, overflow: "hidden", paddingHorizontal: 8, paddingVertical: 3, fontSize: 9 }, chatBubbleGold: { alignSelf: "flex-end", marginTop: -1, color: "#fff7d1", backgroundColor: "#f0a800", borderRadius: 9, overflow: "hidden", paddingHorizontal: 5, fontSize: 7 }, heroCopy: { flex: 1 }, communityTag: { alignSelf: "flex-start", minWidth: 150, height: 43, flexDirection: "row", alignItems: "center", justifyContent: "center", paddingHorizontal: 13, backgroundColor: "#fff5cf", borderWidth: 2, borderColor: "#e9aa20", borderRadius: 10, transform: [{ rotate: "-2deg" }], shadowColor: "#000", shadowOpacity: .22, shadowRadius: 4, shadowOffset: { width: 0, height: 2 } }, communityTagTail: { position: "absolute", left: -5, bottom: -4, width: 12, height: 12, backgroundColor: "#fff5cf", borderLeftWidth: 2, borderBottomWidth: 2, borderColor: "#e9aa20", transform: [{ rotate: "-20deg" }] }, communityTagDot: { position: "absolute", right: 6, color: "#e9aa20", fontSize: 7 }, heroCommunity: { color: "#082b62", fontSize: 24, lineHeight: 30, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -0.4 }, eyebrow: { ...theme.typography.eyebrow, color: "#72d9ae" }, title: { color: "#fff", fontSize: 31, lineHeight: 36, fontWeight: "800" }, subtitle: { width: "100%", color: "#f2faf7", fontSize: 14, lineHeight: 20, marginTop: 2, paddingHorizontal: 4 }, askButton: { backgroundColor: theme.colors.brand, borderRadius: 999, paddingHorizontal: 14, minHeight: 38, justifyContent: "center" }, askButtonText: { color: "#06291e", fontWeight: "800", fontSize: 14 },
   heroPosterFrame: { width: "100%", height: 78, alignItems: "center", justifyContent: "center" }, heroPoster: { width: "58%", height: 68 },
-  pullRentalPromo: { position: "absolute", left: 22, right: 22, zIndex: 3, alignItems: "center", justifyContent: "center", paddingTop: 3 }, pullRentalPromoScript: { color: "rgba(247,255,252,.88)", fontSize: 38, lineHeight: 42, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -1.1, textShadowColor: "rgba(255,255,255,.42)", textShadowRadius: 7, textShadowOffset: { width: 0, height: 1 } }, pullRentalPromoOffer: { color: "rgba(222,255,241,.88)", fontSize: 14, lineHeight: 18, fontWeight: "900", letterSpacing: .35, marginTop: -4, textShadowColor: "rgba(19,187,132,.70)", textShadowRadius: 9, textShadowOffset: { width: 0, height: 2 } }, pullRentalPromoTerms: { color: "rgba(220,235,228,.62)", fontSize: 9, lineHeight: 12, fontWeight: "700", marginTop: 1, letterSpacing: .15 },
+  pullRentalPromo: { position: "absolute", left: 22, right: 22, zIndex: 40, elevation: 40, overflow: "visible", alignItems: "center", justifyContent: "center", paddingTop: 3 }, pullRentalPromoTitleRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", overflow: "visible" }, pullRentalPromoScript: { color: "rgba(247,255,252,.88)", fontSize: 38, lineHeight: 46, includeFontPadding: false, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -1.1, textShadowColor: "rgba(255,255,255,.42)", textShadowRadius: 7, textShadowOffset: { width: 0, height: 1 } }, pullRentalPromoOffer: { color: "rgba(222,255,241,.88)", fontSize: 14, lineHeight: 18, includeFontPadding: false, fontWeight: "900", letterSpacing: .35, marginTop: -4, textShadowColor: "rgba(19,187,132,.70)", textShadowRadius: 9, textShadowOffset: { width: 0, height: 2 } }, pullRentalPromoTerms: { color: "rgba(220,235,228,.62)", fontSize: 9, lineHeight: 12, includeFontPadding: false, fontWeight: "700", marginTop: 1, letterSpacing: .15 },
   actionNoticeOverlay: { position: "absolute", left: 0, right: 0, zIndex: 20, alignItems: "center" }, actionNotice: { width: "78%", maxWidth: 310, flexDirection: "row", alignItems: "center", borderRadius: 13, borderWidth: 1, borderColor: "#484c4a", backgroundColor: "#1b1d1c", paddingLeft: 7, paddingRight: 4, overflow: "hidden", shadowColor: "#000", shadowOpacity: .46, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 11 }, actionNoticeLight: { backgroundColor: "#ffffff", borderColor: "#d5e6df" }, actionNoticeDark: { backgroundColor: "#1b1d1c", borderColor: "#484c4a", shadowColor: "#000000" }, actionNoticeTap: { flex: 1, minWidth: 0, height: 40, flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 5 }, actionNoticeIcon: { width: 27, height: 27, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#d9fae9" }, actionNoticeIconText: { color: "#087052", fontSize: 13, lineHeight: 16, fontWeight: "800" }, actionNoticeTitle: { flex: 1, minWidth: 0, color: "#10211c", fontSize: 13, lineHeight: 17, fontWeight: "800" }, actionNoticeClose: { width: 30, height: 38, alignItems: "center", justifyContent: "center" }, actionNoticeCloseText: { color: "#c4cbc7", fontSize: 27, lineHeight: 28, fontWeight: "300" },
   actionNoticeTitleDark: { color: "#edf8f2" }, actionNoticeBodyDark: { color: "#a9bcb4" },
   topicGrid: { flexDirection: "row", alignItems: "stretch", paddingTop: 9, paddingHorizontal: 4, paddingRight: 24, borderBottomWidth: 1, borderBottomColor: theme.colors.line }, topicCard: { minWidth: 94, minHeight: 86, paddingHorizontal: 8, alignItems: "center", justifyContent: "center", backgroundColor: "transparent", borderBottomWidth: 3, borderBottomColor: "transparent" }, topicSelected: { borderBottomColor: theme.colors.soft, transform: [{ scale: 0.98 }] }, topicInlineLabel: { alignItems: "center", justifyContent: "center", gap: 4 }, topicInlineIcon: { fontSize: 34, lineHeight: 38, flexShrink: 0 }, topicImage: { width: 0, height: 0, marginBottom: 0 }, topicTitle: { color: theme.colors.muted, fontWeight: "600", textAlign: "center", letterSpacing: -0.14 }, topicSubtitle: { display: "none" }, tipCard: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 13, borderRadius: 18, paddingHorizontal: 17, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line }, tipIcon: { fontSize: 25 }, tipTitle: { color: theme.colors.text, fontWeight: "700", fontSize: 16 }, tipBody: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, marginTop: 3 }, tipArrow: { color: theme.colors.soft, fontSize: 38, fontWeight: "300" },
@@ -4443,6 +4614,9 @@ const styles = StyleSheet.create({
   relevanceTitleCompact: { fontSize: 17, lineHeight: 21, fontWeight: "700" },
   feedControlsCompact: { minHeight: 46 },
   feedLocationButtonCompact: { minHeight: 46 },
+  languageQuickToggle: { minWidth: 42, height: 32, marginLeft: 8, paddingHorizontal: 8, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: "#252927", borderWidth: 1, borderColor: "rgba(255,255,255,.12)" },
+  languageQuickToggleLight: { backgroundColor: "#ffffff", borderColor: "rgba(15,23,42,.14)" },
+  languageQuickToggleText: { color: theme.colors.brand, fontSize: 12, lineHeight: 15, fontWeight: "900" },
   inlineCommunitiesFeatured: { marginTop: 16, marginBottom: 14, borderColor: "rgba(116, 209, 165, 0.42)", backgroundColor: "#1d211f", shadowOpacity: 0.46, shadowRadius: 20, shadowOffset: { width: 0, height: 10 }, elevation: 8 },
   inlineCommunityCardFeatured: { backgroundColor: "#292c2b", borderColor: "rgba(255,255,255,.13)", shadowOpacity: 0.34, elevation: 5 },
   referralLeads: { marginTop: 2, marginBottom: 14, paddingVertical: 14, gap: 8, borderRadius: 19, borderWidth: 1, borderColor: "rgba(255,255,255,.12)", backgroundColor: "#181a19", shadowColor: "#000", shadowOpacity: .32, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 6 },

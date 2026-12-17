@@ -6,6 +6,7 @@ import { FairFaresUser } from "../types";
 import { AdaptiveGlassView } from "./AdaptiveGlassView";
 import { TactilePressable } from "./TactilePressable";
 import { UserAvatar } from "./UserAvatar";
+import { useLanguage } from "../i18n";
 import {
   BOTTOM_NAV_HORIZONTAL_MARGIN,
   useResponsiveLayout,
@@ -49,6 +50,7 @@ function visibleActiveTab(active: TabKey): VisibleTabKey {
 }
 
 export function BottomTabs({ active, unreadCount, user, onChange, hidden = false, compact = false, appearance }: Props) {
+  const { t } = useLanguage();
   const layout = useResponsiveLayout();
   const systemColorScheme = useColorScheme();
   const colorScheme = appearance || systemColorScheme;
@@ -66,6 +68,14 @@ export function BottomTabs({ active, unreadCount, user, onChange, hidden = false
   if (hidden) return null;
 
   const selected = visibleActiveTab(active);
+  const localizedLabel = (key: VisibleTabKey) => ({
+    home: t("housing"),
+    activity: t("activity"),
+    services: t("services"),
+    community: t("ask"),
+    messenger: t("chitthi"),
+    profile: t("account"),
+  }[key]);
 
   return (
     <>
@@ -92,7 +102,7 @@ export function BottomTabs({ active, unreadCount, user, onChange, hidden = false
           }),
           height: compactMotion.interpolate({
             inputRange: [0, 1],
-            outputRange: [62 + layout.navVisualOverlap, 48 + layout.navVisualOverlap],
+            outputRange: [58 + layout.navVisualOverlap, 46 + layout.navVisualOverlap],
           }),
         },
         layout.isTablet
@@ -120,7 +130,7 @@ export function BottomTabs({ active, unreadCount, user, onChange, hidden = false
             <TactilePressable
               key={item.key}
               accessibilityRole="tab"
-              accessibilityLabel={item.label}
+              accessibilityLabel={localizedLabel(item.key)}
               accessibilityState={{ selected: isSelected }}
               pressScale={item.key === "community" ? 0.93 : 0.96}
               onPress={() => {
@@ -175,7 +185,7 @@ export function BottomTabs({ active, unreadCount, user, onChange, hidden = false
                         item.key !== "messenger" && isSelected && styles.selectedIcon,
                         item.key !== "messenger" && !isSelected && styles.unselectedIcon,
                         item.key === "messenger" && !isSelected && styles.unselectedFullColorIcon,
-                        item.key !== "messenger" && { tintColor: isSelected ? "#1877f2" : colorScheme === "light" ? "#65676b" : "#aaaab0" },
+                        item.key !== "messenger" && { tintColor: isSelected ? "#ffffff" : colorScheme === "light" ? "#65676b" : "#aaaab0" },
                       ]}
                     />
                   )}
@@ -197,7 +207,7 @@ export function BottomTabs({ active, unreadCount, user, onChange, hidden = false
                       marginTop: compactMotion.interpolate({ inputRange: [0, 1], outputRange: [3, 0] }),
                     },
                   ]}
-                >{item.label}</Animated.Text>
+                >{localizedLabel(item.key)}</Animated.Text>
               </Animated.View>
             </TactilePressable>
           );
@@ -296,12 +306,12 @@ const styles = StyleSheet.create({
   },
   selectedItem: {
     borderRadius: 20,
-    backgroundColor: "rgba(37,61,52,0.82)",
+    backgroundColor: "rgba(255,255,255,0.14)",
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: "rgba(38,201,144,0.54)",
-    shadowColor: theme.colors.brand,
-    shadowOpacity: 0.2,
-    shadowRadius: 9,
+    borderColor: "rgba(255,255,255,0.22)",
+    shadowColor: "#ffffff",
+    shadowOpacity: 0.1,
+    shadowRadius: 7,
     shadowOffset: { width: 0, height: 0 },
     elevation: 4,
   },
@@ -337,7 +347,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     textAlign: "center",
   },
-  selectedLabel: { color: theme.colors.brand },
+  selectedLabel: { color: "#ffffff" },
   centerLabel: { color: theme.colors.brand, marginTop: -1 },
   icon: {
     opacity: 1,

@@ -2,23 +2,27 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import "react-native-get-random-values";
 import * as Location from "expo-location";
 import { BlurView } from "expo-blur";
-import { ActivityIndicator, Alert, Image, ImageBackground, ImageSourcePropType, KeyboardAvoidingView, LayoutChangeEvent, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, Image, ImageBackground, ImageSourcePropType, KeyboardAvoidingView, LayoutAnimation, LayoutChangeEvent, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { absoluteAssetUrl, createMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivity, getRideDriverLocation, getRides, getRidePlaceSuggestions, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, respondToRideDispatch, reverseGeocodeRideLocation, rideMapUrl, RidePlaceSuggestion, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
+import { absoluteAssetUrl, createMobileRide, deleteMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivity, getRideDriverLocation, getRides, getRidePlaceSuggestions, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, rateCompletedRide, respondToRideDispatch, reverseGeocodeRideLocation, rideMapUrl, RidePlaceSuggestion, submitRideDriverManualVerification, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
 import { appAssets } from "../assets";
 import { HousingCard } from "../components/HousingCard";
 import { DateTimeField } from "../components/DateTimeField";
 import { EmbeddedRideMap, RideMapPoint } from "../components/RideMap";
 import { SectionHeader } from "../components/SectionHeader";
 import { UserAvatar } from "../components/UserAvatar";
+import { MemberRatingsSheet } from "../components/MemberRatingsSheet";
 import { isLightAppearance, theme } from "../theme";
 import { useResponsiveLayout } from "../utils/layout";
 import { avatarInitials } from "../utils/text";
+import { formatRideDistance } from "../utils/rideDistance";
 import { BootstrapPayload, Car, HousingPost, RentalCarListingInput, RentalQuote, RentalSearchInput, RideInput, RidePost, RideType } from "../types";
 import { mapDirectionsUrl, mapSearchUrl, nativeMapProviderName } from "../utils/maps";
 import { shareCarpoolListing } from "../utils/listingShare";
 import { deviceAddressCityLabel, explicitUsState, locationCountryCodeFromLabel } from "../utils/locationRegion";
 import { requestUserLocationPermission } from "../utils/locationPermission";
+import { pickCompressedImages, takeCompressedCameraImage } from "../utils/imageUpload";
+import { useLanguage } from "../i18n";
 
 type Props = {
   data: BootstrapPayload | null;
@@ -387,6 +391,29 @@ function isoDateFromNow(days: number) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
+function localIsoDate(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function estimatedRideRouteKilometers(
+  originLat: number | null | undefined,
+  originLng: number | null | undefined,
+  destinationLat: number | null | undefined,
+  destinationLng: number | null | undefined,
+) {
+  if (![originLat, originLng, destinationLat, destinationLng].every((value) => typeof value === "number" && Number.isFinite(value))) return null;
+  const toRadians = (value: number) => (value * Math.PI) / 180;
+  const latitudeDelta = toRadians((destinationLat as number) - (originLat as number));
+  const longitudeDelta = toRadians((destinationLng as number) - (originLng as number));
+  const startLatitude = toRadians(originLat as number);
+  const endLatitude = toRadians(destinationLat as number);
+  const arc = Math.min(1, Math.sin(latitudeDelta / 2) ** 2 + Math.cos(startLatitude) * Math.cos(endLatitude) * Math.sin(longitudeDelta / 2) ** 2);
+  const straightLineKm = 6371 * 2 * Math.atan2(Math.sqrt(arc), Math.sqrt(1 - arc));
+  // A light road-distance multiplier is used until live turn-by-turn routing
+  // is needed. The UI calls this an estimate and always leaves the final fare editable.
+  return Math.max(1, Math.round(straightLineKm * 1.22));
+}
+
 function addDays(dateText: string, days: number) {
   const date = new Date(`${dateText}T00:00:00`);
   date.setDate(date.getDate() + days);
@@ -572,7 +599,12 @@ const initialRideForm: RideInput = {
   departureFlexMinutes: "30",
   contributionPerSeat: "",
   approvalRequired: true,
+  roundTrip: false,
+  returnDate: isoDateFromNow(1),
+  returnTime: "5:00 PM",
+  recurrenceDates: [],
   vehicleMakeModel: "",
+  vehicleModel: "",
   vehicleYear: "",
   vehicleColor: "",
   licensePlate: "",
@@ -641,6 +673,7 @@ export function HousingScreen({
   showSearchResults = true,
   isSearchRefreshing = false
 }: Props) {
+  const { language, t } = useLanguage();
   const isLight = isLightAppearance(useColorScheme());
   const safeAreaInsets = useSafeAreaInsets();
   const [mode, setMode] = useState<"housing" | "ride" | "cheapCars">("housing");
@@ -665,10 +698,6 @@ export function HousingScreen({
   const [searchPhraseIndex, setSearchPhraseIndex] = useState(0);
   const [quickLinkWordIndex, setQuickLinkWordIndex] = useState(0);
   const [quickLinkLetterCount, setQuickLinkLetterCount] = useState(1);
-  const [exportsInterestBusy, setExportsInterestBusy] = useState(false);
-  const [exportsInterestSent, setExportsInterestSent] = useState(false);
-  const [exportsInterestError, setExportsInterestError] = useState("");
-  const [exportsInfoOpen, setExportsInfoOpen] = useState(false);
   const [cityExperienceRating, setCityExperienceRating] = useState(0);
   const [cityExperienceText, setCityExperienceText] = useState("");
   const [cityExperienceBusy, setCityExperienceBusy] = useState(false);
@@ -689,6 +718,14 @@ export function HousingScreen({
   const [rentalOwnerCars, setRentalOwnerCars] = useState<Car[]>([]);
   const [rentalListingDraft, setRentalListingDraft] = useState<RentalCarListingInput>(initialRentalListingDraft);
   const [rideForm, setRideForm] = useState<RideInput>(initialRideForm);
+  const [rideTimeFlexible, setRideTimeFlexible] = useState(true);
+  const [rideListingSetupOpen, setRideListingSetupOpen] = useState(false);
+  const [rideListingDetailsStep, setRideListingDetailsStep] = useState<1 | 2 | 3 | 4>(1);
+  const [rideRepeatCalendarOpen, setRideRepeatCalendarOpen] = useState(false);
+  const [rideDriverLicenseImage, setRideDriverLicenseImage] = useState("");
+  const [rideDriverSelfieImage, setRideDriverSelfieImage] = useState("");
+  const [rideDriverVerificationSubmitted, setRideDriverVerificationSubmitted] = useState(false);
+  const [rideDriverVerificationBusy, setRideDriverVerificationBusy] = useState(false);
   const [rideRows, setRideRows] = useState<RidePost[]>([]);
   const [rideActivityRows, setRideActivityRows] = useState<RidePost[]>([]);
   const [driverLocationByRideId, setDriverLocationByRideId] = useState<Record<string, DriverLocationStatus>>({});
@@ -711,11 +748,13 @@ export function HousingScreen({
   const currentRideLocationRequestRef = useRef<Promise<CurrentRideLocation | null> | null>(null);
   const [currentRideLocationError, setCurrentRideLocationError] = useState("");
   const [selectedRideChoice, setSelectedRideChoice] = useState("");
+  const [rideRatingDetailsTarget, setRideRatingDetailsTarget] = useState<{ id: number; name: string } | null>(null);
   const [selectedRideService, setSelectedRideService] = useState<"scheduled" | "general" | "carpool">("carpool");
   const [rideRequestStatus, setRideRequestStatus] = useState("");
   const [savedUnmatchedRideId, setSavedUnmatchedRideId] = useState("");
   const [rideOwnerOpen, setRideOwnerOpen] = useState(false);
   const [rideOwnerRequestsAfterListing, setRideOwnerRequestsAfterListing] = useState(false);
+  const [rideOwnerStatusFilter, setRideOwnerStatusFilter] = useState<(typeof rideOwnerRequestStates)[number]>("Listed");
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
   const layout = useResponsiveLayout();
   const compactHousingHome = viewportWidth < 560;
@@ -735,6 +774,10 @@ export function HousingScreen({
   const rideAutoOriginRef = useRef("");
   const selectedRideSuggestionRef = useRef("");
   const selectedRideLabelsRef = useRef({ origin: "", destination: "" });
+  // iOS can deliver one late autocorrect update immediately after a member
+  // taps a place suggestion. Keep that stale keystroke from replacing the
+  // selected place and clearing its coordinates.
+  const rideSuggestionSelectionGuardRef = useRef<{ field: "origin" | "destination"; label: string; until: number } | null>(null);
   const lastRideOwnerOpenTokenRef = useRef(0);
   const rideEditorRequestRef = useRef(0);
   const rideOwnerLocationSubscription = useRef<Location.LocationSubscription | null>(null);
@@ -861,6 +904,9 @@ export function HousingScreen({
     setRideBusy(false);
     setRidePlanBusy(false);
     setRideEditorLoading(false);
+    setRideDriverLicenseImage("");
+    setRideDriverSelfieImage("");
+    setRideDriverVerificationSubmitted(false);
     setRideRequestStatus("");
     setRideOwnerOpen(false);
     setMode("ride");
@@ -878,6 +924,7 @@ export function HousingScreen({
       pickupTime: linkedCarpoolRide.pickupTime,
       rideType: "CARPOOL_REQUEST"
     });
+    setRideTimeFlexible(true);
     setSelectedRideChoice(`offer:${linkedCarpoolRide.id}`);
     setRidePlannerStage("choices");
     setRidePlannerOpen(true);
@@ -892,24 +939,6 @@ export function HousingScreen({
   const distanceReference = selectedLocationText.includes("·")
     ? selectedLocationText.split("·").pop()?.trim()
     : selectedLocationText || data?.location.city || "";
-
-  async function showExportsInterest() {
-    setExportsInfoOpen(true);
-    if (exportsInterestSent) {
-      return;
-    }
-    if (exportsInterestBusy) return;
-    setExportsInterestError("");
-    setExportsInterestBusy(true);
-    try {
-      await submitAppFeedback(5, "Interested in FairFares Exports & Imports service.", "mobile-home-exports-imports");
-      setExportsInterestSent(true);
-    } catch (error) {
-      setExportsInterestError(error instanceof Error ? error.message : "Please try again.");
-    } finally {
-      setExportsInterestBusy(false);
-    }
-  }
 
   async function shareCityExperience() {
     if (!data?.user) {
@@ -956,7 +985,10 @@ export function HousingScreen({
         : housingSearchPhrases;
   const activeSearchPhrase = activeSearchPhrases[searchPhraseIndex % activeSearchPhrases.length] || activeSearchPhrases[0];
   const searchBarText = activeSearchPhrase;
-  const currentQuickLinkWord = quickLinkWords[quickLinkWordIndex % quickLinkWords.length] || quickLinkWords[0];
+  const quickLinkDisplayWords = language === "te"
+    ? ["రైడ్స్", "రెంటల్స్", "రూమ్‌మేట్స్", "కార్ షేర్"]
+    : quickLinkWords;
+  const currentQuickLinkWord = quickLinkDisplayWords[quickLinkWordIndex % quickLinkDisplayWords.length] || quickLinkDisplayWords[0];
   const quickLinkAnimatedWord = currentQuickLinkWord.slice(0, quickLinkLetterCount);
   const locationScopedPosts = useMemo(() => {
     if (!hasExactLocationSearch) return posts;
@@ -1304,7 +1336,12 @@ export function HousingScreen({
           departureFlexMinutes: String(ride.departureFlexMinutes || 0),
           contributionPerSeat: String(ride.contributionPerSeat || 0),
           approvalRequired: ride.approvalRequired,
-          vehicleMakeModel: ride.vehicleMakeModel || "",
+          roundTrip: false,
+          returnDate: ride.pickupDate || ride.startDate || isoDateFromNow(1),
+          returnTime: "5:00 PM",
+          recurrenceDates: [],
+          vehicleMakeModel: (ride.vehicleMakeModel || "").trim().split(/\s+/)[0] || "",
+          vehicleModel: (ride.vehicleMakeModel || "").trim().split(/\s+/).slice(1).join(" "),
           vehicleYear: ride.vehicleYear || "",
           vehicleColor: ride.vehicleColor || "",
           licensePlate: ride.licensePlate || "",
@@ -1315,6 +1352,9 @@ export function HousingScreen({
         setMode("ride");
         setSelectedRideService("carpool");
         setRidePlannerStage("plan");
+        setRideListingSetupOpen(false);
+        setRideListingDetailsStep(1);
+        setRideRepeatCalendarOpen(false);
         setRidePlannerOpen(true);
         onBottomTabsHiddenChange?.(true);
       }).catch((error) => {
@@ -1511,7 +1551,9 @@ export function HousingScreen({
   }
 
   function openRidePlanner() {
-    const initialOrigin = rideResolvedPickup;
+    // A previously selected city is useful for discovery, but it is not the
+    // rider's pickup address. Start blank until device location is resolved.
+    const initialOrigin = currentRideLocation?.label || "";
     rideAutoOriginRef.current = initialOrigin;
     ridePlanSubmittingRef.current = false;
     rideEditorRequestRef.current += 1;
@@ -1524,6 +1566,9 @@ export function HousingScreen({
     setRideEditorLoading(false);
     setMode("ride");
     setRidePlannerStage("plan");
+    setRideListingSetupOpen(false);
+    setRideListingDetailsStep(1);
+    setRideRepeatCalendarOpen(false);
     setRideFocusedField("destination");
     setRideRequestStatus("");
     setSelectedRideChoice("");
@@ -1584,6 +1629,7 @@ export function HousingScreen({
     }
     setMode("ride");
     setRideOwnerRequestsAfterListing(false);
+    setRideOwnerStatusFilter(rideOwnerOpenTarget === "listings" ? "Listed" : "Request");
     setRideOwnerOpen(true);
     onBottomTabsHiddenChange?.(true);
     void refreshRideActivity();
@@ -1625,6 +1671,9 @@ export function HousingScreen({
     setRideOwnerOpen(false);
     setSelectedRideService(offerSurface.key);
     setRidePlannerStage("plan");
+    setRideListingSetupOpen(false);
+    setRideListingDetailsStep(1);
+    setRideRepeatCalendarOpen(false);
     setRideFocusedField("destination");
     setRideRequestStatus("");
     setSelectedRideChoice("");
@@ -1663,6 +1712,11 @@ export function HousingScreen({
     const hasCoordinates = hasRideCoordinates(place.lat, place.lng);
     selectedRideSuggestionRef.current = place.label;
     selectedRideLabelsRef.current[selectedField] = place.label;
+    rideSuggestionSelectionGuardRef.current = {
+      field: selectedField,
+      label: place.label,
+      until: Date.now() + 700
+    };
     setRideLocalSuggestions([]);
     setRideForm((current) => ({
       ...current,
@@ -1675,6 +1729,19 @@ export function HousingScreen({
       setRideFocusedField("destination");
       requestAnimationFrame(() => rideDestinationInputRef.current?.focus());
     }
+  }
+
+  function handleRideLocationTextChange(field: "origin" | "destination", text: string) {
+    const guard = rideSuggestionSelectionGuardRef.current;
+    if (guard && guard.field === field && Date.now() < guard.until && text !== guard.label) {
+      return;
+    }
+    if (guard && (Date.now() >= guard.until || text === guard.label)) {
+      rideSuggestionSelectionGuardRef.current = null;
+    }
+    selectedRideSuggestionRef.current = "";
+    setRideFocusedField(field);
+    updateRideForm(field, text);
   }
 
   function openRidePlannerWithSuggestion(place: RidePlaceSuggestion) {
@@ -1715,34 +1782,31 @@ export function HousingScreen({
     return Boolean(rideForm.origin.trim() && rideForm.destination.trim());
   }
 
-  function formatRideMiles(value: number | string | null | undefined) {
-    if (value === null || value === undefined) return "";
-    const miles = Number(value);
-    if (!Number.isFinite(miles)) return "";
-    return `${miles.toFixed(miles % 1 ? 1 : 0)} mi`;
+  function formatRideMiles(value: number | string | null | undefined, ride?: RidePost) {
+    return formatRideDistance(value, ride);
   }
 
   function formatRideTotalDetour(ride: RidePost) {
-    const miles = formatRideMiles(ride.routeDeviationMiles);
-    if (!miles) return "Total detour: road check pending";
+    const distance = formatRideMiles(ride.routeDeviationMiles, ride);
+    if (!distance) return "Total detour: road check pending";
     const minutes = ride.routeDeviationMinutes === null || ride.routeDeviationMinutes === undefined ? null : Number(ride.routeDeviationMinutes);
     return Number.isFinite(minutes)
-      ? `Total detour: ${Math.max(0, Math.round(minutes || 0))} min · ${miles} added`
-      : `Total detour: ${miles} added · time pending`;
+      ? `Total detour: ${Math.max(0, Math.round(minutes || 0))} min · ${distance} added`
+      : `Total detour: ${distance} added · time pending`;
   }
 
   function formatRidePickupDropDetail(ride: RidePost) {
-    const pickup = formatRideMiles(ride.pickupDistanceMiles ?? ride.distanceMiles);
-    const dropoff = formatRideMiles(ride.dropoffDistanceMiles);
+    const pickup = formatRideMiles(ride.pickupDistanceMiles ?? ride.distanceMiles, ride);
+    const dropoff = formatRideMiles(ride.dropoffDistanceMiles, ride);
     return [
       pickup ? `${pickup} from pickup` : "",
       dropoff ? `${dropoff} from drop-off` : ""
     ].filter(Boolean).join(" · ");
   }
 
-  function formatLiveDriverStatus(location?: DriverLocationStatus) {
+  function formatLiveDriverStatus(location?: DriverLocationStatus, ride?: RidePost) {
     if (!location?.available) return "Driver location will appear after the driver starts sharing it.";
-    const distance = formatRideMiles(location.distanceMiles);
+    const distance = formatRideMiles(location.distanceMiles, ride);
     const isRoadRoute = Boolean(location.source && location.source !== "STRAIGHT_LINE");
     const eta = isRoadRoute && location.etaMinutes
       ? `${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} mins`} away`
@@ -1799,7 +1863,70 @@ export function HousingScreen({
     }
   }
 
-  async function planRideRoute(selectedDestination?: RidePlaceSuggestion, requestedRideType: RideType = rideForm.rideType, formSnapshot: RideInput = rideForm) {
+  async function pickRideDriverLicense() {
+    try {
+      const images = await pickCompressedImages(1, 1280, 0.72);
+      if (images[0]) {
+        setRideDriverLicenseImage(images[0]);
+        setRideDriverVerificationSubmitted(false);
+      }
+    } catch (error) {
+      Alert.alert("Could not add license", error instanceof Error ? error.message : "Choose a clear photo of your driver license.");
+    }
+  }
+
+  async function takeRideDriverSelfie() {
+    try {
+      const image = await takeCompressedCameraImage(1280, 0.72);
+      if (image) {
+        setRideDriverSelfieImage(image);
+        setRideDriverVerificationSubmitted(false);
+      }
+    } catch (error) {
+      Alert.alert("Could not take selfie", error instanceof Error ? error.message : "Allow camera access and try again.");
+    }
+  }
+
+  async function submitRideDriverVerification(): Promise<boolean> {
+    if (rideDriverVerificationSubmitted) return true;
+    if (!rideDriverLicenseImage || !rideDriverSelfieImage) {
+      Alert.alert("Driver verification", "Add a clear driver license photo and take a selfie first.");
+      return false;
+    }
+    if (rideDriverVerificationBusy) return false;
+    setRideDriverVerificationBusy(true);
+    try {
+      const result = await submitRideDriverManualVerification({
+        licenseImage: rideDriverLicenseImage,
+        selfieImage: rideDriverSelfieImage,
+      });
+      setRideDriverVerificationSubmitted(true);
+      Alert.alert("Submitted for review", result.message || "We will review your driver license and selfie shortly.");
+      return true;
+    } catch (error) {
+      Alert.alert("Could not submit verification", error instanceof Error ? error.message : "Please try again.");
+      return false;
+    } finally {
+      setRideDriverVerificationBusy(false);
+    }
+  }
+
+  async function submitRideOffer() {
+    // Verification is a trust upgrade, not a publishing requirement. If the
+    // driver chose both images, submit them before publishing; otherwise the
+    // ride remains perfectly usable without a badge.
+    if (!rideDriverVerificationSubmitted && rideDriverLicenseImage && rideDriverSelfieImage) {
+      if (!await submitRideDriverVerification()) return;
+    }
+    await planRideRoute();
+  }
+
+  async function planRideRoute(
+    selectedDestination?: RidePlaceSuggestion,
+    requestedRideType: RideType = rideForm.rideType,
+    formSnapshot: RideInput = rideForm,
+    prepareListing = false,
+  ) {
     if (ridePlanSubmittingRef.current) return;
     if (ridePickupIsInPast(formSnapshot.pickupDate, formSnapshot.pickupTime)) {
       Alert.alert("Choose a future pickup", "Pickup date and time must be later than the current time.");
@@ -1826,15 +1953,15 @@ export function HousingScreen({
     ) || Boolean(
       formSnapshot.destination.trim() && hasRideCoordinates(formSnapshot.destinationLat, formSnapshot.destinationLng)
     );
-    if (listingRide && destinationAlreadyPicked) {
-      if (!String(formSnapshot.vehicleMakeModel || "").trim()) {
+    if (listingRide && destinationAlreadyPicked && !prepareListing) {
+      if (!String(formSnapshot.vehicleMakeModel || "").trim() || !String(formSnapshot.vehicleModel || "").trim()) {
         ridePlanSubmittingRef.current = false;
-        Alert.alert("Vehicle needed", "Enter the car make/model for this ride.");
+        Alert.alert("Vehicle needed", "Enter the car make and model for this ride.");
         return;
       }
-      if (!String(formSnapshot.licensePlate || "").trim() || !String(formSnapshot.licenseState || "").trim()) {
+      if (!String(formSnapshot.licensePlate || "").trim()) {
         ridePlanSubmittingRef.current = false;
-        Alert.alert("Plate needed", "Enter the license plate and state for this ride.");
+        Alert.alert("Plate needed", "Enter the number plate for this ride.");
         return;
       }
     }
@@ -1903,6 +2030,8 @@ export function HousingScreen({
       setSelectedRideService("carpool");
       const nextRideForm = {
         ...formSnapshot,
+        vehicleMakeModel: [formSnapshot.vehicleMakeModel, formSnapshot.vehicleModel].filter(Boolean).join(" ").trim(),
+        licenseState: formSnapshot.licenseState || "N/A",
         city: routeCity,
         origin: effectiveOrigin,
         originLat: originPoint?.lat ?? (originAlreadyPicked ? formSnapshot.originLat : null),
@@ -1929,7 +2058,12 @@ export function HousingScreen({
         destinationLng: nextRideForm.destinationLng,
         rideType: nextRideType
       }));
-      if (listingRide && !destinationAlreadyPicked) {
+      if (listingRide && (prepareListing || !destinationAlreadyPicked)) {
+        if (prepareListing) {
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+          setRideListingSetupOpen(true);
+          setRideListingDetailsStep(1);
+        }
         return;
       }
       if (nextRideType === "CARPOOL_OFFER" || editingRideId) {
@@ -2013,6 +2147,7 @@ export function HousingScreen({
         ? await createMobileRide({
             ...rideForm,
             rideType: "CARPOOL_REQUEST",
+            selectedDriverOfferId: selectedOffer.id,
             notes: [rideForm.notes, `${selectedLabel} selected.`].filter(Boolean).join(" ")
           })
         : { ride: await saveUnmatchedRideRequest(rideForm), dispatch: undefined };
@@ -2023,14 +2158,17 @@ export function HousingScreen({
       setRidePosted(true);
       const notifiedCount = Number(result.dispatch?.notifiedCount || 0);
       const radius = Number(result.dispatch?.nearestRadius || 0);
+      const instantAccepted = Boolean(result.dispatch?.instantAccepted);
       void refreshRideActivity();
       setRideRequestStatus(
-        notifiedCount
+        instantAccepted
+          ? "Your seat is confirmed. You can coordinate with the driver in Chitthi."
+          : notifiedCount
           ? `Request sent to ${notifiedCount} nearby driver offer${notifiedCount === 1 ? "" : "s"} within ${radius || 10} miles. You can use Chitthi with a selected listing owner before acceptance; the pickup PIN appears after acceptance.`
           : "Your ride request is saved. We'll notify you when a matching ride is listed."
       );
       if (selectedOffer) {
-        Alert.alert("Ride request sent", "You can message this driver in Chitthi now. Acceptance confirms the seat and unlocks the pickup PIN.", [
+        Alert.alert(instantAccepted ? "Ride booked" : "Booking request sent", instantAccepted ? "Your seat is confirmed. You can coordinate with the driver in Chitthi." : "You can negotiate in Chitthi now. The driver must accept before your seat and pickup PIN are confirmed.", [
           { text: "Stay here", style: "cancel" },
           { text: "Open Chitthi", onPress: () => onRideMessage(selectedOffer) }
         ]);
@@ -2056,13 +2194,16 @@ export function HousingScreen({
     void Linking.openURL(`mailto:hello@fairfare.space?subject=${subject}&body=${body}`);
   }
 
-  async function updateRideDispatch(ride: RidePost, action: "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "COMPLETED") {
+  async function updateRideDispatch(ride: RidePost, action: "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "COMPLETED" | "CANCELLED" | "RIDER_ARRIVED" | "NO_SHOW") {
     const actionLabels: Record<typeof action, string> = {
       ACCEPT: "accepted",
       DECLINE: "declined",
       EN_ROUTE: "marked en route",
       ARRIVED: "marked arrived",
-      COMPLETED: "completed"
+      COMPLETED: "completed",
+      CANCELLED: "cancelled",
+      RIDER_ARRIVED: "started",
+      NO_SHOW: "reported as not arrived"
     };
     setRideActivityBusy(true);
     try {
@@ -2114,6 +2255,62 @@ export function HousingScreen({
       Alert.alert("Ride update failed", error instanceof Error ? error.message : "Unable to update this ride request.");
     } finally {
       setRideActivityBusy(false);
+    }
+  }
+
+  function confirmRideListingDeletion(ride: RidePost) {
+    Alert.alert(
+      "Delete this ride listing?",
+      "It will be removed from search and pending rider matches will be closed. This cannot be undone.",
+      [
+        { text: "Keep listing", style: "cancel" },
+        {
+          text: "Delete listing",
+          style: "destructive",
+          onPress: () => void (async () => {
+            setRideActivityBusy(true);
+            try {
+              await deleteMobileRide(ride.id);
+              await refreshRideActivity();
+              setRideRows((current) => current.filter((item) => item.id !== ride.id));
+              Alert.alert("Listing deleted", "Your carpool route is no longer visible in search.");
+            } catch (error) {
+              Alert.alert("Could not delete listing", error instanceof Error ? error.message : "Please try again.");
+            } finally {
+              setRideActivityBusy(false);
+            }
+          })
+        }
+      ]
+    );
+  }
+
+  function requestRideFeedback(ride: RidePost) {
+    const chooseFeedback = (score: number) => {
+      Alert.alert("How was the ride?", "Choose the feedback that best matches your experience.", [
+        { text: "Safe driver", onPress: () => void submitRideFeedback(ride, score, ["SAFE_DRIVER"]) },
+        { text: "Friendly / clean", onPress: () => void submitRideFeedback(ride, score, ["FRIENDLY", "CLEAN_CAR"]) },
+        { text: "Report a safety concern", style: "destructive", onPress: () => void submitRideFeedback(ride, score, ["UNSAFE"]) },
+        { text: "Skip tags", onPress: () => void submitRideFeedback(ride, score) },
+      ]);
+    };
+    Alert.alert("Rate your driver", "Your rating is from a completed trip and helps keep FairFares trusted.", [
+      { text: "★ 5", onPress: () => chooseFeedback(5) },
+      { text: "★ 4", onPress: () => chooseFeedback(4) },
+      { text: "★ 3", onPress: () => chooseFeedback(3) },
+      { text: "★ 2", onPress: () => chooseFeedback(2) },
+      { text: "★ 1", style: "destructive", onPress: () => chooseFeedback(1) },
+      { text: "Not now", style: "cancel" },
+    ]);
+  }
+
+  async function submitRideFeedback(ride: RidePost, score: number, tags: string[] = []) {
+    try {
+      await rateCompletedRide(ride.id, score, "", tags);
+      await refreshRideActivity();
+      Alert.alert("Thanks for your feedback", tags.includes("UNSAFE") ? "Your concern was sent privately to FairFares for review." : "Your rating has been saved.");
+    } catch (error) {
+      Alert.alert("Could not save rating", error instanceof Error ? error.message : "Please try again.");
     }
   }
 
@@ -2188,21 +2385,34 @@ export function HousingScreen({
 
   function renderRideOwnerTracker() {
     const ownerTarget = rideOwnerRequestsAfterListing || rideOwnerOpenTarget === "workspace" ? "requests" : rideOwnerOpenTarget;
-    const incomingRequestRows = rideActivityRows.filter((ride) => {
-      if (ride.activityRole !== "DRIVER_NOTIFICATION" || ride.isExpired) return false;
+    const allIncomingRequestRows = rideActivityRows.filter((ride) => {
+      if (ride.activityRole !== "DRIVER_NOTIFICATION") return false;
+      const status = String(ride.dispatchStatus || ride.status || "PENDING").toUpperCase();
+      return ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "NO_SHOW"].includes(status);
+    }).slice(0, 8);
+    const incomingRequestRows = allIncomingRequestRows.filter((ride) => {
+      if (ride.isExpired) return false;
       const status = String(ride.dispatchStatus || ride.status || "PENDING").toUpperCase();
       return ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN", "ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(status);
-    }).slice(0, 8);
-    const listedRouteRows = rideActivityRows.filter((ride) => ride.activityRole === "MINE" && ride.role === "DRIVER");
-    const riderTripRows = rideActivityRows.filter((ride) => {
-      if (ride.activityRole !== "MINE" || ride.role !== "RIDER") return false;
-      const status = String(ride.dispatchStatus || ride.status || "PENDING").toUpperCase();
-      return !ride.isExpired || ["ACCEPTED", "DECLINED", "EN_ROUTE", "ARRIVED", "COMPLETED"].includes(status);
     });
-    const requestRows = ownerTarget === "listings"
+    const listedRouteRows = rideActivityRows.filter((ride) => (
+      ride.activityRole === "MINE"
+      && ride.role === "DRIVER"
+      && String(ride.status || "").toUpperCase() !== "DELETED"
+    ));
+    const filteredListingRows = rideOwnerStatusFilter === "Listed"
       ? listedRouteRows
+      : allIncomingRequestRows.filter((ride) => {
+        const status = String(ride.dispatchStatus || ride.status || "PENDING").toUpperCase();
+        if (rideOwnerStatusFilter === "Request") return ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN"].includes(status);
+        if (rideOwnerStatusFilter === "Accepted") return status === "ACCEPTED";
+        if (rideOwnerStatusFilter === "Arriving") return ["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status);
+        return status === "COMPLETED";
+      });
+    const requestRows = ownerTarget === "listings"
+      ? filteredListingRows
       : ownerTarget === "requests"
-        ? [...incomingRequestRows, ...riderTripRows]
+        ? incomingRequestRows
         : incomingRequestRows.length ? incomingRequestRows : listedRouteRows;
     const focusedRequestRows = rideOwnerFocusId
       ? requestRows.filter((ride) => ride.id === rideOwnerFocusId)
@@ -2211,7 +2421,7 @@ export function HousingScreen({
     const focusedRide = focusedRequestRows[0];
     const trackerTitle = rideOwnerFocusId && focusedRide
       ? focusedRide.activityRole === "DRIVER_NOTIFICATION" ? "Carpool request" : "Your carpool ride"
-      : ownerTarget === "listings" ? "Your listings" : ownerTarget === "requests" ? "Carpool activity" : "Request tracker";
+      : ownerTarget === "listings" ? "Your listings" : ownerTarget === "requests" ? "Requests" : "Request tracker";
     return (
       <Modal visible={rideOwnerOpen} animationType="slide" onRequestClose={closeRideOwnerTracker}>
         <SafeAreaView style={styles.rideOwnerScreen} edges={["right", "bottom", "left"]}>
@@ -2232,7 +2442,7 @@ export function HousingScreen({
                 <Text style={styles.ridePlannerBackText}>‹</Text>
               </TouchableOpacity>
               <View style={styles.rideOwnerHeaderCopy}>
-                <Text style={styles.rideOwnerEyebrow}>Carpool activity</Text>
+                <Text style={styles.rideOwnerEyebrow}>{ownerTarget === "requests" ? "Carpool requests" : "Carpool"}</Text>
                 <Text style={styles.rideOwnerTitle}>{trackerTitle}</Text>
               </View>
             </View>
@@ -2252,7 +2462,16 @@ export function HousingScreen({
               {ownerTarget !== "requests" ? (
                 <View style={styles.rideOwnerStatusWrap}>
                   {rideOwnerRequestStates.map((state) => (
-                    <Text key={state} style={styles.rideOwnerStatusPill}>{state}</Text>
+                    <TouchableOpacity
+                      key={state}
+                      style={[styles.rideOwnerStatusPill, rideOwnerStatusFilter === state && styles.rideOwnerStatusPillActive]}
+                      onPress={() => setRideOwnerStatusFilter(state)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: rideOwnerStatusFilter === state }}
+                      accessibilityLabel={`Show ${state.toLowerCase()} carpool rides`}
+                    >
+                      <Text style={styles.rideOwnerStatusPillText}>{state}</Text>
+                    </TouchableOpacity>
                   ))}
                 </View>
               ) : null}
@@ -2284,7 +2503,7 @@ export function HousingScreen({
                       {isRiderTrip ? (
                         <View style={styles.rideOwnerLiveLocation}>
                           <Text style={styles.rideOwnerLiveLocationTitle}>● Driver location</Text>
-                          <Text style={styles.rideOwnerLiveLocationCopy}>{formatLiveDriverStatus(driverLocation)}</Text>
+                          <Text style={styles.rideOwnerLiveLocationCopy}>{formatLiveDriverStatus(driverLocation, ride)}</Text>
                         </View>
                       ) : null}
                       {isIncoming && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(status) ? (
@@ -2325,6 +2544,26 @@ export function HousingScreen({
                             <Text style={styles.rideOwnerActionText}>{nextLabel}</Text>
                           </TouchableOpacity>
                         ) : null}
+                        {isRiderTrip && status === "ARRIVED" ? (
+                          <>
+                            <TouchableOpacity style={styles.rideOwnerAcceptButton} onPress={() => updateRideDispatch(ride, "RIDER_ARRIVED")} disabled={rideActivityBusy}>
+                              <Text style={styles.rideOwnerActionText}>✓ Ride arrived</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => updateRideDispatch(ride, "NO_SHOW")} disabled={rideActivityBusy}>
+                              <Text style={styles.rideOwnerActionText}>Driver never arrived</Text>
+                            </TouchableOpacity>
+                          </>
+                        ) : null}
+                        {isRiderTrip && status === "COMPLETED" && !ride.myRating ? (
+                          <TouchableOpacity style={styles.rideOwnerAcceptButton} onPress={() => requestRideFeedback(ride)} disabled={rideActivityBusy}>
+                            <Text style={styles.rideOwnerActionText}>★ Rate your ride</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        {isIncoming && ["ACCEPTED", "EN_ROUTE"].includes(status) ? (
+                          <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => Alert.alert("Cancel this ride?", "This is recorded as a driver cancellation.", [{ text: "Keep ride", style: "cancel" }, { text: "Cancel ride", style: "destructive", onPress: () => void updateRideDispatch(ride, "CANCELLED") }])} disabled={rideActivityBusy}>
+                            <Text style={styles.rideOwnerActionText}>Cancel ride</Text>
+                          </TouchableOpacity>
+                        ) : null}
                         {isIncoming && status === "EN_ROUTE" ? (
                           <TouchableOpacity style={styles.rideOwnerChatButton} onPress={() => void openRiderPickupNavigation(ride)}>
                             <Text style={styles.rideOwnerChatText}>Navigate pickup</Text>
@@ -2346,6 +2585,11 @@ export function HousingScreen({
                         {!isIncoming ? (
                           <TouchableOpacity style={styles.rideOwnerChatButton} onPress={() => void shareCarpoolListing(ride)} accessibilityRole="button" accessibilityLabel={`Share carpool from ${ride.origin} to ${ride.destination}`}>
                             <Text style={styles.rideOwnerChatText}>↗ Share</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        {ownerTarget === "listings" && !ride.isExpired && status === "LISTED" ? (
+                          <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => confirmRideListingDeletion(ride)} disabled={rideActivityBusy} accessibilityRole="button" accessibilityLabel={`Delete ride listing from ${ride.origin} to ${ride.destination}`}>
+                            <Text style={styles.rideOwnerActionText}>Delete listing</Text>
                           </TouchableOpacity>
                         ) : null}
                       </View>
@@ -3047,6 +3291,16 @@ export function HousingScreen({
           destination: { latitude: mapDestinationLat as number, longitude: mapDestinationLng as number }
         }
       : null;
+    // A MapView's initialRegion only applies when it mounts. Give every
+    // selected offer its own identity so switching cards always frames that
+    // driver's actual route rather than preserving the first map camera.
+    const routeMapKey = [
+      selectedDriverOffer?.id || "rider-route",
+      mapOriginLat ?? "",
+      mapOriginLng ?? "",
+      mapDestinationLat ?? "",
+      mapDestinationLng ?? ""
+    ].join(":");
     const mapUri = ridePlanComplete()
       ? rideMapUrl(
           rideForm.city,
@@ -3058,31 +3312,70 @@ export function HousingScreen({
         )
       : "";
     const listingRide = rideForm.rideType === "CARPOOL_OFFER";
+    const estimatedRouteKm = estimatedRideRouteKilometers(
+      rideForm.originLat,
+      rideForm.originLng,
+      rideForm.destinationLat,
+      rideForm.destinationLng,
+    );
+    const isIndiaRide = /\bindia\b/i.test(`${rideForm.city} ${rideForm.origin} ${rideForm.destination}`);
+    const suggestedContribution = isIndiaRide && estimatedRouteKm ? Math.ceil(estimatedRouteKm * 2) : null;
+    const showingListingRoutePage = listingRide && !rideListingSetupOpen;
     const rideDestinationPicked = Boolean(
       rideForm.destination.trim() &&
         hasRideCoordinates(rideForm.destinationLat, rideForm.destinationLng)
     );
-    const plannerActionText = editingRideId ? "Save changes" : listingRide ? (rideDestinationPicked ? "List ride" : "Continue") : "Find rides";
+    const advanceRideListingDetails = listingRide && rideListingSetupOpen && rideDestinationPicked && rideListingDetailsStep < 4;
+    const plannerActionText = showingListingRoutePage
+      ? t("continue")
+      : advanceRideListingDetails
+      ? t("continue")
+      : editingRideId ? t("saveChanges") : listingRide ? (rideDestinationPicked ? t("listRide") : t("continue")) : t("findRides");
+    const showPlannerAction = listingRide || editingRideId || Boolean(rideForm.origin.trim() && rideForm.destination.trim());
+    const handlePlannerAction = () => {
+      if (showingListingRoutePage) {
+        void planRideRoute(undefined, "CARPOOL_OFFER", rideForm, true);
+        return;
+      }
+      if (advanceRideListingDetails) {
+        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+        setRideListingDetailsStep((current) => {
+          if (current === 1) {
+            setRideRepeatCalendarOpen(true);
+            return 2;
+          }
+          return current === 2 ? 3 : 4;
+        });
+        return;
+      }
+      if (listingRide && rideDestinationPicked) {
+        void submitRideOffer();
+        return;
+      }
+      void planRideRoute();
+    };
     return (
       <Modal visible={ridePlannerOpen} animationType="slide" onRequestClose={closeRidePlanner}>
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={styles.ridePlannerScreen}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.ridePlannerScreen}>
           {ridePlannerStage === "plan" ? (
-            <ScrollView keyboardShouldPersistTaps="always" contentContainerStyle={styles.ridePlannerContent}>
+            <View style={styles.ridePlannerPlanPage}>
+            <ScrollView automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" keyboardShouldPersistTaps="always" contentContainerStyle={styles.ridePlannerContent}>
               <View style={styles.ridePlannerHandle} />
               <View style={styles.ridePlannerHeader}>
                 <TouchableOpacity style={styles.ridePlannerBack} onPress={closeRidePlanner}>
                   <Text style={styles.ridePlannerBackText}>‹</Text>
                 </TouchableOpacity>
-                <Text style={styles.ridePlannerTitle}>{editingRideId ? "Edit your ride" : listingRide ? "List your ride" : "Plan your ride"}</Text>
+                {(!listingRide || showingListingRoutePage) ? <Text style={styles.ridePlannerTitle}>{editingRideId ? t("editYourRide") : listingRide ? t("listYourRide") : t("planRide")}</Text> : <View style={styles.ridePlannerHeaderSpacer} />}
                 <View style={styles.ridePlannerBack} />
               </View>
 
               {!listingRide ? (
-                <View style={styles.ridePlannerPillRow}>
+                <View>
+                  <View style={styles.ridePlannerPillRow}>
                   <DateTimeField
                     darkSurface
                     style={styles.rideRequestScheduleField}
-                    label="Pickup date"
+                    label={t("pickupDate")}
                     mode="date"
                     minimumDate={todayIsoDate()}
                     value={rideForm.pickupDate}
@@ -3092,20 +3385,48 @@ export function HousingScreen({
                       pickupTime: ridePickupIsInPast(value, current.pickupTime) ? firstAllowedPickupTime(value) : current.pickupTime
                     }))}
                   />
-                  <DateTimeField
-                    darkSurface
-                    style={styles.rideRequestScheduleField}
-                    label="Pickup time"
-                    mode="time"
-                    value={rideForm.pickupTime}
-                    onChange={(value) => updateRideForm("pickupTime", value)}
-                  />
+                    <DateTimeField
+                      darkSurface
+                      style={styles.rideRequestScheduleField}
+                      label={t("pickupTime")}
+                      mode="time"
+                      value={rideForm.pickupTime}
+                      displayValue={rideTimeFlexible ? t("flexibleTime") : undefined}
+                      flexibleLabel={t("flexibleTime")}
+                      onFlexible={() => {
+                        setRideTimeFlexible(true);
+                        updateRideForm("departureFlexMinutes", "1440");
+                      }}
+                      onChange={(value) => {
+                        setRideTimeFlexible(false);
+                        updateRideForm("departureFlexMinutes", "30");
+                        updateRideForm("pickupTime", value);
+                      }}
+                    />
+                  </View>
                 </View>
-              ) : (
-                <Text style={styles.ridePlannerOwnerHint}>Enter where you are going first. Trip time, seats, luggage, and contribution come next.</Text>
-              )}
+              ) : showingListingRoutePage ? (
+                <Text style={styles.ridePlannerOwnerHint}>{t("rideFirstHint")}</Text>
+              ) : null}
 
-              <View style={styles.rideRouteInputCard}>
+              {(!listingRide || showingListingRoutePage) ? <TouchableOpacity
+                style={styles.rideCurrentLocationPrimary}
+                onPress={() => {
+                  setRideFocusedField("origin");
+                  void useCurrentRideLocationForOrigin();
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={styles.rideCurrentLocationPrimaryIcon}>⌖</Text>
+                <View style={styles.rideCurrentLocationPrimaryCopy}>
+                  <Text style={styles.rideCurrentLocationPrimaryTitle}>{currentRideLocation?.label ? t("yourLocation") : t("useYourCurrentLocation")}</Text>
+                  <Text style={styles.rideCurrentLocationPrimaryMeta} numberOfLines={1}>
+                    {currentRideLocationBusy ? t("detectingAddress") : currentRideLocation?.label || t("tapDetectAddress")}
+                  </Text>
+                </View>
+              </TouchableOpacity> : null}
+
+              {(!listingRide || showingListingRoutePage) ? <View style={styles.rideRouteInputCard}>
                 <View style={styles.rideRouteRail}>
                   <View style={styles.rideRouteDot} />
                   <View style={styles.rideRouteRailLine} />
@@ -3116,34 +3437,32 @@ export function HousingScreen({
                     ref={rideOriginInputRef}
                     value={rideForm.origin}
                     onFocus={() => setRideFocusedField("origin")}
-                    onChangeText={(text) => {
-                      selectedRideSuggestionRef.current = "";
-                      setRideFocusedField("origin");
-                        updateRideForm("origin", text);
-                    }}
-                    placeholder={listingRide ? "Starting point" : "Pickup location"}
+                    onChangeText={(text) => handleRideLocationTextChange("origin", text)}
+                    placeholder={listingRide ? t("startingPoint") : t("pickupLocation")}
                     placeholderTextColor="#9da1a8"
+                    autoCorrect={false}
+                    spellCheck={false}
+                    autoComplete="off"
                     style={[styles.rideRouteInput, rideFocusedField === "origin" && styles.rideRouteInputActive]}
                   />
                   <TextInput
                     ref={rideDestinationInputRef}
                     value={rideForm.destination}
                     onFocus={() => setRideFocusedField("destination")}
-                    onChangeText={(text) => {
-                      selectedRideSuggestionRef.current = "";
-                      setRideFocusedField("destination");
-                        updateRideForm("destination", text);
-                    }}
+                    onChangeText={(text) => handleRideLocationTextChange("destination", text)}
                     onSubmitEditing={() => void planRideRoute()}
-                    placeholder={listingRide ? "Where are you going?" : "Where to?"}
+                    placeholder={listingRide ? t("whereGoing") : t("whereTo")}
                     placeholderTextColor="#9da1a8"
+                    autoCorrect={false}
+                    spellCheck={false}
+                    autoComplete="off"
                     style={[styles.rideRouteInput, rideFocusedField === "destination" && styles.rideRouteInputActive]}
                   />
                 </View>
                 <TouchableOpacity
                   style={styles.rideRoutePlus}
                   accessibilityRole="button"
-                  accessibilityLabel="Enter destination"
+                  accessibilityLabel={t("enterDestination")}
                   onPress={() => {
                     setRideFocusedField("destination");
                     rideDestinationInputRef.current?.focus();
@@ -3151,14 +3470,24 @@ export function HousingScreen({
                 >
                   <Text style={styles.rideRoutePlusText}>+</Text>
                 </TouchableOpacity>
-              </View>
+              </View> : null}
+
+              {listingRide && rideListingSetupOpen ? <View style={styles.rideListingRouteSummary}>
+                <View>
+                  <Text style={styles.rideListingRouteSummaryLabel}>YOUR ROUTE</Text>
+                  <Text style={styles.rideListingRouteSummaryText} numberOfLines={2}>{rideForm.origin} → {rideForm.destination}</Text>
+                </View>
+                <TouchableOpacity onPress={() => setRideListingSetupOpen(false)} accessibilityRole="button">
+                  <Text style={styles.rideListingRouteEdit}>Edit route</Text>
+                </TouchableOpacity>
+              </View> : null}
 
               {showingRideLocalSuggestions ? (
                 <View style={styles.rideSuggestionList}>
-                  <Text style={styles.rideSuggestionHelp}>FairFares location suggestions</Text>
-                  {rideLocalSuggestionsBusy ? <View style={styles.rideSuggestionLoading} accessibilityRole="progressbar"><ActivityIndicator size="small" color={theme.colors.brand} /><Text style={styles.rideSuggestionHelp}>Finding places…</Text></View> : null}
+                  <Text style={styles.rideSuggestionHelp}>{t("fairFaresSuggestions")}</Text>
+                  {rideLocalSuggestionsBusy ? <View style={styles.rideSuggestionLoading} accessibilityRole="progressbar"><ActivityIndicator size="small" color={theme.colors.brand} /><Text style={styles.rideSuggestionHelp}>{t("findingPlaces")}</Text></View> : null}
                   {!rideLocalSuggestionsBusy && !rideLocalSuggestions.length ? (
-                    <Text style={styles.rideSuggestionHelp}>No matching place yet. Keep typing a city or full address.</Text>
+                    <Text style={styles.rideSuggestionHelp}>{t("noMatchingPlace")}</Text>
                   ) : null}
                   {rideLocalSuggestions.slice(0, 5).map((place) => (
                     <TouchableOpacity key={`${place.label}-${place.source}`} style={styles.rideSuggestionRow} onPress={() => chooseLocalRidePlace(place)}>
@@ -3175,14 +3504,26 @@ export function HousingScreen({
                 </View>
               ) : null}
 
-              {listingRide && rideDestinationPicked ? (
+              {listingRide && rideListingSetupOpen && rideDestinationPicked ? (
                 <View style={styles.rideTripDetails}>
-                  <Text style={styles.rideTripDetailsTitle}>When are you traveling?</Text>
+                  <View style={styles.rideListingStepHeader}>
+                    <Text style={styles.rideTripDetailsTitle}>{rideListingDetailsStep === 1 ? t("whenTravelling") : rideListingDetailsStep === 2 ? t("repeatThisRide") : rideListingDetailsStep === 3 ? t("vehicleForRide") : t("driverVerificationOptional")}</Text>
+                    <Text style={styles.rideListingStepCount}>{t("stepOf", { current: rideListingDetailsStep, total: 4 })}</Text>
+                  </View>
+                  {rideListingDetailsStep === 1 ? <>
                   <Text style={styles.rideTripHint}>These details are for this route listing. Change them each time you offer seats.</Text>
+                  <View style={styles.rideTripModeRow}>
+                    <TouchableOpacity style={[styles.rideTripModeButton, !rideForm.roundTrip && styles.rideTripModeButtonActive]} onPress={() => setRideForm((current) => ({ ...current, roundTrip: false }))}>
+                      <Text style={[styles.rideTripModeText, !rideForm.roundTrip && styles.rideTripModeTextActive]}>{t("oneWay")}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={[styles.rideTripModeButton, rideForm.roundTrip && styles.rideTripModeButtonActive]} onPress={() => setRideForm((current) => ({ ...current, roundTrip: true, returnDate: current.returnDate || current.pickupDate }))}>
+                      <Text style={[styles.rideTripModeText, rideForm.roundTrip && styles.rideTripModeTextActive]}>{t("roundTrip")}</Text>
+                    </TouchableOpacity>
+                  </View>
                   <View style={styles.rideTripDetailsRow}>
                     <View style={styles.rideTripField}>
                       <DateTimeField
-                        label="Date"
+                        label={t("pickupDate")}
                         mode="date"
                         minimumDate={todayIsoDate()}
                         value={rideForm.pickupDate}
@@ -3195,16 +3536,24 @@ export function HousingScreen({
                     </View>
                     <View style={styles.rideTripField}>
                       <DateTimeField
-                        label="Time"
+                        label={t("pickupTime")}
                         mode="time"
                         value={rideForm.pickupTime}
                         onChange={(value) => updateRideForm("pickupTime", value)}
                       />
                     </View>
                   </View>
+                  {rideForm.roundTrip ? <View style={styles.rideTripDetailsRow}>
+                    <View style={styles.rideTripField}>
+                      <DateTimeField label={t("returnDate")} mode="date" minimumDate={rideForm.pickupDate || todayIsoDate()} value={rideForm.returnDate || rideForm.pickupDate} onChange={(value) => updateRideForm("returnDate", value)} />
+                    </View>
+                    <View style={styles.rideTripField}>
+                      <DateTimeField label={t("returnTime")} mode="time" value={rideForm.returnTime || "5:00 PM"} onChange={(value) => updateRideForm("returnTime", value)} />
+                    </View>
+                  </View> : null}
                   <View style={styles.rideTripDetailsRow}>
                     <View style={styles.rideTripField}>
-                      <Text style={styles.rideTripLabel}>Seats available</Text>
+                      <Text style={styles.rideTripLabel}>{t("seatsAvailable")}</Text>
                       <TextInput
                         style={styles.rideTripInput}
                         placeholder="4"
@@ -3215,20 +3564,7 @@ export function HousingScreen({
                       />
                     </View>
                     <View style={styles.rideTripField}>
-                      <Text style={styles.rideTripLabel}>Contribution</Text>
-                      <TextInput
-                        style={styles.rideTripInput}
-                        placeholder="Optional $"
-                        placeholderTextColor="#8f949b"
-                        keyboardType="number-pad"
-                        value={rideForm.contributionPerSeat}
-                        onChangeText={(value) => updateRideForm("contributionPerSeat", value)}
-                      />
-                    </View>
-                  </View>
-                  <View style={styles.rideTripDetailsRow}>
-                    <View style={styles.rideTripFieldFull}>
-                      <Text style={styles.rideTripLabel}>Luggage</Text>
+                      <Text style={styles.rideTripLabel}>{t("luggage")}</Text>
                       <TextInput
                         style={styles.rideTripInput}
                         placeholder="1 small bag"
@@ -3238,34 +3574,81 @@ export function HousingScreen({
                       />
                     </View>
                   </View>
-                  <Text style={styles.rideTripDetailsTitle}>Vehicle for this ride</Text>
-                  <Text style={styles.rideTripHint}>Confirm the car for this listing. You can change it each time you offer seats.</Text>
                   <View style={styles.rideTripDetailsRow}>
                     <View style={styles.rideTripFieldFull}>
-                      <Text style={styles.rideTripLabel}>Vehicle make/model</Text>
+                      <Text style={styles.rideTripLabel}>{t("contribution")}</Text>
                       <TextInput
                         style={styles.rideTripInput}
-                        placeholder="Toyota Camry"
+                        placeholder={suggestedContribution ? `₹${suggestedContribution} suggested` : t("recommendedContribution")}
+                        placeholderTextColor="#8f949b"
+                        keyboardType="number-pad"
+                        value={rideForm.contributionPerSeat}
+                        onChangeText={(value) => updateRideForm("contributionPerSeat", value)}
+                      />
+                      {suggestedContribution ? <Text style={styles.rideContributionHint}>Recommended contribution: ₹{suggestedContribution}</Text> : null}
+                    </View>
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.rideInstantBookingToggle, !rideForm.approvalRequired && styles.rideInstantBookingToggleActive]}
+                    onPress={() => setRideForm((current) => ({ ...current, approvalRequired: !current.approvalRequired }))}
+                    accessibilityRole="switch"
+                    accessibilityState={{ checked: !rideForm.approvalRequired }}
+                  >
+                    <View style={styles.rideInstantBookingCopy}>
+                      <Text style={styles.rideInstantBookingTitle}>{t("instantBookingSetting")}</Text>
+                      <Text style={styles.rideInstantBookingHint}>{t("instantBookingSettingCopy")}</Text>
+                    </View>
+                    <View style={[styles.rideInstantBookingKnob, !rideForm.approvalRequired && styles.rideInstantBookingKnobActive]}>
+                      <Text style={styles.rideInstantBookingKnobText}>{rideForm.approvalRequired ? "○" : "✓"}</Text>
+                    </View>
+                  </TouchableOpacity>
+                  </> : rideListingDetailsStep === 2 ? <>
+                  <Text style={styles.rideTripHint}>{t("repeatRideHint")}</Text>
+                  <TouchableOpacity style={[styles.rideRepeatToggle, rideRepeatCalendarOpen && styles.rideRepeatToggleActive]} onPress={() => setRideRepeatCalendarOpen((current) => !current)}>
+                    <View style={styles.rideInstantBookingCopy}>
+                      <Text style={styles.rideInstantBookingTitle}>{t("doingRideOften")}</Text>
+                      <Text style={styles.rideInstantBookingHint}>{rideForm.recurrenceDates?.length ? t("rideDatesSelected", { count: rideForm.recurrenceDates.length }) : t("chooseUpTo20Days")}</Text>
+                    </View>
+                    <Text style={styles.rideRepeatToggleArrow}>{rideRepeatCalendarOpen ? "⌃" : "⌄"}</Text>
+                  </TouchableOpacity>
+                  {rideRepeatCalendarOpen ? <View style={styles.rideRepeatCalendar}>
+                    {Array.from({ length: 20 }, (_, index) => {
+                      const day = new Date(`${rideForm.pickupDate || todayIsoDate()}T12:00:00`);
+                      day.setDate(day.getDate() + index);
+                      const value = localIsoDate(day);
+                      const selected = (rideForm.recurrenceDates || []).includes(value);
+                      return <TouchableOpacity key={value} style={[styles.rideRepeatDay, selected && styles.rideRepeatDayActive]} onPress={() => setRideForm((current) => ({ ...current, recurrenceDates: selected ? (current.recurrenceDates || []).filter((item) => item !== value) : [...(current.recurrenceDates || []), value] }))}>
+                        <Text style={[styles.rideRepeatDayText, selected && styles.rideRepeatDayTextActive]}>{day.toLocaleDateString(undefined, { month: "short", day: "numeric" })}</Text>
+                      </TouchableOpacity>;
+                    })}
+                  </View> : null}
+                  </> : rideListingDetailsStep === 3 ? <>
+                  <Text style={styles.rideTripHint}>{t("carDetailsHint")}</Text>
+                  <View style={styles.rideTripDetailsRow}>
+                    <View style={styles.rideTripField}>
+                      <Text style={styles.rideTripLabel}>{t("vehicleMake")}</Text>
+                      <TextInput
+                        style={styles.rideTripInput}
+                        placeholder="Toyota"
                         placeholderTextColor="#8f949b"
                         value={rideForm.vehicleMakeModel || ""}
                         onChangeText={(value) => updateRideForm("vehicleMakeModel", value)}
                       />
                     </View>
+                    <View style={styles.rideTripField}>
+                      <Text style={styles.rideTripLabel}>{t("vehicleModel")}</Text>
+                      <TextInput
+                        style={styles.rideTripInput}
+                        placeholder="Camry"
+                        placeholderTextColor="#8f949b"
+                        value={rideForm.vehicleModel || ""}
+                        onChangeText={(value) => updateRideForm("vehicleModel", value)}
+                      />
+                    </View>
                   </View>
                   <View style={styles.rideTripDetailsRow}>
                     <View style={styles.rideTripField}>
-                      <Text style={styles.rideTripLabel}>Year</Text>
-                      <TextInput
-                        style={styles.rideTripInput}
-                        placeholder="2022"
-                        placeholderTextColor="#8f949b"
-                        keyboardType="number-pad"
-                        value={rideForm.vehicleYear || ""}
-                        onChangeText={(value) => updateRideForm("vehicleYear", value)}
-                      />
-                    </View>
-                    <View style={styles.rideTripField}>
-                      <Text style={styles.rideTripLabel}>Color</Text>
+                      <Text style={styles.rideTripLabel}>{t("vehicleColor")}</Text>
                       <TextInput
                         style={styles.rideTripInput}
                         placeholder="White"
@@ -3274,10 +3657,8 @@ export function HousingScreen({
                         onChangeText={(value) => updateRideForm("vehicleColor", value)}
                       />
                     </View>
-                  </View>
-                  <View style={styles.rideTripDetailsRow}>
                     <View style={styles.rideTripField}>
-                      <Text style={styles.rideTripLabel}>Plate</Text>
+                      <Text style={styles.rideTripLabel}>{t("numberPlate")}</Text>
                       <TextInput
                         style={styles.rideTripInput}
                         placeholder="ABC123"
@@ -3287,44 +3668,41 @@ export function HousingScreen({
                         onChangeText={(value) => updateRideForm("licensePlate", value)}
                       />
                     </View>
-                    <View style={styles.rideTripField}>
-                      <Text style={styles.rideTripLabel}>State</Text>
-                      <TextInput
-                        style={styles.rideTripInput}
-                        placeholder="CO"
-                        placeholderTextColor="#8f949b"
-                        autoCapitalize="characters"
-                        value={rideForm.licenseState || ""}
-                        onChangeText={(value) => updateRideForm("licenseState", value)}
-                      />
-                    </View>
                   </View>
+                  </> : <>
+                  <Text style={styles.rideTripHint}>{t("driverVerificationOptionalCopy")}</Text>
+                  <View style={[styles.rideIdentityGate, rideDriverVerificationSubmitted && styles.rideIdentityGateVerified]}>
+                    <View style={styles.rideIdentityGateCopy}>
+                      <Text style={styles.rideIdentityGateTitle}>{rideDriverVerificationSubmitted ? t("verificationSubmitted") : t("driverVerificationOptional")}</Text>
+                      <Text style={styles.rideIdentityGateText}>{rideDriverVerificationSubmitted ? t("verificationPendingCopy") : t("driverVerificationCopy")}</Text>
+                    </View>
+                    {!rideDriverVerificationSubmitted ? <View style={styles.rideIdentityActions}>
+                      <TouchableOpacity style={[styles.rideIdentityGateButton, rideDriverLicenseImage ? styles.rideIdentityGateButtonReady : null]} disabled={rideDriverVerificationBusy} onPress={() => void pickRideDriverLicense()}>
+                        <Text style={styles.rideIdentityGateButtonText}>{rideDriverLicenseImage ? t("licenseAdded") : t("addDriverLicense")}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={[styles.rideIdentityGateButton, rideDriverSelfieImage ? styles.rideIdentityGateButtonReady : null]} disabled={rideDriverVerificationBusy} onPress={() => void takeRideDriverSelfie()}>
+                        <Text style={styles.rideIdentityGateButtonText}>{rideDriverSelfieImage ? t("selfieAdded") : t("takeSelfie")}</Text>
+                      </TouchableOpacity>
+                    </View> : null}
+                  </View>
+                  </>}
+                  {rideListingDetailsStep > 1 ? (
+                    <TouchableOpacity
+                      style={styles.rideListingBackStep}
+                      onPress={() => {
+                        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                        setRideListingDetailsStep((current) => current === 4 ? 3 : current === 3 ? 2 : 1);
+                      }}
+                    >
+                      <Text style={styles.rideListingBackStepText}>‹ {t("back")}</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
               ) : null}
 
-              <View style={listingRide ? styles.rideSavedRowCompact : styles.rideSavedRow}>
-                <TouchableOpacity
-                  style={styles.rideSavedItem}
-                  onPress={() => {
-                    setRideFocusedField("origin");
-                    void useCurrentRideLocationForOrigin();
-                  }}
-                >
-                  <Text style={styles.rideSavedIcon}>⌖</Text>
-                  <View>
-                    <Text style={styles.rideSavedTitle}>Your location</Text>
-                    <Text style={styles.rideSavedMeta} numberOfLines={1}>
-                      {currentRideLocationBusy
-                        ? "Detecting current address..."
-                        : currentRideLocation?.label || "Tap to detect your current address"}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              </View>
-
-              <View style={styles.rideSuggestionList}>
+              {(showingListingRoutePage || !listingRide) ? <View style={styles.rideSuggestionList}>
                 {currentRideLocationError ? <Text style={styles.rideSuggestionHelp}>{currentRideLocationError}</Text> : null}
-                {!showingRideLocalSuggestions ? <Text style={styles.rideSuggestionHelp}>Suggestions come from FairFares locations. Full addresses are verified when you continue.</Text> : null}
+                {!showingRideLocalSuggestions ? <Text style={styles.rideSuggestionHelp}>{t("rideSuggestionHelp")}</Text> : null}
                 {!listingRide ? (
                   <>
                     <TouchableOpacity
@@ -3336,57 +3714,54 @@ export function HousingScreen({
                       }}
                     >
                       <Text style={styles.rideUtilityIcon}>◎</Text>
-                      <Text style={styles.rideUtilityText}>Use a different pickup city</Text>
+                      <Text style={styles.rideUtilityText}>{t("useDifferentPickupCity")}</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={styles.rideUtilityRow} onPress={openRideGoogleMaps}>
                       <Text style={styles.rideUtilityIcon}>⌖</Text>
-                      <Text style={styles.rideUtilityText}>Preview route in Maps</Text>
+                      <Text style={styles.rideUtilityText}>{t("previewRouteMaps")}</Text>
                     </TouchableOpacity>
                   </>
                 ) : null}
-              </View>
+              </View> : null}
 
-              {listingRide || editingRideId ? (
-                <Pressable style={styles.ridePlannerSearchButton} onPress={() => void planRideRoute()} disabled={rideBusy}>
-                  <Text style={styles.ridePlannerSearchText}>{rideBusy ? (editingRideId ? "Saving..." : "Listing ride...") : plannerActionText}</Text>
-                </Pressable>
-              ) : null}
             </ScrollView>
+            {showPlannerAction ? <View style={styles.ridePlannerActionDock}>
+              <Pressable style={styles.ridePlannerSearchButton} onPress={handlePlannerAction} disabled={rideBusy}>
+                <Text style={styles.ridePlannerSearchText}>{rideBusy ? (editingRideId ? t("saving") : t("listingRide")) : plannerActionText}</Text>
+              </Pressable>
+            </View> : null}
+            </View>
           ) : (
-            <View style={styles.rideChoiceScreen}>
+            <ScrollView style={styles.rideChoiceScreen} contentContainerStyle={styles.rideChoiceScreenContent} showsVerticalScrollIndicator={false}>
               <View style={styles.rideChoiceMap}>
                 {Platform.OS === "ios" && nativeMapPoints ? (
-                  <EmbeddedRideMap origin={nativeMapPoints.origin} destination={nativeMapPoints.destination} />
+                  <EmbeddedRideMap key={routeMapKey} origin={nativeMapPoints.origin} destination={nativeMapPoints.destination} />
                 ) : mapUri ? (
-                  <Image source={{ uri: mapUri }} style={styles.rideChoiceMapImage} resizeMode="cover" />
+                  <Image key={routeMapKey} source={{ uri: mapUri, cache: "reload" }} style={styles.rideChoiceMapImage} resizeMode="cover" />
                 ) : (
-                  <View style={styles.rideChoiceMapFallback}><Text style={styles.rideChoiceMapFallbackIcon}>⌖</Text><Text style={styles.rideChoiceMapFallbackText}>Route preview unavailable</Text></View>
+                  <View style={styles.rideChoiceMapFallback}><Text style={styles.rideChoiceMapFallbackIcon}>⌖</Text><Text style={styles.rideChoiceMapFallbackText}>{t("routePreviewUnavailable")}</Text></View>
                 )}
                 <TouchableOpacity style={styles.rideMapBackButton} onPress={() => setRidePlannerStage("plan")}>
                   <Text style={styles.rideMapBackText}>‹</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.rideMapOpenButton} onPress={openRideGoogleMaps}>
-                  <Text style={styles.rideMapOpenButtonText}>Open {nativeMapProviderName}</Text>
+                  <Text style={styles.rideMapOpenButtonText}>{t("openMap")}</Text>
                 </TouchableOpacity>
               </View>
-              <ScrollView style={styles.rideChoiceSheet} contentContainerStyle={styles.rideChoiceSheetContent} showsVerticalScrollIndicator={false}>
+              <View style={[styles.rideChoiceSheet, styles.rideChoiceSheetContent]}>
                 <View style={styles.ridePlannerHandle} />
-                <Text style={styles.rideChoiceTitle}>Choose a ride</Text>
+                <Text style={styles.rideChoiceTitle}>{t("chooseRide")}</Text>
                 <Text style={styles.rideDriverNotify}>
                   {driverOffers.length
-                    ? "These driver offers match your route. You can use Chitthi before requesting or accepting; acceptance confirms the seat and unlocks the pickup PIN."
-                    : "No rides are available for this route yet. Save your request to get an alert when a matching ride is listed."}
+                    ? t("matchingDriverOffers")
+                    : t("noRidesForRoute")}
                 </Text>
                 {driverOffers.length ? (
                   driverOffers.map((offer) => {
                     const selected = selectedRideChoice === `offer:${offer.id}`;
                     const expired = Boolean(offer.isExpired);
+                    const rating = offer.ownerRatingSummary;
                     const riderTrip = [rideForm.origin, rideForm.destination].filter(Boolean).join(" → ");
-                    const matchFacts = [
-                      formatRidePickupDropDetail(offer),
-                      offer.pickupDate || "",
-                      offer.pickupTime || ""
-                    ].filter(Boolean);
                     return (
                       <TouchableOpacity
                         key={offer.id}
@@ -3399,22 +3774,77 @@ export function HousingScreen({
                           setSelectedRideChoice(`offer:${offer.id}`);
                         }}
                       >
-                        <View style={styles.rideChoiceRouteBadge}>
-                          <Text style={styles.rideChoiceRouteBadgeText}>A→B</Text>
-                        </View>
-                        <View style={styles.rideChoiceCopy}>
-                          <Text style={styles.rideChoiceName}>{offer.origin} → {offer.destination}</Text>
-                          <Text style={styles.rideChoiceLister} numberOfLines={1}>Listed by {offer.ownerName?.trim() || "FairFares member"}</Text>
-                          {riderTrip ? <Text style={styles.rideChoiceUserTrip} numberOfLines={2}>Your trip: {riderTrip}</Text> : null}
-                          <View style={styles.rideChoiceChipRow}>
-                            <Text style={[styles.rideChoiceChip, expired && styles.rideChoiceChipExpired]}>{expired ? "Expired" : "Driver offer"}</Text>
-                            <Text style={styles.rideChoiceChip}>{offer.seats} seat{offer.seats === 1 ? "" : "s"}</Text>
-                            <Text style={styles.rideChoiceChip}>{formatRideTotalDetour(offer)}</Text>
+                        <View style={styles.rideOfferTimeline}>
+                          <View style={styles.rideOfferTimeBlock}>
+                            <Text style={styles.rideOfferTime}>{offer.pickupTime || t("flexibleTime")}</Text>
+                            <Text style={styles.rideOfferDate}>{offer.pickupDate || ""}</Text>
                           </View>
-                          <Text style={styles.rideChoiceMeta} numberOfLines={2}>{matchFacts.join(" · ") || "Route fit will show after matching."}</Text>
+                          <View style={styles.rideOfferRail}>
+                            <View style={styles.rideOfferRailDot} />
+                            <View style={styles.rideOfferRailLine} />
+                            <View style={styles.rideOfferRailDot} />
+                          </View>
+                          <View style={styles.rideOfferRouteCopy}>
+                            <Text style={styles.rideOfferPlace} numberOfLines={1}>{offer.origin.split(",")[0] || offer.origin}</Text>
+                            <Text style={styles.rideOfferPlace} numberOfLines={1}>{offer.destination.split(",")[0] || offer.destination}</Text>
+                          </View>
+                          <View style={styles.rideOfferFare}>
+                            <Text style={[styles.rideOfferFareValue, expired && styles.rideChoicePriceExpired]}>{offer.contributionPerSeat ? `${offer.currencySymbol || ""}${Number(offer.contributionPerSeat).toFixed(0)}` : "Open"}</Text>
+                            <Text style={styles.rideOfferFareMeta}>{offer.contributionPerSeat ? t("expected") : t("agreeInChat")}</Text>
+                            <Text style={[styles.rideOfferFareSeats, expired && styles.rideChoiceChipExpired]}>{expired ? t("expired") : t("seats", { count: offer.seats, suffix: offer.seats === 1 ? "" : language === "te" ? "లు" : "s" })}</Text>
+                          </View>
+                        </View>
+                        <View style={styles.rideOfferDivider} />
+                        <View style={styles.rideOfferDriverRow}>
+                          <View style={styles.rideOfferAvatar}>
+                            <UserAvatar
+                              photoUrl={offer.ownerPhotoUrl}
+                              fallback={<Text style={styles.rideOfferAvatarInitial}>{(offer.ownerName || "F").trim().slice(0, 1).toUpperCase()}</Text>}
+                            />
+                            {offer.driverVerified ? <View style={styles.rideOfferVerifiedMark}><Text style={styles.rideOfferVerifiedMarkText}>✓</Text></View> : null}
+                          </View>
+                          <View style={styles.rideOfferDriverCopy}>
+                            <Text style={styles.rideOfferDriverName} numberOfLines={1}>{offer.ownerName?.trim() || "FairFares driver"}</Text>
+                            {rating?.count && offer.ownerUserId ? (
+                              <TouchableOpacity activeOpacity={0.66} hitSlop={8} onPress={() => setRideRatingDetailsTarget({ id: Number(offer.ownerUserId), name: offer.ownerName?.trim() || "FairFares driver" })} accessibilityRole="button" accessibilityLabel={`View ratings and reviews for ${offer.ownerName || "this driver"}`}>
+                                <Text style={styles.rideOfferRating}>★ {rating.average.toFixed(1)} · {t("reviews")}</Text>
+                              </TouchableOpacity>
+                            ) : <Text style={styles.rideOfferRating}>{t("driverOffer")}</Text>}
+                            {offer.driverTrust?.labels?.length ? <Text style={styles.rideOfferTrust} numberOfLines={1}>{offer.driverTrust.labels.join(" · ")}</Text> : null}
+                          </View>
+                          <TouchableOpacity style={styles.rideOfferShareButton} onPress={() => void shareCarpoolListing(offer)} accessibilityRole="button" accessibilityLabel={`Share carpool from ${offer.origin} to ${offer.destination}`}>
+                            <Text style={styles.rideOfferShareText}>↗ {t("shareRide")}</Text>
+                          </TouchableOpacity>
+                        </View>
+                        {selected ? <View style={styles.rideChoiceExpanded}>
+                          {riderTrip ? <Text style={styles.rideChoiceUserTrip} numberOfLines={1}>{t("yourTrip", { trip: riderTrip })}</Text> : null}
+                          <View style={styles.rideOfferDetails}>
+                            {["PENDING", "VERIFIED"].includes(offer.driverVerificationStatus || "") ? <View style={styles.rideOfferDetailRow}>
+                              <Text style={styles.rideOfferDetailLabel}>{t("verification")}</Text>
+                              <Text style={[styles.rideOfferDetailValue, offer.driverVerified ? styles.rideOfferDetailVerified : styles.rideOfferDetailMuted]}>{offer.driverVerified ? t("verifiedDriver") : t("verificationPending")}</Text>
+                            </View> : null}
+                            <View style={styles.rideOfferDetailRow}>
+                              <Text style={styles.rideOfferDetailLabel}>{t("booking")}</Text>
+                              <Text style={styles.rideOfferDetailValue}>{offer.approvalRequired ? t("driverConfirmsBooking") : t("instantBooking")}</Text>
+                            </View>
+                            {offer.vehicleMakeModel || offer.vehicleYear || offer.vehicleColor ? <View style={styles.rideOfferDetailRow}>
+                              <Text style={styles.rideOfferDetailLabel}>{t("vehicle")}</Text>
+                              <Text style={styles.rideOfferDetailValue} numberOfLines={1}>{[offer.vehicleYear, offer.vehicleMakeModel, offer.vehicleColor].filter(Boolean).join(" · ")}</Text>
+                            </View> : null}
+                            <View style={styles.rideOfferDetailRow}>
+                              <Text style={styles.rideOfferDetailLabel}>{t("passengers")}</Text>
+                              <Text style={styles.rideOfferDetailMuted}>{t("passengerNamesAfterBooking")}</Text>
+                            </View>
+                          </View>
                           <View style={styles.rideChoiceActionRow}>
                             <TouchableOpacity
-                              style={[styles.rideChoiceSmallButton, styles.rideChoiceRequestButton]}
+                              style={[styles.rideChoiceSmallButton, styles.rideChoiceFullButton, styles.rideChoiceNegotiateButton]}
+                              onPress={() => onRideMessage(offer)}
+                            >
+                              <Text style={styles.rideChoiceNegotiateText}>{t("negotiate")}</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={[styles.rideChoiceSmallButton, styles.rideChoiceFullButton, styles.rideChoiceRequestButton]}
                               disabled={rideBusy || expired}
                               onPress={() => {
                                 if (expired) {
@@ -3425,61 +3855,45 @@ export function HousingScreen({
                                 void requestPlannedRide(offer);
                               }}
                             >
-                              <Text style={styles.rideChoiceRequestButtonText}>{rideBusy && selected ? "Sending..." : expired ? "Expired" : "Send ride request"}</Text>
+                              <Text style={styles.rideChoiceRequestButtonText}>{rideBusy && selected ? t("sending") : expired ? t("expired") : t("bookRide")}</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={styles.rideChoiceSmallButton} onPress={openRideGoogleMaps}>
-                              <Text style={styles.rideChoiceSmallButtonText}>View route</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity style={styles.rideChoiceSmallButton} onPress={() => void shareCarpoolListing(offer)} accessibilityRole="button" accessibilityLabel={`Share carpool from ${offer.origin} to ${offer.destination}`}>
-                              <Text style={styles.rideChoiceSmallButtonText}>↗ Share</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity style={[styles.rideChoiceSmallButton, styles.rideChoiceChatButton]} onPress={() => onRideMessage(offer)}>
-                              <Image source={appAssets.chittiMascot} style={styles.rideChoiceChatIcon} resizeMode="contain" />
-                              <Text style={styles.rideChoiceSmallButtonText}>{sentRideIds.includes(offer.id) ? "✓ Sent" : "Chitthi"}</Text>
+                            <TouchableOpacity style={[styles.rideChoiceSmallButton, styles.rideChoiceFullButton]} onPress={openRideGoogleMaps}>
+                              <Text style={styles.rideChoiceSmallButtonText}>{t("viewRoute")}</Text>
                             </TouchableOpacity>
                           </View>
-                        </View>
-                        <View style={styles.rideChoiceContribution}>
-                          <View style={styles.rideChoiceAvailability}>
-                            <View style={[styles.rideChoiceAvailabilityDot, expired && styles.rideChoiceAvailabilityDotExpired]} />
-                            <Text style={[styles.rideChoicePrice, expired && styles.rideChoicePriceExpired]}>
-                              {offer.contributionPerSeat ? `${offer.currencySymbol || ""}${Number(offer.contributionPerSeat).toFixed(2)}` : "Open"}
-                            </Text>
-                          </View>
-                          <Text style={[styles.rideChoicePriceMeta, expired && styles.rideChoiceExpiredMeta]}>{offer.contributionPerSeat ? "expected" : "agree in chat"}</Text>
-                        </View>
+                          <TouchableOpacity style={styles.rideIssueButton} onPress={reportRideIssue} accessibilityRole="button" accessibilityLabel={t("reportRideProblem")}>
+                            <Text style={styles.rideIssueIcon}>!</Text>
+                            <View style={styles.rideChoiceCopy}>
+                              <Text style={styles.rideIssueTitle}>{t("reportRideProblem")}</Text>
+                              <Text style={styles.rideIssueCopy}>{t("reportRideProblemCopy")}</Text>
+                            </View>
+                            <Text style={styles.rideIssueArrow}>›</Text>
+                          </TouchableOpacity>
+                        </View> : null}
                       </TouchableOpacity>
                     );
                   })
                 ) : (
                   <View style={styles.rideNoOffersCard}>
-                    <Text style={styles.rideNoOffersTitle}>No matching rides yet</Text>
+                    <Text style={styles.rideNoOffersTitle}>{t("noMatchingRides")}</Text>
                     <Text style={styles.rideNoOffersCopy}>
                       {savedUnmatchedRideId
-                        ? "Your request is saved. We'll notify you when a matching ride is listed."
-                        : "Save this trip to get an alert when a matching ride is listed."}
+                        ? t("rideRequestSaved")
+                        : t("saveTripForAlert")}
                     </Text>
                   </View>
                 )}
                 <View style={styles.ridePaymentRow}>
                   <Text style={styles.ridePaymentIcon}>✓</Text>
                   <View style={styles.rideChoiceCopy}>
-                    <Text style={styles.rideChoiceName}>Direct agreement</Text>
-                    <Text style={styles.rideChoiceMeta}>Arrange any carpool contribution directly with the driver. FairFares does not collect or process this payment.</Text>
+                    <Text style={styles.rideChoiceName}>{t("directAgreement")}</Text>
+                    <Text style={styles.rideChoiceMeta}>{t("directAgreementCopy")}</Text>
                   </View>
                   <TouchableOpacity style={styles.rideInlineChatButton} onPress={() => selectedDriverOffer ? onRideMessage(selectedDriverOffer) : onOpenMessenger()}>
                     <Image source={appAssets.chittiMascot} style={styles.rideInlineChatIcon} resizeMode="contain" />
                     <Text style={styles.rideInlineChatText}>{selectedDriverOffer && sentRideIds.includes(selectedDriverOffer.id) ? "✓ Sent" : "Chitthi"}</Text>
                   </TouchableOpacity>
                 </View>
-                <TouchableOpacity style={styles.rideIssueButton} onPress={reportRideIssue}>
-                  <Text style={styles.rideIssueIcon}>!</Text>
-                  <View style={styles.rideChoiceCopy}>
-                    <Text style={styles.rideIssueTitle}>Report a problem with this ride</Text>
-                    <Text style={styles.rideIssueCopy}>Send FairFares details about a safety, driver, pickup, route, or behavior concern.</Text>
-                  </View>
-                  <Text style={styles.rideIssueArrow}>›</Text>
-                </TouchableOpacity>
                 {rideRequestStatus ? (
                   <View style={styles.rideRequestStatus}>
                     <Text style={styles.rideRequestStatusText}>{rideRequestStatus}</Text>
@@ -3487,11 +3901,11 @@ export function HousingScreen({
                 ) : null}
                 {!driverOffers.length && !savedUnmatchedRideId ? (
                   <TouchableOpacity style={styles.rideChoiceButton} onPress={() => data?.user ? void requestPlannedRide() : onRequireLogin?.()} disabled={rideBusy}>
-                    <Text style={styles.rideChoiceButtonText}>{rideBusy ? "Saving..." : data?.user ? "Save ride request" : "Sign in to save request"}</Text>
+                    <Text style={styles.rideChoiceButtonText}>{rideBusy ? t("savingRide") : data?.user ? t("saveRideRequest") : t("signInToSaveRide")}</Text>
                   </TouchableOpacity>
                 ) : null}
-              </ScrollView>
-            </View>
+              </View>
+            </ScrollView>
           )}
           {ridePlannerStage === "plan" && ridePlanBusy ? (
             <BlurView
@@ -3509,6 +3923,7 @@ export function HousingScreen({
             </BlurView>
           ) : null}
         </KeyboardAvoidingView>
+        {rideRatingDetailsTarget ? <MemberRatingsSheet userId={rideRatingDetailsTarget.id} memberName={rideRatingDetailsTarget.name} visible onClose={() => setRideRatingDetailsTarget(null)} /> : null}
       </Modal>
     );
   }
@@ -3585,9 +4000,9 @@ export function HousingScreen({
       Math.min(132, (viewportWidth - 28 - 20) / 3)
     );
     const rideHowItWorks = [
-      { title: "Search or list", copy: "Find a ride or post your trip", icon: appAssets.carpoolStepMapPin, tint: "#ffdddd" },
-      { title: "Match the route", copy: "Connect with verified users", icon: appAssets.carpoolStepPeopleCheck, tint: "#dcecff" },
-      { title: "Confirm in Chitthi", copy: "Chat, plan and ride together", icon: appAssets.carpoolStepChat, tint: "#dff7ea" }
+      { title: t("searchOrList"), copy: t("searchOrListCopy"), icon: appAssets.carpoolStepMapPin, tint: "#ffdddd" },
+      { title: t("matchRoute"), copy: t("matchRouteCopy"), icon: appAssets.carpoolStepPeopleCheck, tint: "#dcecff" },
+      { title: t("confirmInChitthi"), copy: t("confirmInChitthiCopy"), icon: appAssets.carpoolStepChat, tint: "#dff7ea" }
     ];
     const renderRideGlyph = (glyph: (typeof rideServicePosters)[number]["glyph"], small = false) => (
       <View style={[styles.rideGlyphWrap, small && styles.rideGlyphWrapSmall]}>
@@ -3634,20 +4049,20 @@ export function HousingScreen({
           <View style={[styles.rideDriverCta, isLight && styles.rideDriverCtaLight]}>
           <View style={styles.rideDriverCtaHeader}>
             <View style={styles.rideDriverCtaCopy}>
-              <Text style={styles.rideDriverCtaTitle} numberOfLines={1}>Find or offer a ride</Text>
-              <Text style={styles.rideDriverCtaText} numberOfLines={1}>Choose how you want to carpool</Text>
+              <Text style={styles.rideDriverCtaTitle} numberOfLines={1}>{t("findOrOfferRide")}</Text>
+              <Text style={styles.rideDriverCtaText} numberOfLines={1}>{t("chooseCarpool")}</Text>
             </View>
             <Image source={appAssets.carpoolHeroRiders} style={styles.rideDriverCtaPeople} resizeMode="contain" />
           </View>
           <View style={styles.ridePrimaryActions}>
             <TouchableOpacity style={[styles.rideFindButton, isLight && styles.rideActionLight, Platform.OS === "android" && styles.rideFindButtonAndroid]} activeOpacity={0.84} onPress={openRidePlanner}>
               <View style={styles.rideActionSymbol}><Text style={styles.rideActionSymbolText}>⌕</Text></View>
-              <Text style={styles.rideFindButtonText} numberOfLines={1}>Find a ride</Text>
+              <Text style={styles.rideFindButtonText} numberOfLines={1}>{t("findRide")}</Text>
               <Text style={styles.rideFindArrow}>›</Text>
             </TouchableOpacity>
             <TouchableOpacity style={[styles.rideOfferButton, isLight && styles.rideActionLight, Platform.OS === "android" && styles.rideOfferButtonAndroid]} activeOpacity={0.84} onPress={() => startRideOfferListing()}>
               <View style={styles.rideActionSymbol}><Text style={styles.rideActionSymbolText}>+</Text></View>
-              <Text style={styles.rideOfferButtonText} numberOfLines={1}>Offer a ride</Text>
+              <Text style={styles.rideOfferButtonText} numberOfLines={1}>{t("offerRide")}</Text>
               <Text style={styles.rideOfferArrow}>›</Text>
             </TouchableOpacity>
           </View>
@@ -3656,9 +4071,9 @@ export function HousingScreen({
 
         <View style={styles.ridePopularSection}>
           <View style={styles.ridePopularHeader}>
-            <Text style={styles.ridePopularTitle}>Popular destinations</Text>
+            <Text style={styles.ridePopularTitle}>{t("popularDestinations")}</Text>
             <TouchableOpacity onPress={openRidePlanner} activeOpacity={0.75}>
-              <Text style={styles.ridePopularViewAll}>View all ›</Text>
+              <Text style={styles.ridePopularViewAll}>{t("viewAll")} ›</Text>
             </TouchableOpacity>
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.ridePopularList}>
@@ -3688,11 +4103,11 @@ export function HousingScreen({
           <View style={styles.rideSimpleHeader}>
             <View>
               <Text style={styles.rideServiceDetailLabel}>CARPOOL</Text>
-              <Text style={styles.rideServiceDetailTitle}>How it works</Text>
+              <Text style={styles.rideServiceDetailTitle}>{t("howItWorks")}</Text>
             </View>
             <View style={styles.rideSimpleTrustPill}>
               <Image source={appAssets.carpoolTrustLeaf} style={styles.rideSimpleTrustIcon} resizeMode="contain" />
-              <Text style={styles.rideSimpleTrust}>Safe · Simple · Shared</Text>
+              <Text style={styles.rideSimpleTrust}>{t("safeSimpleShared")}</Text>
             </View>
           </View>
           <View style={styles.rideSimpleSteps}>
@@ -3715,18 +4130,22 @@ export function HousingScreen({
   }
 
   function renderQuickLinks() {
+    const localizedLinks = quickLinks.map((link) => ({
+      ...link,
+      title: link.key === "earn" ? (t("findRide")) : link.key === "cheapRide" ? (language === "te" ? "దగ్గర్లో చౌక రైడ్స్ చూడండి" : link.title) : (language === "te" ? "దూరం వెళ్తున్నారా? కార్ షేర్ ట్రై చేయండి" : link.title),
+    }));
     return (
       <View style={[styles.quickHero, isLight && styles.quickHeroLight]}>
-        <Text style={styles.quickPill}>Quick links</Text>
+        <Text style={styles.quickPill}>{t("quickLinks")}</Text>
         <Text style={[styles.quickHeaderTitle, isLight && styles.quickHeaderTitleLight]}>
-          Find rides, rentals, and roommate options <Text style={[styles.quickTitleAccent, isLight && styles.quickTitleAccentLight]}>wherever you are.</Text>
+          {t("quickLinksCopy")}
         </Text>
-        <Text style={styles.quickAnimatedWord}>
+        <Text style={styles.quickAnimatedWord} accessibilityLabel={currentQuickLinkWord}>
           {quickLinkAnimatedWord}
           <Text style={styles.quickCursor}>|</Text>
         </Text>
         <View style={styles.quickTextList}>
-          {quickLinks.map((link) => (
+          {localizedLinks.map((link) => (
             <TouchableOpacity key={link.key} activeOpacity={0.82} style={styles.quickTextLink} onPress={() => openQuickLink(link.key)}>
               <View style={[styles.quickTextDot, { backgroundColor: link.accent }]} />
               <Text style={[styles.quickTextTitle, isLight && styles.quickTextTitleLight]}>{link.title}</Text>
@@ -3808,53 +4227,6 @@ export function HousingScreen({
     {renderRideListingSuccess()}
     {renderRideOwnerTracker()}
     {renderRentalOwnerModal()}
-    <Modal visible={exportsInfoOpen} transparent animationType="fade" onRequestClose={() => setExportsInfoOpen(false)}>
-      <View style={styles.exportsInfoBackdrop}>
-        <View style={styles.exportsInfoModal}>
-          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.exportsInfoContent}>
-            <View style={styles.exportsInfoHeader}>
-              <View style={[styles.exportsInfoIcon, exportsInterestError && styles.exportsInfoIconError]}><Text style={styles.exportsInfoIconText}>{exportsInterestError ? "!" : exportsInterestSent ? "✓" : "↻"}</Text></View>
-              <View style={styles.exportsInfoHeadingCopy}>
-                <Text style={[styles.exportsInfoEyebrow, exportsInterestError && styles.exportsInfoEyebrowError]}>{exportsInterestError ? "Interest not recorded" : exportsInterestSent ? "Interest recorded" : "Recording your interest"}</Text>
-                <Text style={styles.exportsInfoTitle}>Exports &amp; Imports</Text>
-              </View>
-              <TouchableOpacity accessibilityLabel="Close export and import information" style={styles.exportsInfoClose} onPress={() => setExportsInfoOpen(false)}>
-                <Text style={styles.exportsInfoCloseText}>×</Text>
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.exportsInfoLead}>Thank you for your interest. We are exploring secure air, sea, and land shipping between India and international destinations.</Text>
-
-            {exportsInterestError ? (
-              <View style={styles.exportsInfoErrorNotice}>
-                <Text style={styles.exportsInfoErrorTitle}>We could not save your interest yet</Text>
-                <Text style={styles.exportsInfoErrorCopy}>{exportsInterestError}</Text>
-                <TouchableOpacity style={styles.exportsInfoRetryButton} onPress={showExportsInterest}>
-                  <Text style={styles.exportsInfoRetryText}>Try again</Text>
-                </TouchableOpacity>
-              </View>
-            ) : exportsInterestBusy ? <Text style={styles.exportsInfoSaving}>Saving your interest…</Text> : null}
-
-            <View style={styles.exportsInfoNotice}>
-              <Text style={styles.exportsInfoNoticeTitle}>Customs-accepted items only</Text>
-              <Text style={styles.exportsInfoNoticeCopy}>Every shipment would require item details and may need invoices, identity documents, permits, duties, or destination-specific paperwork. Final acceptance depends on customs, the carrier, and the destination country.</Text>
-            </View>
-
-            <Text style={styles.exportsInfoSectionTitle}>Items commonly considered</Text>
-            <Text style={styles.exportsInfoBody}>• Clothing, books, household goods and personal belongings{`\n`}• Documents, gifts and packaged non-perishable products{`\n`}• Business samples, spare parts and approved commercial goods</Text>
-
-            <Text style={styles.exportsInfoSectionTitle}>Restricted or prohibited examples</Text>
-            <Text style={styles.exportsInfoBody}>Weapons, explosives, illegal substances, undeclared cash, hazardous chemicals, counterfeit goods, certain batteries, medicines, foods, plants, seeds and animal products may be restricted or prohibited. Some items require special permits or specialist carriers.</Text>
-
-            <Text style={styles.exportsInfoFootnote}>This is an early service preview—not a shipping quote or acceptance guarantee. FairFares will publish supported routes, item rules, pricing, insurance and customs requirements before launch.</Text>
-
-            <TouchableOpacity style={styles.exportsInfoDoneButton} onPress={() => setExportsInfoOpen(false)}>
-              <Text style={styles.exportsInfoDoneText}>Got it</Text>
-            </TouchableOpacity>
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
     <ScrollView
       ref={scrollRef}
       style={[styles.screen, { backgroundColor: topOverscrollBackground }]}
@@ -3907,40 +4279,47 @@ export function HousingScreen({
         <View style={styles.housingHero}>
           <Image source={appAssets.housingWideHero} style={styles.housingHeroImage} resizeMode="cover" />
           <View pointerEvents="none" style={styles.housingHeroImageShade} />
-          <TouchableOpacity style={styles.housingHeroSearchHotspot} onPress={onOpenSearch} activeOpacity={0.82} accessibilityRole="button" accessibilityLabel="Search housing by city or area">
+          <TouchableOpacity style={styles.housingHeroSearchHotspot} onPress={onOpenSearch} activeOpacity={0.82} accessibilityRole="button" accessibilityLabel={t("searchHousing")}>
             <View style={styles.housingHeroSearchPin}><Text style={styles.housingHeroSearchPinText}>⌖</Text></View>
-            <Text style={styles.housingHeroSearchText} numberOfLines={1}>Where do you want to live?</Text>
-            <View style={styles.housingHeroSearchButton}><Text style={styles.housingHeroSearchButtonText}>⌕ Search</Text></View>
+            <Text style={styles.housingHeroSearchText} numberOfLines={1}>{t("whereLive")}</Text>
+            <View style={styles.housingHeroSearchButton}><Text style={styles.housingHeroSearchButtonText}>⌕ {t("search")}</Text></View>
           </TouchableOpacity>
           <View style={styles.housingHeroReviewPanel} pointerEvents="none">
             <View style={styles.housingHeroReviewIcon}><Text style={styles.housingHeroReviewIconText}>🤝</Text></View>
             <View style={styles.housingHeroReviewCopy}>
-              <Text style={styles.housingHeroReviewTitle}>Renters & owners</Text>
-              <Text style={styles.housingHeroReviewRating}>Rate each other</Text>
-              <Text style={styles.housingHeroReviewMeta}>See ratings before you connect.</Text>
+              <Text style={styles.housingHeroReviewTitle}>{t("rentersOwners")}</Text>
+              <Text style={styles.housingHeroReviewRating}>{t("rateEachOther")}</Text>
+              <Text style={styles.housingHeroReviewMeta}>{t("seeRatings")}</Text>
             </View>
             <View style={styles.housingHeroRatingGroup}>
-              <Text style={styles.housingHeroRatingLabel}>Renter rating</Text>
+              <Text style={styles.housingHeroRatingLabel}>{t("renterRating")}</Text>
               <Text style={styles.housingHeroRatingValue}>⭐ 4.7</Text>
               <Text style={styles.housingHeroRatingReviews}>(320 reviews)</Text>
             </View>
             <View style={styles.housingHeroRatingGroup}>
-              <Text style={styles.housingHeroRatingLabel}>Owner rating</Text>
+              <Text style={styles.housingHeroRatingLabel}>{t("ownerRating")}</Text>
               <Text style={styles.housingHeroRatingValue}>🏠 4.8</Text>
               <Text style={styles.housingHeroRatingReviews}>(440 reviews)</Text>
             </View>
           </View>
         </View>
         <View style={styles.housingIntentHeader}>
-          <Text style={styles.housingIntentHeading}>What would you like to do?</Text>
-          <TouchableOpacity style={styles.housingIntentViewAll} onPress={onOpenSearch} accessibilityRole="button" accessibilityLabel="View all housing listings">
-            <Text style={styles.housingIntentViewAllText}>View all</Text>
+          <Text style={styles.housingIntentHeading}>{t("whatWouldYouLike")}</Text>
+          <TouchableOpacity style={styles.housingIntentViewAll} onPress={onOpenSearch} accessibilityRole="button" accessibilityLabel={t("viewAllListings")}>
+            <Text style={styles.housingIntentViewAllText}>{t("viewAll")}</Text>
             <Text style={styles.housingIntentViewAllArrow}>›</Text>
           </TouchableOpacity>
         </View>
         <View style={styles.housingIntentGrid}>
           {housingIntentCards.map((item) => {
             const active = selectedNeed === item.value;
+            const intentCopy = item.value === "need_place"
+              ? { title: t("needPlace"), subtitle: t("findRoomsHomes") }
+              : item.value === "need_roommates"
+                ? { title: t("needRoommates"), subtitle: t("findPeopleShare") }
+                : item.value === "have_place"
+                  ? { title: t("havePlace"), subtitle: t("listRoomProperty") }
+                  : { title: t("needRide"), subtitle: t("findOfferRide") };
             return (
               <TouchableOpacity
                 key={item.value}
@@ -3956,14 +4335,14 @@ export function HousingScreen({
                   onPostNeed(item.value);
                 }}
                 accessibilityRole="button"
-                accessibilityLabel={item.title}
+                accessibilityLabel={intentCopy.title}
               >
                 <View style={[styles.housingIntentIconBubble, { backgroundColor: `${item.accent}20` }]}>
                   {renderHousingIntentIcon(item.icon, item.accent)}
                 </View>
                 <View style={styles.housingIntentCopy}>
-                  <Text style={styles.housingIntentTitle} numberOfLines={1}>{item.title}</Text>
-                  <Text style={styles.housingIntentSubtitle} numberOfLines={1}>{item.subtitle}</Text>
+                  <Text style={styles.housingIntentTitle} numberOfLines={2}>{intentCopy.title}</Text>
+                  <Text style={styles.housingIntentSubtitle} numberOfLines={2}>{intentCopy.subtitle}</Text>
                 </View>
                 <View style={styles.housingIntentArrow}><Text style={styles.housingIntentArrowText}>›</Text></View>
               </TouchableOpacity>
@@ -4140,37 +4519,14 @@ export function HousingScreen({
       <View style={styles.rentalSectionHeader}>
         <View style={styles.rentalSectionCopy}>
           <Text style={styles.rentalSectionEyebrow}>FairFares car rentals</Text>
-          <Text style={styles.rentalSectionTitle}>Cheap car rentals</Text>
+          <Text style={styles.rentalSectionTitle}>{t("cheapCarRentals")}</Text>
         </View>
         <TouchableOpacity style={styles.rentalSectionAction} onPress={() => { onNeedSelect("rental_cars"); setMode("cheapCars"); }} activeOpacity={0.78} accessibilityRole="button" accessibilityLabel="View rental cars">
-          <Text style={styles.rentalSectionActionText}>View cars</Text>
+          <Text style={styles.rentalSectionActionText}>{t("viewCars")}</Text>
           <Text style={styles.rentalSectionArrow}>→</Text>
         </TouchableOpacity>
       </View>
       <RentalPromoCarousel onPress={() => { onNeedSelect("rental_cars"); setMode("cheapCars"); }} />
-      <SectionHeader title="Exports & Imports" />
-      <View style={[styles.exportsImportsCard, isLight && styles.exportsImportsCardLight]}>
-        <View style={styles.exportsImportsImageFrame}>
-          <Image source={appAssets.exportsImportsPromo} style={styles.exportsImportsImage} resizeMode="contain" />
-        </View>
-        <View style={styles.exportsImportsCopy}>
-          <View style={styles.exportsImportsBadge}>
-            <Text style={styles.exportsImportsBadgeText}>Coming soon</Text>
-          </View>
-          <Text style={[styles.exportsImportsTitle, isLight && styles.exportsImportsTitleLight]}>Move goods between India and the world</Text>
-          <Text style={[styles.exportsImportsMeta, isLight && styles.exportsImportsMetaLight]}>Interested in safe import and export support? Show your interest and help us bring this service sooner.</Text>
-          <TouchableOpacity
-            activeOpacity={0.84}
-            style={[styles.exportsImportsButton, exportsInterestSent && styles.exportsImportsButtonSent]}
-            onPress={showExportsInterest}
-            disabled={exportsInterestBusy}
-          >
-            <Text style={[styles.exportsImportsButtonText, exportsInterestSent && styles.exportsImportsButtonTextSent]}>
-              {exportsInterestSent ? "✓ Interest recorded · View details" : exportsInterestBusy ? "Recording..." : "I'm interested"}
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
       {renderQuickLinks()}
         </>
       )}
@@ -4649,7 +5005,7 @@ const styles = StyleSheet.create({
   housingIntentViewAllText: { color: "#bdeed7", fontSize: 13, fontWeight: "800" },
   housingIntentViewAllArrow: { color: "#75dfad", fontSize: 24, lineHeight: 25, fontWeight: "600", marginTop: -2 },
   housingIntentGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", rowGap: 10 },
-  housingIntentCard: { width: "48.3%", minHeight: 102, borderRadius: 18, borderWidth: 1, borderColor: "rgba(136, 213, 174, .18)", padding: 12, overflow: "hidden", backgroundColor: "#14211b" },
+  housingIntentCard: { width: "48.3%", minHeight: 118, borderRadius: 18, borderWidth: 1, borderColor: "rgba(136, 213, 174, .18)", padding: 12, overflow: "hidden", backgroundColor: "#14211b" },
   housingIntentCardActive: { transform: [{ scale: 0.985 }] },
   housingIntentIconBubble: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", transform: [{ scale: 0.72 }], marginBottom: 3 },
   intentHouseIcon: { width: 37, height: 36, alignItems: "center", justifyContent: "flex-end" },
@@ -4673,8 +5029,8 @@ const styles = StyleSheet.create({
   intentCarSolidWheelLeft: { left: 7 },
   intentCarSolidWheelRight: { right: 7 },
   housingIntentCopy: { marginTop: "auto", paddingRight: 24 },
-  housingIntentTitle: { color: "#f4fbf7", fontSize: 14, lineHeight: 17, fontWeight: "800", letterSpacing: -0.15 },
-  housingIntentSubtitle: { color: "#9bb5a8", fontSize: 10, lineHeight: 13, marginTop: 2, fontWeight: "600" },
+  housingIntentTitle: { color: "#f4fbf7", fontSize: 14, lineHeight: 18, fontWeight: "800", letterSpacing: -0.15, flexShrink: 1 },
+  housingIntentSubtitle: { color: "#9bb5a8", fontSize: 10, lineHeight: 13, marginTop: 2, fontWeight: "600", flexShrink: 1 },
   housingIntentArrow: { position: "absolute", right: 10, bottom: 10, width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(236, 255, 246, .08)" },
   housingIntentArrowText: { color: "#7be1b1", fontSize: 22, lineHeight: 24, fontWeight: "700", marginTop: -3 },
   listingSectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
@@ -5602,10 +5958,13 @@ const styles = StyleSheet.create({
   rideListingSuccessSecondary: { minHeight: 48, paddingHorizontal: 24, alignItems: "center", justifyContent: "center", marginTop: 2 },
   rideListingSuccessSecondaryText: { color: "#dce7e2", fontSize: 14, fontWeight: "900" },
   ridePlannerScreen: { flex: 1, backgroundColor: "#111" },
-  ridePlannerContent: { paddingTop: 26, paddingHorizontal: 20, paddingBottom: 40, gap: 16 },
+  ridePlannerPlanPage: { flex: 1 },
+  ridePlannerContent: { paddingTop: 26, paddingHorizontal: 20, paddingBottom: 128, gap: 16 },
+  ridePlannerActionDock: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 18, borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.08)", backgroundColor: "#111" },
   ridePlannerHandle: { alignSelf: "center", width: 54, height: 5, borderRadius: 3, backgroundColor: "rgba(255,255,255,0.20)", marginBottom: 2 },
   ridePlannerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 48 },
   ridePlannerBack: { width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center" },
+  ridePlannerHeaderSpacer: { flex: 1 },
   ridePlannerBackText: { color: "#f7f7f8", fontSize: 32, lineHeight: 34, fontWeight: "500" },
   ridePlannerTitle: { color: "#f7f7f8", fontSize: 24, fontWeight: "900" },
   ridePlannerPillRow: { flexDirection: "row", gap: 10 },
@@ -5614,6 +5973,10 @@ const styles = StyleSheet.create({
   ridePlannerPillText: { color: "#202124", fontWeight: "900", fontSize: 15 },
   ridePlannerOwnerHint: { color: "#c7c9cc", fontSize: 14, lineHeight: 20, fontWeight: "800" },
   rideRouteInputCard: { flexDirection: "row", alignItems: "center", borderWidth: 2, borderColor: "#35383d", borderRadius: 14, padding: 10, gap: 10 },
+  rideListingRouteSummary: { minHeight: 78, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 16, borderWidth: 1, borderColor: "#26333d", borderRadius: 16, paddingHorizontal: 16, paddingVertical: 13, backgroundColor: "#15191f" },
+  rideListingRouteSummaryLabel: { color: "#8f9bad", fontSize: 11, fontWeight: "900", letterSpacing: 1.2, marginBottom: 5 },
+  rideListingRouteSummaryText: { color: "#f5f7fa", fontSize: 16, lineHeight: 22, fontWeight: "800", maxWidth: 265 },
+  rideListingRouteEdit: { color: theme.colors.blue, fontSize: 14, fontWeight: "900" },
   rideRouteRail: { width: 18, alignItems: "center" },
   rideRouteDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: "#f7f7f8" },
   rideRouteRailLine: { width: 3, height: 42, backgroundColor: "#8d9299" },
@@ -5651,36 +6014,64 @@ const styles = StyleSheet.create({
   rideTypePromptChipMeta: { color: "#aeb2b8", fontSize: 11, marginTop: 3, fontWeight: "800" },
   rideTypePromptChipMetaActive: { color: "#34373b" },
   rideTripDetails: {
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: "rgba(59,130,246,0.32)",
-    backgroundColor: "rgba(59,130,246,0.09)",
-    padding: 12,
-    gap: 10
+    paddingTop: 4,
+    gap: 14
   },
-  rideTripDetailsTitle: { color: "#f7f7f8", fontSize: 16, fontWeight: "900" },
-  rideTripHint: { color: "#b6bac0", fontSize: 12, lineHeight: 17, fontWeight: "700" },
-  rideTripDetailsRow: { flexDirection: "row", gap: 10 },
-  rideTripField: { flex: 1, minWidth: 0, gap: 5 },
-  rideTripFieldFull: { width: "100%", gap: 5 },
-  rideTripLabel: { color: "#c7c9cc", fontSize: 11, fontWeight: "900", textTransform: "uppercase", letterSpacing: 0.4 },
+  rideTripDetailsTitle: { color: "#f7f7f8", fontSize: 20, letterSpacing: -0.35, fontWeight: "900" },
+  rideListingStepHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  rideListingStepCount: { color: "#8fc5ff", fontSize: 12, fontWeight: "900", letterSpacing: 0.7, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, backgroundColor: "rgba(59,130,246,0.11)" },
+  rideTripHint: { color: "#aeb4bc", fontSize: 13, lineHeight: 18, fontWeight: "600" },
+  rideIdentityGate: { borderRadius: 14, borderWidth: 1, borderColor: "rgba(88,211,164,0.34)", backgroundColor: "rgba(30,104,75,0.18)", padding: 11, gap: 9 },
+  rideIdentityGateVerified: { borderColor: "rgba(88,211,164,0.62)", backgroundColor: "rgba(30,104,75,0.28)" },
+  rideIdentityGateCopy: { gap: 3 },
+  rideIdentityGateTitle: { color: "#ecfff6", fontSize: 14, fontWeight: "900" },
+  rideIdentityGateText: { color: "#b8d4c7", fontSize: 12, lineHeight: 17, fontWeight: "700" },
+  rideIdentityActions: { flexDirection: "row", gap: 8 },
+  rideIdentityGateButton: { flex: 1, minHeight: 38, borderRadius: 10, alignItems: "center", justifyContent: "center", paddingHorizontal: 8, borderWidth: 1, borderColor: "rgba(255,255,255,0.18)", backgroundColor: "rgba(255,255,255,0.07)" },
+  rideIdentityGateButtonReady: { borderColor: "rgba(78,222,164,0.76)", backgroundColor: "rgba(45,182,129,0.18)" },
+  rideIdentityGateButtonText: { color: "#effff8", fontSize: 12, fontWeight: "900", textAlign: "center" },
+  rideTripDetailsRow: { flexDirection: "row", gap: 12 },
+  rideTripModeRow: { flexDirection: "row", gap: 5, padding: 5, borderRadius: 16, backgroundColor: "#20242d" },
+  rideTripModeButton: { flex: 1, minHeight: 44, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+  rideTripModeButtonActive: { backgroundColor: "#123e35", borderWidth: 1, borderColor: "#36c697" },
+  rideTripModeText: { color: "#aeb4bc", fontSize: 14, fontWeight: "800" },
+  rideTripModeTextActive: { color: "#ecfff7" },
+  rideRepeatToggle: { flexDirection: "row", alignItems: "center", minHeight: 58, borderRadius: 14, borderWidth: 1, borderColor: "rgba(255,255,255,0.15)", backgroundColor: "rgba(255,255,255,0.04)", paddingHorizontal: 12, gap: 10 },
+  rideRepeatToggleActive: { borderColor: "rgba(63,174,242,0.7)", backgroundColor: "rgba(59,130,246,0.10)" },
+  rideRepeatToggleArrow: { color: "#e6e9ed", fontSize: 20, fontWeight: "900" },
+  rideRepeatCalendar: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
+  rideRepeatDay: { width: "22%", minHeight: 40, borderRadius: 11, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(255,255,255,0.14)", backgroundColor: "rgba(255,255,255,0.04)", paddingHorizontal: 4 },
+  rideRepeatDayActive: { borderColor: "#54d9a7", backgroundColor: "rgba(30,165,111,0.22)" },
+  rideRepeatDayText: { color: "#c7c9cc", fontSize: 11, fontWeight: "900" },
+  rideRepeatDayTextActive: { color: "#eafff6" },
+  rideTripField: { flex: 1, minWidth: 0, gap: 7 },
+  rideTripFieldFull: { width: "100%", gap: 7 },
+  rideTripLabel: { color: "#aeb4bc", fontSize: 11, fontWeight: "900", textTransform: "uppercase", letterSpacing: 0.8 },
   rideTripInput: {
-    minHeight: 46,
+    minHeight: 52,
     borderRadius: 14,
-    backgroundColor: "rgba(255,255,255,0.08)",
+    backgroundColor: "#242934",
     borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.10)",
+    borderColor: "rgba(255,255,255,0.13)",
     color: "#f7f7f8",
     paddingHorizontal: 12,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "900"
   },
+  rideContributionHint: { color: "#68d4ad", fontSize: 12, lineHeight: 16, fontWeight: "800" },
+  rideListingBackStep: { alignSelf: "flex-start", minHeight: 38, justifyContent: "center", paddingHorizontal: 4 },
+  rideListingBackStepText: { color: "#d8e9ff", fontSize: 14, fontWeight: "900" },
   rideSavedRow: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
   rideSavedRowCompact: { flexDirection: "row" },
   rideSavedItem: { flex: 1, minHeight: 58, flexDirection: "row", alignItems: "center", gap: 12 },
   rideSavedIcon: { color: "#c7c9cc", fontSize: 22 },
   rideSavedTitle: { color: "#f7f7f8", fontSize: 16, fontWeight: "900" },
   rideSavedMeta: { color: "#9da1a8", fontSize: 14 },
+  rideCurrentLocationPrimary: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 16, borderWidth: 1, borderColor: "rgba(255,255,255,0.12)", backgroundColor: "rgba(255,255,255,0.045)" },
+  rideCurrentLocationPrimaryIcon: { color: "#c7c9cc", fontSize: 22, width: 30, textAlign: "center" },
+  rideCurrentLocationPrimaryCopy: { flex: 1, minWidth: 0 },
+  rideCurrentLocationPrimaryTitle: { color: "#f7f7f8", fontSize: 16, fontWeight: "900" },
+  rideCurrentLocationPrimaryMeta: { color: "#9da1a8", fontSize: 13, marginTop: 2 },
   rideSuggestionList: { borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.16)" },
   rideSuggestionHelp: { color: "#9da1a8", fontSize: 14, paddingVertical: 12, fontWeight: "800" },
   rideSuggestionRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: "rgba(255,255,255,0.08)" },
@@ -5701,6 +6092,7 @@ const styles = StyleSheet.create({
   rideSearchLoadingCopy: { color: "#b6bac0", ...theme.typography.body, textAlign: "center" },
   rideSearchLoadingPromo: { width: 354, height: 237, maxWidth: "100%", borderRadius: theme.radius.sm, marginTop: 6 },
   rideChoiceScreen: { flex: 1, backgroundColor: "#111" },
+  rideChoiceScreenContent: { paddingBottom: 32 },
   rideChoiceMap: { flex: 1, minHeight: 320, backgroundColor: "#202632", overflow: "hidden" },
   rideChoiceMapImage: { ...StyleSheet.absoluteFillObject, opacity: 0.94 },
   rideChoiceMapFallback: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center", gap: 8, backgroundColor: "#202632" },
@@ -5715,7 +6107,7 @@ const styles = StyleSheet.create({
   rideMapLabelText: { color: "#f7f7f8", fontSize: 14, fontWeight: "900" },
   rideMapOpenButton: { position: "absolute", right: 16, top: 34, backgroundColor: "rgba(0,0,0,0.72)", borderRadius: theme.radius.pill, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderColor: "rgba(255,255,255,0.18)" },
   rideMapOpenButtonText: { color: "#f7f7f8", fontSize: 12, fontWeight: "900" },
-  rideChoiceSheet: { maxHeight: "76%", backgroundColor: "#151515", borderTopLeftRadius: 24, borderTopRightRadius: 24 },
+  rideChoiceSheet: { backgroundColor: "#151515", borderTopLeftRadius: 24, borderTopRightRadius: 24, marginTop: -18 },
   rideChoiceSheetContent: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 86, gap: 12 },
   rideChoiceTitle: { color: "#f7f7f8", textAlign: "center", fontSize: 26, fontWeight: "900" },
   rideDriverNotify: { color: "#b6bac0", textAlign: "center", fontSize: 12, lineHeight: 17, fontWeight: "700" },
@@ -5743,23 +6135,49 @@ const styles = StyleSheet.create({
     fontWeight: "900"
   },
   rideChoiceRow: {
-    minHeight: 132,
-    borderRadius: 20,
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
+    borderRadius: 18,
+    paddingHorizontal: 16,
+    paddingVertical: 15,
     borderWidth: 1,
-    borderColor: "rgba(58,139,255,0.30)",
-    backgroundColor: "rgba(8,24,52,0.92)",
-    shadowColor: theme.colors.blue,
-    shadowOpacity: 0.15,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 }
+    borderColor: "#3d4249",
+    backgroundColor: "#24272c",
+    gap: 12
   },
-  rideChoiceRowActive: { borderColor: theme.colors.blue, backgroundColor: "rgba(12,38,82,0.96)", shadowOpacity: 0.32 },
-  rideChoiceRowExpired: { borderColor: "rgba(244,83,128,0.46)", backgroundColor: "rgba(50,14,31,0.66)", shadowColor: "#f45380", shadowOpacity: 0.12 },
+  rideChoiceRowActive: { borderColor: "#4285df", backgroundColor: "#272d36" },
+  rideChoiceRowExpired: { borderColor: "rgba(244,83,128,0.46)", backgroundColor: "#30252a" },
+  rideOfferTimeline: { flexDirection: "row", alignItems: "stretch", minHeight: 70 },
+  rideOfferTimeBlock: { width: 64, justifyContent: "space-between", paddingVertical: 1 },
+  rideOfferTime: { color: "#f5f7fb", fontSize: 20, lineHeight: 24, fontWeight: "900", fontVariant: ["tabular-nums"] },
+  rideOfferDate: { color: "#aeb8c8", fontSize: 11, fontWeight: "700" },
+  rideOfferRail: { width: 27, alignItems: "center", justifyContent: "space-between", paddingVertical: 4 },
+  rideOfferRailDot: { width: 13, height: 13, borderRadius: 7, borderWidth: 3, borderColor: "#e9eef8", backgroundColor: "#24272c", zIndex: 1 },
+  rideOfferRailLine: { position: "absolute", top: 15, bottom: 15, width: 3, backgroundColor: "#e9eef8", borderRadius: 2 },
+  rideOfferRouteCopy: { flex: 1, minWidth: 0, justifyContent: "space-between", paddingVertical: 1, paddingLeft: 4 },
+  rideOfferPlace: { color: "#f5f7fb", fontSize: 20, lineHeight: 25, fontWeight: "800" },
+  rideOfferFare: { minWidth: 74, alignItems: "flex-end", justifyContent: "flex-start" },
+  rideOfferFareValue: { color: "#f5f7fb", fontSize: 24, lineHeight: 28, fontWeight: "900", fontVariant: ["tabular-nums"] },
+  rideOfferFareMeta: { color: "#aeb8c8", fontSize: 9, fontWeight: "900", textTransform: "uppercase", letterSpacing: 0.7, marginTop: 3 },
+  rideOfferFareSeats: { color: "#d7e2f5", fontSize: 11, fontWeight: "800", marginTop: 7 },
+  rideOfferDivider: { height: StyleSheet.hairlineWidth, backgroundColor: "#3b4047" },
+  rideOfferDriverRow: { flexDirection: "row", alignItems: "center", minHeight: 45, gap: 10 },
+  rideOfferAvatar: { width: 42, height: 42, borderRadius: 21, overflow: "visible", borderWidth: 2, borderColor: "#4d9aff", backgroundColor: "#30353a" },
+  rideOfferAvatarInitial: { color: "#dce7fa", fontSize: 15, fontWeight: "900" },
+  rideOfferVerifiedMark: { position: "absolute", right: -4, bottom: -2, width: 17, height: 17, borderRadius: 9, backgroundColor: "#287ee9", borderWidth: 2, borderColor: "#24272c", alignItems: "center", justifyContent: "center" },
+  rideOfferVerifiedMarkText: { color: "#fff", fontSize: 10, fontWeight: "900" },
+  rideOfferDriverCopy: { flex: 1, minWidth: 0, gap: 2 },
+  rideOfferDriverName: { color: "#e9eef8", fontSize: 16, fontWeight: "800" },
+  rideOfferRating: { color: "#b8c4d8", fontSize: 12, fontWeight: "800", textDecorationLine: "underline", textDecorationColor: "rgba(184,196,216,0.42)" },
+  rideOfferTrust: { color: "#77ddb3", fontSize: 10, fontWeight: "800", marginTop: 2 },
+  rideOfferSeatPill: { color: "#d7e2f5", fontSize: 11, fontWeight: "800", overflow: "hidden", borderRadius: 12, borderWidth: 1, borderColor: "#485261", backgroundColor: "#303640", paddingHorizontal: 8, paddingVertical: 5 },
+  rideOfferShareButton: { marginLeft: "auto", minHeight: 32, borderRadius: theme.radius.pill, borderWidth: 1, borderColor: "#485261", backgroundColor: "#303640", justifyContent: "center", paddingHorizontal: 10 },
+  rideOfferShareText: { color: "#d7e2f5", fontSize: 11, fontWeight: "800" },
+  rideChoiceExpanded: { gap: 10, paddingTop: 2 },
+  rideOfferDetails: { borderRadius: 12, borderWidth: 1, borderColor: "#3d4653", backgroundColor: "rgba(9,13,19,0.30)", overflow: "hidden" },
+  rideOfferDetailRow: { minHeight: 34, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, paddingHorizontal: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#3b414a" },
+  rideOfferDetailLabel: { color: "#9eacbf", fontSize: 11, fontWeight: "800" },
+  rideOfferDetailValue: { color: "#edf2fb", flexShrink: 1, textAlign: "right", fontSize: 11, fontWeight: "800" },
+  rideOfferDetailVerified: { color: "#64d4a6" },
+  rideOfferDetailMuted: { color: "#aeb8c8" },
   rideChoiceIcon: { width: 46, height: 36 },
   rideChoiceRouteBadge: {
     width: 44,
@@ -5792,22 +6210,35 @@ const styles = StyleSheet.create({
     paddingVertical: 4
   },
   rideChoiceChipExpired: { color: "#fecaca", borderColor: "rgba(248,113,113,0.35)", backgroundColor: "rgba(239,68,68,0.12)" },
-  rideChoiceActionRow: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 9 },
+  rideChoiceActionRow: { flexDirection: "row", gap: 8 },
   rideChoiceSmallButton: {
-    minHeight: 30,
+    minHeight: 40,
     borderRadius: theme.radius.pill,
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.14)",
     backgroundColor: "rgba(255,255,255,0.06)",
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 9,
+    paddingHorizontal: 13,
     flexDirection: "row",
     gap: 5
   },
-  rideChoiceSmallButtonText: { color: "#f7f7f8", fontSize: 10, fontWeight: "800" },
-  rideChoiceRequestButton: { backgroundColor: "#f7f7f8", borderColor: "#f7f7f8", paddingHorizontal: 13 },
-  rideChoiceRequestButtonText: { color: "#111214", fontSize: 11, fontWeight: "900" },
+  rideChoiceFullButton: { flex: 1, paddingHorizontal: 6 },
+  rideInstantBookingToggle: { flexDirection: "row", alignItems: "center", minHeight: 62, borderRadius: 14, borderWidth: 1, borderColor: "rgba(255,255,255,0.15)", backgroundColor: "rgba(255,255,255,0.04)", padding: 12, gap: 10 },
+  rideInstantBookingToggleActive: { borderColor: "rgba(34,197,94,0.7)", backgroundColor: "rgba(34,197,94,0.10)" },
+  rideInstantBookingCopy: { flex: 1, gap: 2 },
+  rideInstantBookingTitle: { color: "#f7f7f8", fontSize: 13, fontWeight: "900" },
+  rideInstantBookingHint: { color: "#aeb2b8", fontSize: 11, lineHeight: 15, fontWeight: "700" },
+  rideInstantBookingKnob: { width: 30, height: 30, borderRadius: 15, borderWidth: 1, borderColor: "#5c6673", alignItems: "center", justifyContent: "center" },
+  rideInstantBookingKnobActive: { borderColor: "#3cd29f", backgroundColor: "#087a59" },
+  rideInstantBookingKnobText: { color: "#f7f7f8", fontSize: 16, fontWeight: "900" },
+  rideChoiceSmallButtonText: { color: "#f7f7f8", fontSize: 12, fontWeight: "800" },
+  rideChoiceRequestButton: { backgroundColor: "#f7f7f8", borderColor: "#f7f7f8", paddingHorizontal: 16 },
+  rideChoiceRequestButtonText: { color: "#111214", fontSize: 13, fontWeight: "900" },
+  rideChoiceNegotiateButton: { backgroundColor: "rgba(39,126,233,0.14)", borderColor: "rgba(74,145,242,0.72)", paddingHorizontal: 16 },
+  rideChoiceNegotiateText: { color: "#dbe9ff", fontSize: 13, fontWeight: "900" },
+  rideChoiceReportButton: { minHeight: 30, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
+  rideChoiceReportText: { color: "#f0a8a8", fontSize: 10, fontWeight: "800", textDecorationLine: "underline" },
   rideChoiceChatButton: { borderColor: "rgba(66,143,255,0.38)", backgroundColor: "rgba(26,78,169,0.18)" },
   rideChoiceChatIcon: { width: 18, height: 15 },
   rideChoiceContribution: { alignItems: "flex-end", gap: 1 },

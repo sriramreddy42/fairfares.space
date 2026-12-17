@@ -8,7 +8,9 @@ import { useResponsiveLayout } from "../utils/layout";
 import { shareHousingListing } from "../utils/listingShare";
 import { requestUserLocationPermission } from "../utils/locationPermission";
 import { avatarInitials } from "../utils/text";
+import { formatRideDistance, formatRideRadius } from "../utils/rideDistance";
 import { BootstrapPayload, HousingActivityPost, RentalServiceBooking, RidePost } from "../types";
+import { useLanguage } from "../i18n";
 
 type Props = {
   data: BootstrapPayload | null;
@@ -100,16 +102,16 @@ function etaFromDistance(distance: number | null | undefined) {
 function distanceCopy(ride: RidePost) {
   const distance = ride.pickupDistanceMiles ?? ride.routeDeviationMiles ?? ride.distanceMiles;
   if (distance === null || distance === undefined) return "Distance calculating";
-  return `${Number(distance).toFixed(Number(distance) % 1 ? 1 : 0)} mi from pickup`;
+  return `${formatRideDistance(distance, ride)} from pickup`;
 }
 
 function pickupDropCopy(ride: RidePost) {
   const pickup = ride.pickupDistanceMiles === null || ride.pickupDistanceMiles === undefined
     ? ""
-    : `${Number(ride.pickupDistanceMiles).toFixed(Number(ride.pickupDistanceMiles) % 1 ? 1 : 0)} mi pickup`;
+    : `${formatRideDistance(ride.pickupDistanceMiles, ride)} pickup`;
   const dropoff = ride.dropoffDistanceMiles === null || ride.dropoffDistanceMiles === undefined
     ? ""
-    : `${Number(ride.dropoffDistanceMiles).toFixed(Number(ride.dropoffDistanceMiles) % 1 ? 1 : 0)} mi drop-off`;
+    : `${formatRideDistance(ride.dropoffDistanceMiles, ride)} drop-off`;
   return [pickup, dropoff].filter(Boolean).join(" · ") || "Pickup/drop-off calculating";
 }
 
@@ -122,7 +124,7 @@ function statusCopy(ride: RidePost) {
   if (status === "ARRIVED") return "Driver arrived";
   if (status === "IN_PROGRESS") return "Ride in progress";
   if (ride.dispatchNotifiedCount) return `Matching · ${ride.dispatchNotifiedCount} nearby driver${ride.dispatchNotifiedCount === 1 ? "" : "s"} notified`;
-  if (ride.dispatchNearestRadius) return `Matching within ${ride.dispatchNearestRadius} mi`;
+  if (ride.dispatchNearestRadius) return `Matching within ${formatRideRadius(ride.dispatchNearestRadius, ride)}`;
   return titleCase(status);
 }
 
@@ -140,7 +142,7 @@ function riderRequestStatusCopy(ride: RidePost) {
   const dispatch = (ride.dispatchStatus || "").toUpperCase();
   const status = (dispatch || ride.status || "ACTIVE").toUpperCase();
   if (["MATCHING", "REQUESTED", "ACTIVE", "OPEN", "PENDING"].includes(status)) {
-    return ride.dispatchNearestRadius ? `Drivers within ${ride.dispatchNearestRadius} mi` : "Finding drivers";
+    return ride.dispatchNearestRadius ? `Drivers within ${formatRideRadius(ride.dispatchNearestRadius, ride)}` : "Finding drivers";
   }
   return statusCopy(ride);
 }
@@ -157,7 +159,7 @@ function detourCopy(ride: RidePost) {
   const miles = ride.routeDeviationMiles;
   const minutes = ride.routeDeviationMinutes;
   if (miles === null || miles === undefined) return "Total detour: road check pending";
-  const mileLabel = `${Number(miles).toFixed(Number(miles) % 1 ? 1 : 0)} mi`;
+  const mileLabel = formatRideDistance(miles, ride);
   return minutes === null || minutes === undefined
     ? `Total detour: ${mileLabel} added · time pending`
     : `Total detour: ${Math.round(Number(minutes))} min · ${mileLabel} added`;
@@ -242,6 +244,7 @@ function ActivityIcon({ kind, color }: { kind: "route" | "items" | "riders" | "l
 }
 
 export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHousing, onEditHousing, onOpenServices, onOpenRideOwner, onRequireLogin }: Props) {
+  const { t } = useLanguage();
   const isLight = isLightAppearance(useColorScheme());
   const { width: windowWidth } = useWindowDimensions();
   const layout = useResponsiveLayout();
@@ -605,29 +608,29 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       ]}
       showsVerticalScrollIndicator={false}
     >
-      <Text style={styles.title}>Activity</Text>
+      <Text style={styles.title}>{t("activity")}</Text>
 
       {loading && !rides.length && !bookings.length && !housingActivity.length ? (
         <View style={[styles.activityLoadingCard, isLight && styles.flatLightCard]} accessibilityRole="progressbar">
           <ActivityIndicator size="large" color={theme.colors.brand} />
-          <Text style={styles.activityLoadingTitle}>Loading your activity…</Text>
-          <Text style={styles.activityLoadingCopy}>Checking trips, rentals, and housing listings.</Text>
+          <Text style={styles.activityLoadingTitle}>{t("activityLoading")}</Text>
+          <Text style={styles.activityLoadingCopy}>{t("activityLoadingCopy")}</Text>
         </View>
       ) : null}
 
       {!data?.user ? (
         <View style={styles.noticeCard}>
-          <Text style={styles.noticeTitle}>Login to see your trips</Text>
-          <Text style={styles.noticeCopy}>Ride requests, driver matches, rental bookings, housing posts, and Chitthi conversations show here after you sign in.</Text>
+          <Text style={styles.noticeTitle}>{t("loginToSeeTrips")}</Text>
+          <Text style={styles.noticeCopy}>{t("loginToSeeTripsCopy")}</Text>
           <TouchableOpacity style={styles.primaryPill} onPress={onRequireLogin}>
-            <Text style={styles.primaryPillText}>Login</Text>
+            <Text style={styles.primaryPillText}>{t("login")}</Text>
           </TouchableOpacity>
         </View>
       ) : null}
 
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Upcoming</Text>
-        {loading ? <View style={styles.inlineLoading}><ActivityIndicator size="small" color={theme.colors.brand} /><Text style={styles.sectionMeta}>Refreshing…</Text></View> : null}
+        <Text style={styles.sectionTitle}>{t("upcoming")}</Text>
+        {loading ? <View style={styles.inlineLoading}><ActivityIndicator size="small" color={theme.colors.brand} /><Text style={styles.sectionMeta}>{t("refreshing")}</Text></View> : null}
       </View>
 
       {upcomingRides.length ? (
@@ -702,8 +705,8 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       ) : (
         <TouchableOpacity style={[styles.emptyTripCard, isLight && styles.flatLightCard]} onPress={handleReserveRide}>
           <View style={styles.emptyTripText}>
-            <Text style={styles.emptyTitle}>You have no upcoming trips</Text>
-            <Text style={styles.emptyCopy}>Reserve your ride →</Text>
+            <Text style={styles.emptyTitle}>{t("noUpcomingTrips")}</Text>
+            <Text style={styles.emptyCopy}>{t("reserveRide")} →</Text>
           </View>
           <View style={styles.emptyIconBox}>
             <Text style={styles.emptyIcon}>📅</Text>
@@ -720,8 +723,8 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       ))}
 
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Your listings</Text>
-        <Text style={styles.sectionMeta}>{activeHousing.length} current · {pastHousing.length} previous</Text>
+        <Text style={styles.sectionTitle}>{t("yourPropertyListings")}</Text>
+        <Text style={styles.sectionMeta}>{activeHousing.length} {t("current")} · {pastHousing.length} {t("previous")}</Text>
       </View>
       {activeHousing.length ? activeHousing.slice(0, 4).map((post) => (
         <View key={`active-housing-${post.id}`} style={styles.historyRow}>
@@ -734,10 +737,10 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
           </TouchableOpacity>
           <View style={styles.listingActions}>
             <TouchableOpacity style={styles.listingAction} disabled={Boolean(housingEditBusyId)} onPress={() => void (async () => { setHousingEditBusyId(post.id); try { await onEditHousing?.(post.id); } finally { setHousingEditBusyId(""); } })()} accessibilityRole="button" accessibilityLabel={`Edit ${post.title}`}>
-              {housingEditBusyId === post.id ? <ActivityIndicator size="small" color={theme.colors.brand} /> : <Text style={styles.listingActionText}>✎ Edit</Text>}
+              {housingEditBusyId === post.id ? <ActivityIndicator size="small" color={theme.colors.brand} /> : <Text style={styles.listingActionText}>✎ {t("edit")}</Text>}
             </TouchableOpacity>
             <TouchableOpacity style={styles.listingAction} onPress={() => void shareHousingListing(post)} accessibilityRole="button" accessibilityLabel={`Share ${post.title}`}>
-              <Text style={styles.listingActionText}>↗ Share</Text>
+              <Text style={styles.listingActionText}>↗ {t("share")}</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.listingAction} disabled={Boolean(housingCompletionBusyId)} onPress={() => confirmHousingConnection(post)} accessibilityRole="button" accessibilityLabel={`Mark ${post.title} as ${/need|looking|request/i.test(post.modeLabel) ? "found" : "filled"}`}>
               {housingCompletionBusyId === post.id ? <ActivityIndicator size="small" color={theme.colors.brand} /> : <Text style={styles.listingActionText}>{/need|looking|request/i.test(post.modeLabel) ? "✓ Found" : "✓ Filled"}</Text>}
@@ -746,14 +749,14 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
         </View>
       )) : !loading ? (
         <TouchableOpacity style={styles.emptyPast} onPress={() => onOpenHousing?.()}>
-          <Text style={styles.emptyTitle}>No current listings</Text>
-          <Text style={styles.emptyCopy}>Homes, rooms, and roommate searches you post will appear here.</Text>
+          <Text style={styles.emptyTitle}>{t("noCurrentListings")}</Text>
+          <Text style={styles.emptyCopy}>{t("noCurrentListingsCopy")}</Text>
         </TouchableOpacity>
       ) : null}
 
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Carpool</Text>
-        <Text style={styles.sectionMeta}>{driverListedRides.length} listings · {pendingRiderRequests.length} requests</Text>
+        <Text style={styles.sectionTitle}>{t("carpool")}</Text>
+        <Text style={styles.sectionMeta}>{t("carpoolSummary", { listings: driverListedRides.length, requests: pendingRiderRequests.length })}</Text>
       </View>
       <View style={[styles.carpoolHub, isLight && styles.carpoolHubLight]}>
         <View style={styles.carpoolSummaryRow}>
@@ -761,7 +764,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
             <View style={[styles.summaryIconCircle, styles.summaryIconRoute]}><ActivityIcon kind="route" color="#ffffff" /></View>
             <View style={styles.summaryCopy}>
               <Text style={styles.carpoolSummaryNumber}>{driverListedRides.length}</Text>
-              <Text style={styles.carpoolSummaryLabel}>Listed routes</Text>
+              <Text style={styles.carpoolSummaryLabel}>{t("listedRoutes")}</Text>
             </View>
             <Text style={styles.summaryChevron}>›</Text>
           </View>
@@ -769,15 +772,15 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
             <View style={[styles.summaryIconCircle, styles.summaryIconItems]}><ActivityIcon kind="items" color="#ffffff" /></View>
             <View style={styles.summaryCopy}>
               <Text style={styles.carpoolSummaryNumber}>{carpoolActivityCount}</Text>
-              <Text style={styles.carpoolSummaryLabel}>Total items</Text>
+              <Text style={styles.carpoolSummaryLabel}>{t("totalItems")}</Text>
             </View>
             <Text style={styles.summaryChevron}>›</Text>
           </View>
         </View>
 
         <View style={styles.activityGroupHeader}>
-          <View style={styles.activityGroupTitleRow}><ActivityIcon kind="riders" color="#22e58a" /><Text style={styles.carpoolGroupLabel}>Rider requests</Text></View>
-          <TouchableOpacity onPress={() => onOpenRideOwner?.("requests")}><Text style={styles.viewRequestsText}>View all requests →</Text></TouchableOpacity>
+          <View style={styles.activityGroupTitleRow}><ActivityIcon kind="riders" color="#22e58a" /><Text style={styles.carpoolGroupLabel}>{t("riderRequests")}</Text></View>
+          <TouchableOpacity onPress={() => onOpenRideOwner?.("requests")}><Text style={styles.viewRequestsText}>{t("viewAllRequests")} →</Text></TouchableOpacity>
         </View>
         {pendingRiderRequests.length ? (
           pendingRiderRequests.slice(0, 4).map((ride) => (
@@ -799,22 +802,22 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
                   {!ride.isExpired && isPendingRiderRequest(ride) ? (
                     <><TouchableOpacity style={styles.acceptPill} onPress={() => handleRequestDecision(ride, "ACCEPT")} disabled={rideActionBusyId === ride.id}><Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Accept"}</Text></TouchableOpacity><TouchableOpacity style={styles.declinePill} onPress={() => handleRequestDecision(ride, "DECLINE")} disabled={rideActionBusyId === ride.id}><Text style={styles.requestActionText}>Decline</Text></TouchableOpacity></>
                   ) : null}
-                  <TouchableOpacity style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.primarySmallPillText}>Message</Text></TouchableOpacity>
-                  <TouchableOpacity style={styles.detailsOutlinePill} onPress={() => Alert.alert("Request details", `${riderRequestRouteLabel(ride)}${matchedListingLabel(ride) ? `\n${matchedListingLabel(ride)}` : ""}\n${detourCopy(ride)}\n${pickupDropCopy(ride)}\n${statusCopy(ride)}`)}><Text style={styles.secondaryPillText}>Details</Text></TouchableOpacity>
+                  <TouchableOpacity style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.primarySmallPillText}>{t("message")}</Text></TouchableOpacity>
+                  <TouchableOpacity style={styles.detailsOutlinePill} onPress={() => Alert.alert("Request details", `${riderRequestRouteLabel(ride)}${matchedListingLabel(ride) ? `\n${matchedListingLabel(ride)}` : ""}\n${detourCopy(ride)}\n${pickupDropCopy(ride)}\n${statusCopy(ride)}`)}><Text style={styles.secondaryPillText}>{t("details")}</Text></TouchableOpacity>
                 </View>
               </View>
             </View>
           ))
         ) : (
           <View style={styles.carpoolEmpty}>
-            <Text style={styles.emptyTitle}>No rider requests yet</Text>
-            <Text style={styles.emptyCopy}>When someone requests a seat on your route, the count and Message action will show here.</Text>
+            <Text style={styles.emptyTitle}>{t("noRiderRequests")}</Text>
+            <Text style={styles.emptyCopy}>{t("noRiderRequestsCopy")}</Text>
           </View>
         )}
 
         <View style={styles.activityGroupHeader}>
-          <View style={styles.activityGroupTitleRow}><ActivityIcon kind="listings" color="#8957ff" /><Text style={styles.carpoolGroupLabel}>Your listings</Text></View>
-          <TouchableOpacity onPress={() => onOpenRideOwner?.("listings")}><Text style={styles.viewListingsText}>View all listings →</Text></TouchableOpacity>
+          <View style={styles.activityGroupTitleRow}><ActivityIcon kind="listings" color="#8957ff" /><Text style={styles.carpoolGroupLabel}>{t("yourListings")}</Text></View>
+          <TouchableOpacity onPress={() => onOpenRideOwner?.("listings")}><Text style={styles.viewListingsText}>{t("viewAllCarpoolListings")} →</Text></TouchableOpacity>
         </View>
         {driverListedRides.length ? (
           driverListedRides.slice(0, 4).map((ride) => (
@@ -831,16 +834,16 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
               <View style={styles.requestSide}>
                 <View style={styles.requestDateRow}><ActivityIcon kind="calendar" color="#c2cada" /><Text style={styles.requestDateText}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text><Text style={styles.moreGlyph}>⋮</Text></View>
                 <View style={styles.actionRow}>
-                  <TouchableOpacity style={styles.primarySmallPill} onPress={() => onOpenRideOwner?.("listings", ride.id)}><Text style={styles.primarySmallPillText}>Manage</Text></TouchableOpacity>
-                  <TouchableOpacity style={styles.detailsOutlinePill} onPress={handleListRide}><Text style={styles.secondaryPillText}>List another</Text></TouchableOpacity>
+                  <TouchableOpacity style={styles.primarySmallPill} onPress={() => onOpenRideOwner?.("listings", ride.id)}><Text style={styles.primarySmallPillText}>{t("manage")}</Text></TouchableOpacity>
+                  <TouchableOpacity style={styles.detailsOutlinePill} onPress={handleListRide}><Text style={styles.secondaryPillText}>{t("listAnother")}</Text></TouchableOpacity>
                 </View>
               </View>
             </View>
           ))
         ) : (
           <TouchableOpacity style={styles.carpoolEmpty} onPress={handleListRide}>
-            <Text style={styles.emptyTitle}>No listed carpool routes</Text>
-            <Text style={styles.emptyCopy}>List your ride to start receiving rider requests.</Text>
+            <Text style={styles.emptyTitle}>{t("noListedRoutes")}</Text>
+            <Text style={styles.emptyCopy}>{t("noListedRoutesCopy")}</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -853,7 +856,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       ) : null}
 
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Past</Text>
+        <Text style={styles.sectionTitle}>{t("past")}</Text>
         <TouchableOpacity style={styles.filterButton} onPress={() => Alert.alert("Filters", "Activity filters are coming next: rides, rentals, housing, and chats.")}>
           <Text style={styles.filterText}>☷</Text>
         </TouchableOpacity>
@@ -911,8 +914,8 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
 
       {!loading && !pastRides.length && !pastBookings.length && !pastHousing.length ? (
         <View style={styles.emptyPast}>
-          <Text style={styles.emptyTitle}>No past activity yet</Text>
-          <Text style={styles.emptyCopy}>Completed rides, rental bookings, and housing actions will collect here.</Text>
+          <Text style={styles.emptyTitle}>{t("noPastActivity")}</Text>
+          <Text style={styles.emptyCopy}>{t("noPastActivityCopy")}</Text>
         </View>
       ) : null}
     </ScrollView>

@@ -14,6 +14,7 @@ import { BootstrapPayload, HousingActivityPost, RentalServiceBooking, RidePost }
 import { pickCompressedImages } from "../utils/imageUpload";
 import { syncChatIdentityRecovery } from "../utils/chatRecovery";
 import { avatarInitials } from "../utils/text";
+import { useLanguage } from "../i18n";
 
 type Props = {
   data: BootstrapPayload | null;
@@ -66,6 +67,7 @@ export function ProfileScreen({
   openProfileDetails = false,
   onProfileDetailsOpened
 }: Props) {
+  const { language, setLanguage, t } = useLanguage();
   const isLight = isLightAppearance(useColorScheme());
   const user = data?.user;
   const layout = useResponsiveLayout();
@@ -231,8 +233,8 @@ export function ProfileScreen({
   }, [user?.id]);
 
   const displayName = user?.name || "FairFares Guest";
-  const accountEmailBadge = user?.isVerified ? "Email verified" : "Email pending";
-  const accountPhoneBadge = user?.phone ? "Phone on file" : "Add phone";
+  const accountEmailBadge = user?.isVerified ? `${t("email")} ✓` : `${t("email")} · ${t("optional")}`;
+  const accountPhoneBadge = user?.phone ? `${t("phone")} ✓` : t("phone");
   const sensitiveChanged = Boolean(user && (
     email.trim().toLowerCase() !== user.email.toLowerCase()
     || phone.replace(/\D/g, "") !== String(user.phone || "").replace(/\D/g, "")
@@ -287,17 +289,17 @@ export function ProfileScreen({
   const historyTitle = historySection === "housing" ? "Your listings" : historySection === "carpool" ? "Carpool history" : "Rental car history";
   const historyAction = historySection === "housing" ? onOpenHousing : historySection === "carpool" ? onOpenRide : onOpenServices;
   const profileLinks: Array<{ title: string; copy: string; icon?: ImageSourcePropType; glyph?: string; fullColor?: boolean; onPress?: () => void; requiresUser?: boolean; danger?: boolean }> = [
-    ...((user?.isStaff || user?.isAdmin) && onOpenStaffPickup ? [{ title: "Rental handoffs", copy: "Review customer pickup and return evidence", glyph: "✓", onPress: onOpenStaffPickup }] : []),
-    { title: "Services", copy: "Rental cars and other FairFares services", icon: appAssets.navServices, onPress: () => onOpenServices?.() },
-    { title: "Housing", copy: "Your posted rooms, homes, and roommate searches", icon: appAssets.serviceHome, onPress: () => user ? setHistorySection("housing") : onLogin() },
-    { title: "Carpool", copy: "Your listings, requests, and previous trips", icon: appAssets.carpoolProfile, fullColor: true, onPress: () => { if (!user) return onLogin(); setCarpoolHistoryView("listings"); setHistorySection("carpool"); } },
-    { title: "Rental Cars", copy: "Current and previous bookings", glyph: "🔑", onPress: () => user ? setHistorySection("rentals") : onLogin() },
-    { title: "Chitthi", copy: "Current and previous conversations", icon: appAssets.chittiMascot, fullColor: true, onPress: onOpenMessenger },
-    { title: "Report an issue", copy: "Send a tracked support or safety report", icon: appAssets.serviceSupport, onPress: () => user ? setSupportOpen(true) : onLogin() },
-    { title: "Terms of Service", copy: "Rules for using FairFares", glyph: "§", onPress: () => void Linking.openURL("https://www.fairfare.space/terms") },
-    { title: "Community Guidelines", copy: "Safety and conduct standards", glyph: "♢", onPress: () => void Linking.openURL("https://www.fairfare.space/community-guidelines") },
-    { title: "Privacy Policy", copy: "Data use and protection", icon: appAssets.serviceEye, onPress: () => void Linking.openURL("https://www.fairfare.space/privacy") },
-    { title: "Delete account", copy: "Request account and data deletion", glyph: "⌫", requiresUser: true, danger: true, onPress: requestAccountDeletion }
+    ...((user?.isStaff || user?.isAdmin) && onOpenStaffPickup ? [{ title: t("rentalHandoffs"), copy: "Review customer pickup and return evidence", glyph: "✓", onPress: onOpenStaffPickup }] : []),
+    { title: t("services"), copy: `${t("carRental")} · FairFares`, icon: appAssets.navServices, onPress: () => onOpenServices?.() },
+    { title: t("housing"), copy: t("yourListings"), icon: appAssets.serviceHome, onPress: () => user ? setHistorySection("housing") : onLogin() },
+    { title: t("carpool"), copy: t("yourListings"), icon: appAssets.carpoolProfile, fullColor: true, onPress: () => { if (!user) return onLogin(); setCarpoolHistoryView("listings"); setHistorySection("carpool"); } },
+    { title: t("carRental"), copy: `${t("current")} · ${t("previous")}`, glyph: "🔑", onPress: () => user ? setHistorySection("rentals") : onLogin() },
+    { title: t("chitthi"), copy: `${t("current")} · ${t("previous")}`, icon: appAssets.chittiMascot, fullColor: true, onPress: onOpenMessenger },
+    { title: t("reportIssue"), copy: t("supportSafety"), icon: appAssets.serviceSupport, onPress: () => user ? setSupportOpen(true) : onLogin() },
+    { title: t("terms"), copy: t("termsCopy"), glyph: "§", onPress: () => void Linking.openURL("https://www.fairfare.space/terms") },
+    { title: t("guidelines"), copy: t("guidelinesCopy"), glyph: "♢", onPress: () => void Linking.openURL("https://www.fairfare.space/community-guidelines") },
+    { title: t("privacy"), copy: t("privacyCopy"), icon: appAssets.serviceEye, onPress: () => void Linking.openURL("https://www.fairfare.space/privacy") },
+    { title: t("deleteAccount"), copy: t("deleteAccountCopy"), glyph: "⌫", requiresUser: true, danger: true, onPress: requestAccountDeletion }
   ];
 
   function requestAccountDeletion() {
@@ -531,16 +533,16 @@ export function ProfileScreen({
                 <Text style={styles.accountAvatarStudioPhone}>{accountPhoneBadge}</Text>
               </View>
             </View>
-            <Text style={styles.accountAvatarStudioAccountLabel}>ACCOUNT</Text>
+            <Text style={styles.accountAvatarStudioAccountLabel}>{t("account").toUpperCase()}</Text>
           </View>
         </View>
       ) : null}
       {!user ? <View style={styles.hero}>
         <View style={styles.heroCopy}>
-          <SectionHeader eyebrow="Account" title={displayName} />
+          <SectionHeader eyebrow={t("account")} title={displayName} />
           <View style={styles.badgeRow}>
-            <View style={styles.badge}><Text style={styles.badgeText}>Email pending</Text></View>
-            <View style={styles.badge}><Text style={styles.badgeText}>Add phone</Text></View>
+            <View style={styles.badge}><Text style={styles.badgeText}>{accountEmailBadge}</Text></View>
+            <View style={styles.badge}><Text style={styles.badgeText}>{accountPhoneBadge}</Text></View>
           </View>
         </View>
         <AvatarMotion style={styles.avatar}><TouchableOpacity style={styles.avatarTouchTarget} onPress={choosePhoto} disabled={saving}>
@@ -558,8 +560,8 @@ export function ProfileScreen({
         <View style={styles.accountAvatarStudioBody}>
           <View style={styles.accountAvatarStudioHeader}>
             <View>
-              <Text style={styles.accountAvatarStudioEyebrow}>CHARACTER</Text>
-              <Text style={styles.accountAvatarStudioTitle}>Choose your look</Text>
+              <Text style={styles.accountAvatarStudioEyebrow}>{t("character").toUpperCase()}</Text>
+              <Text style={styles.accountAvatarStudioTitle}>{t("chooseYourLook")}</Text>
             </View>
             <TouchableOpacity
               style={[styles.accountAvatarStudioSave, (saving || (characterCreatorTab !== "photo" && !characterPreviewDirty)) && styles.accountAvatarStudioSaveDisabled]}
@@ -585,9 +587,9 @@ export function ProfileScreen({
           </View>
           <View style={styles.characterCreatorTabs} accessibilityRole="tablist">
             {([
-              ["look", "Looks"],
-              ["photo", "Photo"],
-              ["scene", "Background"]
+              ["look", t("looks")],
+              ["photo", t("photo")],
+              ["scene", t("background")]
             ] as Array<[CharacterCreatorTab, string]>).map(([tab, label]) => {
               const selected = characterCreatorTab === tab;
               return <TouchableOpacity key={tab} style={[styles.characterCreatorTab, selected && styles.characterCreatorTabSelected]} onPress={() => setCharacterCreatorTab((current) => current === tab ? null : tab)} accessibilityRole="tab" accessibilityState={{ selected }} accessibilityLabel={`${label} options`}><View style={[styles.characterCreatorTabMarker, selected && styles.characterCreatorTabMarkerSelected]} /><Text style={[styles.characterCreatorTabText, selected && styles.characterCreatorTabTextSelected]}>{label}</Text></TouchableOpacity>;
@@ -615,13 +617,27 @@ export function ProfileScreen({
 
       {!user ? (
         <View style={[styles.card, isLight && styles.flatLightCard]}>
-          <Text style={styles.cardTitle}>Login to personalize FairFares</Text>
-          <Text style={styles.cardCopy}>Messaging, profile photos, listings, ride requests, and carpool tools need an account.</Text>
+          <Text style={styles.cardTitle}>{t("loginToPersonalize")}</Text>
+          <Text style={styles.cardCopy}>{t("accountLoginCopy")}</Text>
           <TouchableOpacity style={styles.primaryButton} onPress={onLogin}>
-            <Text style={styles.primaryButtonText}>Login / Sign up</Text>
+            <Text style={styles.primaryButtonText}>{t("login")} / {t("signUp")}</Text>
           </TouchableOpacity>
         </View>
       ) : (<>
+        <View style={[styles.languageCard, isLight && styles.flatLightCard]}>
+          <View style={styles.languageCopy}>
+            <Text style={styles.cardTitle}>{t("language")}</Text>
+            <Text style={styles.cardCopy}>{t("languageHint")}</Text>
+          </View>
+          <View style={styles.languageOptions} accessibilityRole="radiogroup">
+            {(["en", "te"] as const).map((choice) => {
+              const selected = language === choice;
+              return <TouchableOpacity key={choice} style={[styles.languageOption, selected && styles.languageOptionSelected]} onPress={() => setLanguage(choice)} accessibilityRole="radio" accessibilityState={{ selected }} accessibilityLabel={choice === "en" ? "English" : "తెలుగు"}>
+                <Text style={[styles.languageOptionText, selected && styles.languageOptionTextSelected]}>{choice === "en" ? t("english") : t("telugu")}</Text>
+              </TouchableOpacity>;
+            })}
+          </View>
+        </View>
         <View style={[styles.card, isLight && styles.flatLightCard]}>
           <TouchableOpacity
             style={styles.profileDetailsHeader}
@@ -630,18 +646,18 @@ export function ProfileScreen({
             accessibilityState={{ expanded: profileDetailsOpen }}
           >
             <View style={styles.profileDetailsHeaderCopy}>
-              <Text style={styles.cardTitle}>Profile details</Text>
-              <Text style={styles.profileDetailsSummary}>{profileDetailsOpen ? "Hide personal information" : "Name, email, phone and birthday"}</Text>
+              <Text style={styles.cardTitle}>{t("profileDetails")}</Text>
+              <Text style={styles.profileDetailsSummary}>{profileDetailsOpen ? t("hidePersonalInfo") : t("profileSummary")}</Text>
             </View>
             <Text style={styles.profileDetailsChevron}>{profileDetailsOpen ? "⌃" : "⌄"}</Text>
           </TouchableOpacity>
           {profileDetailsOpen ? <>
-            <Text style={styles.label}>Full name</Text>
-            <TextInput value={name} onChangeText={(value) => { setName(value); setProfileDirty(true); }} style={styles.input} placeholder="Your name" placeholderTextColor={theme.colors.muted} />
-            <Text style={styles.label}>{user.emailIsApplePrivateRelay ? "Apple private relay email" : "Email"}</Text>
-            <TextInput value={email} onChangeText={(value) => { setEmail(value); setProfileDirty(true); }} style={styles.input} placeholder="Email" placeholderTextColor={theme.colors.muted} autoCapitalize="none" keyboardType="email-address" />
+            <Text style={styles.label}>{t("fullName")}</Text>
+            <TextInput value={name} onChangeText={(value) => { setName(value); setProfileDirty(true); }} style={styles.input} placeholder={t("yourName")} placeholderTextColor={theme.colors.muted} />
+            <Text style={styles.label}>{user.emailIsApplePrivateRelay ? "Apple private relay email" : t("email")}</Text>
+            <TextInput value={email} onChangeText={(value) => { setEmail(value); setProfileDirty(true); }} style={styles.input} placeholder={t("email")} placeholderTextColor={theme.colors.muted} autoCapitalize="none" keyboardType="email-address" />
             {user.emailIsApplePrivateRelay ? <Text style={styles.securityNote}>You selected “Hide My Email” during Apple sign-in. Apple created this private forwarding address; messages sent here are forwarded to your Apple ID email.</Text> : null}
-            <Text style={styles.label}>Phone</Text>
+            <Text style={styles.label}>{t("phone")}</Text>
             <TextInput value={phone} onChangeText={(value) => { setPhone(value); setProfileDirty(true); }} style={styles.input} placeholder="Phone number, including +country code" placeholderTextColor={theme.colors.muted} keyboardType="phone-pad" autoComplete="tel" />
             {completingInitialPhone ? <Text style={styles.securityNote}>Include the country code, for example +1 303 555 0123 or +91 98765 43210.</Text> : null}
             <View style={styles.phoneDiscoveryRow}>
@@ -651,9 +667,9 @@ export function ProfileScreen({
               </View>
               <Switch value={chatPhoneDiscoverable} onValueChange={(value) => { setChatPhoneDiscoverable(value); setProfileDirty(true); }} trackColor={{ false: theme.colors.line, true: theme.colors.brand }} thumbColor="#ffffff" accessibilityLabel="Let people with my phone number find me in Chitthi" />
             </View>
-            <DateTimeField label="Birthday (optional)" value={dateOfBirth} mode="date" minimumDate="1906-01-01" maximumDate={todayLocalIso()} placeholder="Add birthday" onChange={(value) => { setDateOfBirth(value); setProfileDirty(true); }} />
+            <DateTimeField label={t("birthday")} value={dateOfBirth} mode="date" minimumDate="1906-01-01" maximumDate={todayLocalIso()} placeholder={t("addBirthday")} onChange={(value) => { setDateOfBirth(value); setProfileDirty(true); }} />
             <Text style={styles.cardCopy}>Used only for birthday greetings and optional offers. You can remove it anytime.</Text>
-            {dateOfBirth ? <TouchableOpacity style={styles.secondaryButton} onPress={() => { setDateOfBirth(""); setProfileDirty(true); }}><Text style={styles.secondaryButtonText}>Remove birthday</Text></TouchableOpacity> : null}
+            {dateOfBirth ? <TouchableOpacity style={styles.secondaryButton} onPress={() => { setDateOfBirth(""); setProfileDirty(true); }}><Text style={styles.secondaryButtonText}>{t("removeBirthday")}</Text></TouchableOpacity> : null}
             {sensitiveChanged && !completingInitialPhone ? (
             <>
               <Text style={styles.securityNote}>Current password is required to change email or phone. Email changes require activation before the next login.</Text>
@@ -663,7 +679,7 @@ export function ProfileScreen({
             ) : null}
             <View style={styles.actionRow}>
               <TouchableOpacity style={[styles.primaryButton, !canSaveProfile && styles.disabled]} onPress={saveProfile} disabled={!canSaveProfile}>
-                <View style={styles.buttonContent}>{savingMode === "details" ? <ActivityIndicator size="small" color="#fff" /> : null}<Text style={styles.primaryButtonText}>{savingMode === "details" ? "Saving…" : profileDirty && sensitiveChanged && !completingInitialPhone && !currentPassword.trim() ? "Password required" : profileDirty ? "Save profile" : "Saved"}</Text></View>
+                <View style={styles.buttonContent}>{savingMode === "details" ? <ActivityIndicator size="small" color="#fff" /> : null}<Text style={styles.primaryButtonText}>{savingMode === "details" ? t("saving") : profileDirty && sensitiveChanged && !completingInitialPhone && !currentPassword.trim() ? "Password required" : profileDirty ? t("saveProfile") : t("saved")}</Text></View>
               </TouchableOpacity>
             </View>
           </> : null}
@@ -690,15 +706,15 @@ export function ProfileScreen({
         <TouchableOpacity style={[styles.menuRow, isLight && styles.flatLightCard]} onPress={() => setNotificationSettingsOpen(true)} accessibilityRole="button" accessibilityLabel="Notification settings">
           <View style={styles.menuIconCircle}><Text style={styles.menuGlyph}>♩</Text></View>
           <View style={styles.menuTextBlock}>
-            <Text style={styles.menuTitle}>Notification settings</Text>
-            <Text style={styles.menuCopy}>Choose which phone alerts you receive</Text>
+            <Text style={styles.menuTitle}>{t("notificationSettings")}</Text>
+            <Text style={styles.menuCopy}>{t("notificationSettingsCopy")}</Text>
           </View>
           <Text style={styles.menuChevron}>›</Text>
         </TouchableOpacity>
       ) : null}
       {user ? (
         <TouchableOpacity style={styles.logoutButton} onPress={onLogout}>
-          <Text style={styles.logoutText}>Log out of FairFares</Text>
+          <Text style={styles.logoutText}>{t("logOut")}</Text>
         </TouchableOpacity>
       ) : null}
       <Modal visible={Boolean(user && notificationSettingsOpen)} transparent animationType="slide" onRequestClose={() => setNotificationSettingsOpen(false)}>
@@ -890,6 +906,13 @@ const styles = StyleSheet.create({
   cardCopy: { color: theme.colors.muted, ...theme.typography.body },
   appearanceCard: { ...theme.depth.card, padding: 14, gap: 12 },
   appearanceOptions: { flexDirection: "row", gap: 8, padding: 4, borderRadius: theme.radius.pill, backgroundColor: theme.colors.panel2, borderWidth: 1, borderColor: theme.colors.line },
+  languageCard: { ...theme.depth.card, padding: 14, gap: 12 },
+  languageCopy: { gap: 3 },
+  languageOptions: { flexDirection: "row", gap: 8 },
+  languageOption: { flex: 1, minHeight: 44, borderRadius: theme.radius.pill, borderWidth: 1, borderColor: theme.colors.line, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
+  languageOptionSelected: { backgroundColor: theme.colors.brand, borderColor: theme.colors.brand },
+  languageOptionText: { color: theme.colors.soft, fontSize: 14, fontWeight: "800" },
+  languageOptionTextSelected: { color: "#06291e" },
   appearanceOption: { flex: 1, minHeight: 45, borderRadius: theme.radius.pill, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 8 },
   appearanceOptionSelected: { backgroundColor: theme.colors.brand },
   appearanceGlyph: { color: theme.colors.soft, fontSize: 17, fontWeight: "800" },

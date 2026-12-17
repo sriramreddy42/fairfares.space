@@ -14,7 +14,7 @@ export const appAssets = {
   chitthiNav: require("../assets/chitthi-nav.png") as ImageSourcePropType,
   chitthiWordmark: require("../assets/chitthi-wordmark-white.png") as ImageSourcePropType,
   chittiMascot: require("../assets/chitti/chitti-mascot-mobile.png") as ImageSourcePropType,
-  chittiLettersGold: require("../assets/chitti/chitti-letters-gold-mobile.png") as ImageSourcePropType,
+  chittiLettersGold: require("../assets/chitti/chitti-telugu-letters-gold.png") as ImageSourcePropType,
   profile: require("../assets/account-nav.png") as ImageSourcePropType,
   serviceModify: require("../assets/service-modify.png") as ImageSourcePropType,
   serviceCancel: require("../assets/service-cancel.png") as ImageSourcePropType,

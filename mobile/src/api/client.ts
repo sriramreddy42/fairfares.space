@@ -951,6 +951,14 @@ export async function createMobileRide(input: RideInput) {
   return { ride: payload.ride, dispatch: payload.dispatch };
 }
 
+export async function submitRideDriverManualVerification(input: { licenseImage: string; selfieImage: string }) {
+  return request<{ ok: boolean; status: "PENDING" | "VERIFIED" | "REJECTED"; message: string }>("/api/mobile/rides/manual-driver-verification", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input)
+  });
+}
+
 export async function updateMobileRide(rideId: string, input: RideInput) {
   const payload = await request<{ ok: boolean; ride: RidePost }>("/api/mobile/rides", {
     method: "POST",
@@ -960,7 +968,15 @@ export async function updateMobileRide(rideId: string, input: RideInput) {
   return payload.ride;
 }
 
-export async function respondToRideDispatch(rideId: string, action: "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "COMPLETED") {
+export async function deleteMobileRide(rideId: string) {
+  return request<{ ok: boolean; deletedRideId?: string; alreadyDeleted?: boolean }>("/api/mobile/rides/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rideId })
+  });
+}
+
+export async function respondToRideDispatch(rideId: string, action: "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "COMPLETED" | "CANCELLED" | "RIDER_ARRIVED" | "NO_SHOW") {
   const payload = await request<{ ok: boolean; ride: RidePost }>("/api/mobile/rides/dispatch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -983,15 +999,15 @@ export async function getRideDriverLocation(rideId: string) {
     available: boolean;
     status: string;
     location?: { latitude: number; longitude: number; updatedAt: string; ageSeconds: number };
-    trip?: { distanceMiles: number; etaMinutes: number | null; source: "ROUTED" | "STRAIGHT_LINE" } | null;
+    trip?: { distanceMiles: number; etaMinutes: number | null; source: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE" } | null;
   }>(`/api/mobile/rides/driver-location?rideId=${encodeURIComponent(rideId)}`);
 }
 
-export async function rateCompletedRide(rideId: string, score: number, comment = "") {
+export async function rateCompletedRide(rideId: string, score: number, comment = "", tags: string[] = []) {
   return request<{ ok: boolean; score: number }>("/api/mobile/rides/rating", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rideId, score, comment })
+    body: JSON.stringify({ rideId, score, comment, tags })
   });
 }
 
@@ -3747,6 +3763,7 @@ export type PeopleSuggestion = {
   housingIntent?: "HAVE_PLACE" | "NEED_PLACE" | "NEED_ROOMMATE" | "";
   mutualCount?: number;
   sharedCount?: number;
+  leadKind?: "WORK" | "SCHOOL";
 };
 
 export type PeopleMapCityPool = {
@@ -3780,6 +3797,11 @@ export async function getRelocationSuggestions() {
 
 export async function getPeopleSuggestions() {
   const payload = await request<{ ok: boolean; suggestions: PeopleSuggestion[] }>("/api/mobile/people/suggestions");
+  return payload.suggestions || [];
+}
+
+export async function getReferralLeadSuggestions() {
+  const payload = await request<{ ok: boolean; suggestions: PeopleSuggestion[] }>("/api/mobile/people/referral-leads");
   return payload.suggestions || [];
 }
 

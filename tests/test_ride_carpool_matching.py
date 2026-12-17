@@ -7,6 +7,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -121,6 +122,12 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             ),
             "Chennai, Tamil Nadu, India",
         )
+
+    def test_ride_expires_thirty_minutes_after_its_pickup_time(self):
+        ride = {"pickup_date": "2026-12-17", "pickup_time": "8:00 AM", "status": "ACTIVE"}
+        timezone = app.FAIRFARES_TZ
+        self.assertFalse(app.ride_post_expired(ride, datetime(2026, 12, 17, 8, 29, tzinfo=timezone)))
+        self.assertTrue(app.ride_post_expired(ride, datetime(2026, 12, 17, 8, 30, tzinfo=timezone)))
 
     def test_airport_selection_keeps_its_name_when_geocoder_returns_denver(self):
         airport = "Denver International Airport (DEN), 8500 Peña Blvd, Denver, CO"
@@ -479,6 +486,40 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             app.ride_allowed_detour_miles({"maxDetourMinutes": 500, "maxPickupDistanceMiles": 200}),
             50.0,
         )
+
+    def test_nearby_alternate_city_selection_matches_same_direction_offer(self):
+        """A nearby geocoder result must not require identical endpoint pins."""
+        kamareddy_to_secunderabad = {
+            "origin_lat": 18.3209,
+            "origin_lng": 78.3508,
+            "destination_lat": 17.4399,
+            "destination_lng": 78.4983,
+            "max_detour_minutes": 15,
+            "max_pickup_distance_miles": 50,
+        }
+        # This is a second Kamareddy-area result rather than the precise point
+        # used in the driver's listing. Hyderabad is on the same direction.
+        alternate_kamareddy = {"lat": 18.4900, "lng": 78.3400}
+        hyderabad = {"lat": 17.3850, "lng": 78.4867}
+
+        metrics = app.ride_route_match_metrics(
+            kamareddy_to_secunderabad,
+            alternate_kamareddy,
+            hyderabad,
+            allow_google=False,
+        )
+
+        self.assertTrue(metrics["directionCompatible"], metrics)
+        self.assertTrue(metrics["routeCorridor"]["withinCorridor"], metrics)
+        self.assertTrue(app.ride_route_match_is_valid(kamareddy_to_secunderabad, metrics), metrics)
+
+        reversed_metrics = app.ride_route_match_metrics(
+            kamareddy_to_secunderabad,
+            hyderabad,
+            alternate_kamareddy,
+            allow_google=False,
+        )
+        self.assertFalse(app.ride_route_match_is_valid(kamareddy_to_secunderabad, reversed_metrics), reversed_metrics)
 
     @patch.object(app, "ride_point", side_effect=fake_ride_point)
     def test_unrelated_destination_does_not_match_carpool_offer(self, _mock_point):
