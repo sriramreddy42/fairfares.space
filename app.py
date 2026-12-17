@@ -27431,6 +27431,7 @@ def enqueue_mobile_pushes(
     body: str,
     data: dict[str, object] | None = None,
     dispatch_immediately: bool = False,
+    dispatch_wait_seconds: float = 0,
 ) -> int:
     notification_data = data or {}
     event_key = push_idempotency_key(notification_data, title, body)
@@ -27458,7 +27459,13 @@ def enqueue_mobile_pushes(
         # ordinary product events remain asynchronous and never make chat or
         # booking requests wait on a third-party push provider.
         if dispatch_immediately:
-            process_mobile_push_outbox(limit=max(1, len(rows)))
+            # Only an explicit diagnostic asks us to wait for the worker.
+            # Product events such as Chitthi stay responsive if another
+            # delivery is already in progress.
+            process_mobile_push_outbox(
+                limit=max(1, len(rows)),
+                wait_for_lock_seconds=dispatch_wait_seconds,
+            )
             return inserted
         # Wake the long-lived worker as well as making a best-effort immediate
         # delivery.  An immediate worker can lose the lock to another push
@@ -27469,9 +27476,15 @@ def enqueue_mobile_pushes(
     return inserted
 
 
-def process_mobile_push_outbox(limit: int = 100) -> dict[str, int]:
+def process_mobile_push_outbox(limit: int = 100, wait_for_lock_seconds: float = 0) -> dict[str, int]:
     summary = {"accepted": 0, "retried": 0, "failed": 0, "disabled": 0}
-    if not _PUSH_OUTBOX_WORKER_LOCK.acquire(blocking=False):
+    wait_seconds = max(0.0, min(float(wait_for_lock_seconds or 0), 15.0))
+    acquired = (
+        _PUSH_OUTBOX_WORKER_LOCK.acquire(timeout=wait_seconds)
+        if wait_seconds
+        else _PUSH_OUTBOX_WORKER_LOCK.acquire(blocking=False)
+    )
+    if not acquired:
         # The active worker may already have selected its batch. Ensure its
         # scheduler immediately makes another pass for rows queued afterwards.
         _PUSH_OUTBOX_WAKE_EVENT.set()
@@ -44206,6 +44219,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             body,
             notification_data,
             dispatch_immediately=True,
+            # The tester needs Expo's actual immediate ticket result rather
+            # than a transient PENDING status if the outbox worker is busy.
+            dispatch_wait_seconds=10,
         )
         # The explicit test processes its outbox row synchronously. Expose
         # Expo's immediate ticket result so the app never calls an alert
