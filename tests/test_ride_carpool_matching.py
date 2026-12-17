@@ -156,6 +156,43 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             status = con.execute("SELECT status FROM ride_dispatch_notifications WHERE id = ?", (dispatch_id,)).fetchone()["status"]
         self.assertEqual(status, "EXPIRED")
 
+    @patch.object(app, "send_mobile_push_for_users")
+    @patch.object(app, "live_ride_route_summary")
+    def test_driver_proximity_pushes_are_one_time_and_skip_stale_ten_minute_alert(self, mock_summary, mock_push):
+        """GPS pings must produce only meaningful, non-duplicated milestones."""
+        with app.db() as con:
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Boulder, CO")
+            request = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Denver, CO", "Boulder, CO")
+            dispatch_id = con.execute(
+                """INSERT INTO ride_dispatch_notifications
+                   (request_ride_post_id, driver_ride_post_id, driver_user_id, status)
+                   VALUES (?, ?, ?, 'EN_ROUTE')""",
+                (request["id"], offer["id"], self.driver_id),
+            ).lastrowid
+
+        mock_summary.return_value = {"distanceMiles": 4.1, "etaMinutes": 9, "source": "TEST"}
+        app.notify_ride_driver_proximity(dispatch_id, 39.75, -104.99)
+        app.notify_ride_driver_proximity(dispatch_id, 39.75, -104.99)
+        self.assertEqual(mock_push.call_count, 1)
+        self.assertEqual(mock_push.call_args.args[0], [self.rider_id])
+        self.assertEqual(mock_push.call_args.args[1], "Your driver is about 10 minutes away")
+        self.assertEqual(mock_push.call_args.args[3]["event"], "DRIVER_10_MINUTES_AWAY")
+
+        mock_summary.return_value = {"distanceMiles": 1.8, "etaMinutes": 5, "source": "TEST"}
+        app.notify_ride_driver_proximity(dispatch_id, 39.76, -104.98)
+        app.notify_ride_driver_proximity(dispatch_id, 39.76, -104.98)
+        self.assertEqual(mock_push.call_count, 2)
+        self.assertEqual(mock_push.call_args.args[1], "Your driver is about 5 minutes away")
+        self.assertEqual(mock_push.call_args.args[3]["event"], "DRIVER_5_MINUTES_AWAY")
+
+        with app.db() as con:
+            row = con.execute(
+                "SELECT driver_eta_10_notified_at, driver_eta_5_notified_at FROM ride_dispatch_notifications WHERE id = ?",
+                (dispatch_id,),
+            ).fetchone()
+        self.assertTrue(row["driver_eta_10_notified_at"])
+        self.assertTrue(row["driver_eta_5_notified_at"])
+
     def test_airport_selection_keeps_its_name_when_geocoder_returns_denver(self):
         airport = "Denver International Airport (DEN), 8500 Peña Blvd, Denver, CO"
         point = {"label": "Denver", "lat": 39.8563486, "lng": -104.6764061}
@@ -1329,8 +1366,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                 self.assertIn(" from pickup.", mock_push.call_args.args[2])
             if expected == "ARRIVED":
                 self.assertIn("Vehicle: CO LOAD02.", mock_push.call_args.args[2])
-                self.assertIn("Destination is ", mock_push.call_args.args[2])
-                self.assertIn(" away.", mock_push.call_args.args[2])
+                self.assertNotIn("Destination is ", mock_push.call_args.args[2])
             with app.db() as con:
                 active_location_row = con.execute(
                     """

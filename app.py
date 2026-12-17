@@ -8966,6 +8966,10 @@ def init_db() -> None:
         ensure_column(con, "ride_dispatch_notifications", "driver_lat", "driver_lat REAL")
         ensure_column(con, "ride_dispatch_notifications", "driver_lng", "driver_lng REAL")
         ensure_column(con, "ride_dispatch_notifications", "driver_location_updated_at", "driver_location_updated_at TEXT")
+        # These timestamps make proximity alerts durable and idempotent. A
+        # rider should hear about each milestone once, not on every GPS ping.
+        ensure_column(con, "ride_dispatch_notifications", "driver_eta_10_notified_at", "driver_eta_10_notified_at TEXT")
+        ensure_column(con, "ride_dispatch_notifications", "driver_eta_5_notified_at", "driver_eta_5_notified_at TEXT")
         ensure_column(con, "ride_driver_profiles", "vehicle_make_model", "vehicle_make_model TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_driver_profiles", "vehicle_year", "vehicle_year TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_driver_profiles", "vehicle_color", "vehicle_color TEXT NOT NULL DEFAULT ''")
@@ -19566,6 +19570,86 @@ def live_ride_route_summary(
     return trip
 
 
+def notify_ride_driver_proximity(dispatch_id: int, driver_latitude: float, driver_longitude: float) -> None:
+    """Send the rider one useful ETA milestone while their driver is en route.
+
+    Arrival remains an explicit driver action. We never infer it from GPS: a
+    pin near a pickup can be stale, inaccurate, or simply on the wrong side of
+    a road. ETA milestones require a real road-routing ETA and are persisted
+    before delivery is queued so repeated location updates cannot duplicate
+    them.
+    """
+    if not dispatch_id or not valid_ride_coordinate_pair(driver_latitude, driver_longitude):
+        return
+    with db() as con:
+        dispatch = con.execute(
+            """
+            SELECT notifications.id, notifications.status,
+                   requests.user_id AS rider_user_id,
+                   requests.origin_lat AS rider_origin_lat,
+                   requests.origin_lng AS rider_origin_lng,
+                   requests.public_id AS request_public_id
+            FROM ride_dispatch_notifications notifications
+            JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
+            WHERE notifications.id = ?
+            LIMIT 1
+            """,
+            (dispatch_id,),
+        ).fetchone()
+    if not dispatch or str(row_value(dispatch, "status") or "").upper() != "EN_ROUTE":
+        return
+    rider_latitude = float(row_value(dispatch, "rider_origin_lat") or 0)
+    rider_longitude = float(row_value(dispatch, "rider_origin_lng") or 0)
+    if not valid_ride_coordinate_pair(rider_latitude, rider_longitude):
+        return
+    trip = live_ride_route_summary(dispatch_id, driver_latitude, driver_longitude, rider_latitude, rider_longitude)
+    eta_minutes = int(float_from_value(trip.get("etaMinutes")) or 0)
+    if eta_minutes <= 0 or eta_minutes > 10:
+        return
+
+    # If the first usable position is already inside five minutes, skip an
+    # immediately stale "10 minutes away" push and record both milestones.
+    threshold = 5 if eta_minutes <= 5 else 10
+    timestamp_column = "driver_eta_5_notified_at" if threshold == 5 else "driver_eta_10_notified_at"
+    with db() as con:
+        if threshold == 5:
+            claimed = con.execute(
+                """
+                UPDATE ride_dispatch_notifications
+                SET driver_eta_5_notified_at = CURRENT_TIMESTAMP,
+                    driver_eta_10_notified_at = COALESCE(driver_eta_10_notified_at, CURRENT_TIMESTAMP)
+                WHERE id = ? AND status = 'EN_ROUTE' AND driver_eta_5_notified_at IS NULL
+                """,
+                (dispatch_id,),
+            )
+        else:
+            claimed = con.execute(
+                f"""
+                UPDATE ride_dispatch_notifications
+                SET {timestamp_column} = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = 'EN_ROUTE' AND {timestamp_column} IS NULL
+                """,
+                (dispatch_id,),
+            )
+        should_notify = claimed.rowcount == 1
+    if not should_notify:
+        return
+    rider_user_id = int(row_value(dispatch, "rider_user_id") or 0)
+    ride_public_id = clean_text_value(row_value(dispatch, "request_public_id"), 40)
+    send_mobile_push_for_users(
+        [rider_user_id],
+        f"Your driver is about {threshold} minutes away",
+        "Open FairFares for the latest driver location and pickup details.",
+        {
+            "type": "CARPOOL_ETA",
+            "rideId": ride_public_id,
+            "event": f"DRIVER_{threshold}_MINUTES_AWAY",
+            "etaMinutes": threshold,
+            "target": "activity",
+        },
+    )
+
+
 def accommodation_location_point(query: str, search_metro: str = "", allow_refresh: bool = True) -> dict[str, object]:
     query = normalize_accommodation_place_label(query)
     if not query and search_metro:
@@ -23086,8 +23170,6 @@ def apply_ride_dispatch_action(user_id: int, ride_public_id: str, action: str) -
         driver_lng = float(row_value(updated, "dispatch_driver_lng") or 0) if updated else 0.0
         request_origin_lat = float(row_value(request_row, "origin_lat") or 0)
         request_origin_lng = float(row_value(request_row, "origin_lng") or 0)
-        request_destination_lat = float(row_value(request_row, "destination_lat") or 0)
-        request_destination_lng = float(row_value(request_row, "destination_lng") or 0)
     status_titles = {
         "ACCEPTED": "Carpool request accepted",
         "DECLINED": "Carpool request declined",
@@ -23107,12 +23189,6 @@ def apply_ride_dispatch_action(user_id: int, ride_public_id: str, action: str) -
             row_value(request_row, "city_label") or row_value(request_row, "origin_label"),
         )
         push_body_parts.append(f"Driver is {distance_label} from pickup.")
-    elif next_status == "ARRIVED" and all((driver_lat, driver_lng, request_destination_lat, request_destination_lng)):
-        distance_label = format_ride_distance_label(
-            distance_miles_between(driver_lat, driver_lng, request_destination_lat, request_destination_lng),
-            row_value(request_row, "city_label") or row_value(request_row, "destination_label"),
-        )
-        push_body_parts.append(f"Destination is {distance_label} away.")
     if route_label:
         push_body_parts.append(route_label)
     send_mobile_push_for_users(
@@ -46671,6 +46747,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 """,
                 (latitude, longitude, int(row_value(dispatch, "id") or 0)),
             )
+        # Road ETA is only meaningful after the driver actively begins the
+        # trip. This queues, at most, the 10- and 5-minute milestones.
+        if status == "EN_ROUTE":
+            notify_ride_driver_proximity(int(row_value(dispatch, "id") or 0), latitude, longitude)
         self.send_json({"ok": True, "location": {"latitude": latitude, "longitude": longitude, "status": status}})
 
     def api_mobile_ride_driver_location(self, parsed: urllib.parse.ParseResult) -> None:
