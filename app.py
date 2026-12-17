@@ -27431,7 +27431,6 @@ def enqueue_mobile_pushes(
     body: str,
     data: dict[str, object] | None = None,
     dispatch_immediately: bool = False,
-    dispatch_wait_seconds: float = 0,
 ) -> int:
     notification_data = data or {}
     event_key = push_idempotency_key(notification_data, title, body)
@@ -27459,13 +27458,7 @@ def enqueue_mobile_pushes(
         # ordinary product events remain asynchronous and never make chat or
         # booking requests wait on a third-party push provider.
         if dispatch_immediately:
-            # Only an explicit diagnostic asks us to wait for the worker.
-            # Product events such as Chitthi stay responsive if another
-            # delivery is already in progress.
-            process_mobile_push_outbox(
-                limit=max(1, len(rows)),
-                wait_for_lock_seconds=dispatch_wait_seconds,
-            )
+            process_mobile_push_outbox(limit=max(1, len(rows)))
             return inserted
         # Wake the long-lived worker as well as making a best-effort immediate
         # delivery.  An immediate worker can lose the lock to another push
@@ -27476,15 +27469,75 @@ def enqueue_mobile_pushes(
     return inserted
 
 
-def process_mobile_push_outbox(limit: int = 100, wait_for_lock_seconds: float = 0) -> dict[str, int]:
+def deliver_mobile_push_diagnostic_now(user_id: int, diagnostic_id: str) -> None:
+    """Send one member-initiated test without waiting behind the shared queue.
+
+    This is deliberately diagnostic-only: normal Chitthi, carpool and housing
+    alerts remain durable asynchronous work. Claiming the row first prevents a
+    duplicate if the background worker wakes at the same moment.
+    """
+    with db() as con:
+        candidates = con.execute(
+            """SELECT id, token, title, body, data_json, attempt_count
+               FROM mobile_push_outbox
+               WHERE user_id = ? AND status IN ('PENDING', 'RETRY')
+                 AND json_valid(data_json)
+                 AND json_extract(data_json, '$.diagnosticId') = ?
+               ORDER BY id DESC LIMIT 1""",
+            (user_id, diagnostic_id),
+        ).fetchall()
+        row = candidates[0] if candidates else None
+        if not row:
+            return
+        outbox_id = int(row_value(row, "id") or 0)
+        claimed = con.execute(
+            """UPDATE mobile_push_outbox SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND status IN ('PENDING', 'RETRY')""",
+            (outbox_id,),
+        ).rowcount
+    if not claimed:
+        return
+    token = str(row_value(row, "token") or "")
+    try:
+        notification_data = json.loads(str(row_value(row, "data_json") or "{}"))
+    except json.JSONDecodeError:
+        notification_data = {}
+    delivery = send_expo_push(
+        [token],
+        str(row_value(row, "title") or ""),
+        str(row_value(row, "body") or ""),
+        notification_data,
+    ).get(token, {})
+    status = str(delivery.get("status") or "RETRY")
+    error = str(delivery.get("error") or "Temporary delivery failure")[:500]
+    attempts = int(row_value(row, "attempt_count") or 0) + 1
+    with db() as con:
+        if status == "ACCEPTED":
+            con.execute(
+                """UPDATE mobile_push_outbox
+                   SET status = 'ACCEPTED', attempt_count = ?, expo_ticket_id = ?, last_error = '',
+                       accepted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ?""",
+                (attempts, str(delivery.get("ticketId") or ""), outbox_id),
+            )
+        elif status == "DISABLED":
+            con.execute(
+                """UPDATE mobile_push_outbox SET status = 'DISABLED', attempt_count = ?,
+                   last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                (attempts, error, outbox_id),
+            )
+            con.execute("UPDATE mobile_push_tokens SET enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE token = ?", (token,))
+        else:
+            con.execute(
+                """UPDATE mobile_push_outbox SET status = 'RETRY', attempt_count = ?, last_error = ?,
+                   next_attempt_at = datetime('now', '+15 seconds'), updated_at = CURRENT_TIMESTAMP WHERE id = ?""",
+                (attempts, error, outbox_id),
+            )
+
+
+def process_mobile_push_outbox(limit: int = 100) -> dict[str, int]:
     summary = {"accepted": 0, "retried": 0, "failed": 0, "disabled": 0}
-    wait_seconds = max(0.0, min(float(wait_for_lock_seconds or 0), 15.0))
-    acquired = (
-        _PUSH_OUTBOX_WORKER_LOCK.acquire(timeout=wait_seconds)
-        if wait_seconds
-        else _PUSH_OUTBOX_WORKER_LOCK.acquire(blocking=False)
-    )
-    if not acquired:
+    if not _PUSH_OUTBOX_WORKER_LOCK.acquire(blocking=False):
         # The active worker may already have selected its batch. Ensure its
         # scheduler immediately makes another pass for rows queued afterwards.
         _PUSH_OUTBOX_WAKE_EVENT.set()
@@ -44218,11 +44271,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             title,
             body,
             notification_data,
-            dispatch_immediately=True,
-            # The tester needs Expo's actual immediate ticket result rather
-            # than a transient PENDING status if the outbox worker is busy.
-            dispatch_wait_seconds=10,
         )
+        if queued:
+            deliver_mobile_push_diagnostic_now(user_id, diagnostic_id)
         # The explicit test processes its outbox row synchronously. Expose
         # Expo's immediate ticket result so the app never calls an alert
         # "sent" when the provider already rejected it (for example missing

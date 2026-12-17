@@ -940,6 +940,31 @@ class PushNotificationTest(unittest.TestCase):
         self.assertEqual(inserted, 1)
         self.assertTrue(app._PUSH_OUTBOX_WAKE_EVENT.is_set())
 
+    def test_member_notification_diagnostic_claims_and_sends_its_own_row(self):
+        token = "ExponentPushToken[diagnostic-now]"
+        self.add_token(token)
+        diagnostic_id = "push-test-0123456789abcdef0123456789abcdef"
+        with patch.object(app.threading, "Thread", DeferredThread):
+            app.enqueue_mobile_pushes(
+                [(self.user_id, token)],
+                "FairFares test",
+                "Your alerts are working.",
+                {"type": "NOTIFICATION_TEST", "diagnosticId": diagnostic_id},
+            )
+        with patch.object(app, "send_expo_push", return_value={
+            token: {"status": "ACCEPTED", "ticketId": "ticket-diagnostic", "error": ""}
+        }) as send_push:
+            app.deliver_mobile_push_diagnostic_now(self.user_id, diagnostic_id)
+        send_push.assert_called_once()
+        with app.db() as con:
+            row = con.execute(
+                "SELECT status, expo_ticket_id, attempt_count FROM mobile_push_outbox WHERE token = ?",
+                (token,),
+            ).fetchone()
+        self.assertEqual(row["status"], "ACCEPTED")
+        self.assertEqual(row["expo_ticket_id"], "ticket-diagnostic")
+        self.assertEqual(row["attempt_count"], 1)
+
     def test_rate_limited_receipt_returns_durable_push_to_retry(self):
         token = "ExpoPushToken[receipt-rate-limit-device]"
         self.add_token(token)
