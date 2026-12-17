@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { ActivityIndicator, Alert, AppState, Image, ImageSourcePropType, Linking, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, useColorScheme, View } from "react-native";
-import { createSupportTicket, getHousingActivity, getMobileNotificationPreferences, getRentalBookings, getRideActivity, MobileNotificationPreferences, requestAccountDeletion as submitAccountDeletionRequest, sendMobileNotificationTest, updateDiceBearAvatar, updateMobileNotificationPreferences, updateMobileProfile } from "../api/client";
+import { createSupportTicket, getHousingActivity, getMobileNotificationPreferences, getMobileNotificationTestStatus, getRentalBookings, getRideActivity, MobileNotificationPreferences, requestAccountDeletion as submitAccountDeletionRequest, sendMobileNotificationTest, updateDiceBearAvatar, updateMobileNotificationPreferences, updateMobileProfile } from "../api/client";
 import { UserAvatar } from "../components/UserAvatar";
 import { AvatarMotion } from "../components/AvatarMotion";
 import { appAssets } from "../assets";
@@ -510,12 +510,28 @@ export function ProfileScreen({
         );
         return;
       }
-      const acceptedCopy = delivery?.status === "ACCEPTED" || delivery?.status === "DELIVERED"
-        ? "FairFares handed it to the notification provider. Check the notification shade now."
-        : "The alert is queued and will be retried shortly. Check the notification shade in a moment.";
+      // Expo's ticket is only an acknowledgement. Its receipt generally
+      // arrives a few seconds later and contains the meaningful APNs/FCM
+      // result, so wait for it before telling the member this device works.
+      if (result.diagnosticId && (delivery?.status === "ACCEPTED" || delivery?.status === "DELIVERED")) {
+        await new Promise((resolve) => setTimeout(resolve, 18_000));
+        const status = await getMobileNotificationTestStatus(result.diagnosticId);
+        const settled = status.devices?.[0];
+        if (settled?.status === "FAILED" || settled?.status === "DISABLED") {
+          Alert.alert(
+            "Alert provider rejected the test",
+            settled.error || "Apple or Google rejected this device's notification configuration."
+          );
+          return;
+        }
+        if (settled?.status === "DELIVERED") {
+          Alert.alert("Test alert delivered", "FairFares handed the alert to this device. Check the notification shade.");
+          return;
+        }
+      }
       Alert.alert(
         "Test alert queued",
-        acceptedCopy
+        "The alert is still waiting for the notification provider. Try again in a moment."
       );
     } catch (error) {
       Alert.alert("Test could not be sent", error instanceof Error ? error.message : "Please try again.");

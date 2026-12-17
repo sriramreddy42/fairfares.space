@@ -2057,6 +2057,28 @@ export async function sendMobileNotificationTest(category = "general", platform 
   });
 }
 
+// Expo accepts a message before APNs/FCM has actually received it. Poll this
+// short-lived diagnostic record after a test so the settings screen can report
+// a real provider rejection (for example InvalidCredentials) rather than a
+// misleading "sent" message.
+export async function getMobileNotificationTestStatus(diagnosticId: string) {
+  return request<{
+    ok: boolean;
+    diagnosticId: string;
+    devices: Array<{
+      platform: string;
+      label: string;
+      status: string;
+      attempts: number;
+      error?: string;
+      queuedAt?: string;
+      acceptedAt?: string;
+      deliveredAt?: string;
+    }>;
+    message?: string;
+  }>(`/api/mobile/notification-test/status?diagnostic_id=${encodeURIComponent(diagnosticId)}`, undefined, { attempts: 2 });
+}
+
 export async function getChatCommunities(city = "") {
   const query = city.trim() ? `?city=${encodeURIComponent(city.trim())}` : "";
   const payload = await request<{ ok: boolean; communities: Community[] }>(`/api/chat/communities${query}`);
