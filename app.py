@@ -31006,7 +31006,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/mobile/notification-preferences":
             self.api_mobile_notification_preferences()
             return
-        if parsed.path == "/api/mobile/notification-test":
+        if parsed.path in {"/api/mobile/notification-test", "/api/mobile/notification-test/status"}:
             self.api_mobile_notification_test_status(parsed)
             return
         if parsed.path == "/api/mobile/housing":
