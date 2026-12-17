@@ -22368,7 +22368,25 @@ def ride_post_pickup_at(row: sqlite3.Row | dict[str, object]) -> datetime | None
     except ValueError:
         # Older or flexible-time records retain the prior date-only expiry.
         return None
-    return datetime.combine(trip_date, parsed_time, tzinfo=FAIRFARES_TZ)
+    return datetime.combine(trip_date, parsed_time, tzinfo=ride_post_timezone(row))
+
+
+def ride_post_timezone(row: sqlite3.Row | dict[str, object]) -> ZoneInfo:
+    """Return the pickup timezone represented by a ride's saved location.
+
+    Pickup dates and times are entered as local wall-clock times.  Treating an
+    India route as Denver time leaves an already-finished morning ride active
+    for most of the day.  India has one official timezone, so its canonical
+    location labels are sufficient here.  US routes retain the app's existing
+    deployment timezone until a per-coordinate timezone provider is added.
+    """
+    place = " ".join(
+        str(row_value(row, field) or "")
+        for field in ("origin_label", "destination_label", "city_label", "country")
+    )
+    if inferred_location_country(place) == "IN":
+        return ZoneInfo("Asia/Kolkata")
+    return FAIRFARES_TZ
 
 
 def ride_post_expired(
@@ -22399,7 +22417,7 @@ def ride_effective_status(row: sqlite3.Row | dict[str, object]) -> str:
     return status
 
 
-def expire_stale_ride_dispatches(con: sqlite3.Connection) -> int:
+def expire_stale_ride_dispatches(con: sqlite3.Connection, now: datetime | None = None) -> int:
     """Close unfinished match states once either side's pickup window ends.
 
     An accepted match is a relationship between a rider request and a driver
@@ -22415,6 +22433,9 @@ def expire_stale_ride_dispatches(con: sqlite3.Connection) -> int:
                driver_posts.pickup_date AS driver_pickup_date,
                driver_posts.start_date AS driver_start_date,
                driver_posts.pickup_time AS driver_pickup_time,
+               driver_posts.origin_label AS driver_origin_label,
+               driver_posts.destination_label AS driver_destination_label,
+               driver_posts.city_label AS driver_city_label,
                driver_posts.status AS driver_status
         FROM ride_dispatch_notifications notifications
         JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
@@ -22428,9 +22449,12 @@ def expire_stale_ride_dispatches(con: sqlite3.Connection) -> int:
             "pickup_date": row_value(row, "driver_pickup_date"),
             "start_date": row_value(row, "driver_start_date"),
             "pickup_time": row_value(row, "driver_pickup_time"),
+            "origin_label": row_value(row, "driver_origin_label"),
+            "destination_label": row_value(row, "driver_destination_label"),
+            "city_label": row_value(row, "driver_city_label"),
         }
         driver_status = str(row_value(row, "driver_status") or "ACTIVE").upper()
-        if ride_post_expired(row) or ride_post_expired(driver_timing) or driver_status in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"}:
+        if ride_post_expired(row, now) or ride_post_expired(driver_timing, now) or driver_status in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"}:
             expired_ids.append(int(row_value(row, "id") or 0))
     if not expired_ids:
         return 0

@@ -129,6 +129,19 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertFalse(app.ride_post_expired(ride, datetime(2026, 12, 17, 8, 29, tzinfo=timezone)))
         self.assertTrue(app.ride_post_expired(ride, datetime(2026, 12, 17, 8, 30, tzinfo=timezone)))
 
+    def test_india_ride_expires_in_india_time_not_server_time(self):
+        ride = {
+            "pickup_date": "2026-12-17",
+            "pickup_time": "8:00 AM",
+            "origin_label": "Kamareddy, Telangana, India",
+            "destination_label": "Hyderabad, Telangana, India",
+            "status": "ACTIVE",
+        }
+        # 02:59 UTC is 08:29 in India; 03:00 UTC is the end of the
+        # thirty-minute grace period after an 08:00 pickup.
+        self.assertFalse(app.ride_post_expired(ride, datetime(2026, 12, 17, 2, 59, tzinfo=app.UTC)))
+        self.assertTrue(app.ride_post_expired(ride, datetime(2026, 12, 17, 3, 0, tzinfo=app.UTC)))
+
     def test_expired_pickup_closes_arrived_dispatch(self):
         """An old arrival must never remain an active trip in Activity."""
         with app.db() as con:
@@ -153,6 +166,36 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                 (request_id, offer_id, self.driver_id),
             ).lastrowid
             self.assertEqual(app.expire_stale_ride_dispatches(con), 1)
+            status = con.execute("SELECT status FROM ride_dispatch_notifications WHERE id = ?", (dispatch_id,)).fetchone()["status"]
+        self.assertEqual(status, "EXPIRED")
+
+    def test_expired_india_dispatch_closes_using_driver_local_time(self):
+        """India offers must not survive until the server's Denver afternoon."""
+        with app.db() as con:
+            request_id = con.execute(
+                """INSERT INTO ride_posts
+                   (public_id, user_id, ride_type, rider_role, origin_label, destination_label,
+                    pickup_date, pickup_time, status)
+                   VALUES (?, ?, 'CARPOOL_REQUEST', 'RIDER', 'Kamareddy, Telangana, India', 'Hyderabad, Telangana, India', '2026-12-17', '8:00 AM', 'ACTIVE')""",
+                ("REQ-INDIA-EXPIRED", self.rider_id),
+            ).lastrowid
+            offer_id = con.execute(
+                """INSERT INTO ride_posts
+                   (public_id, user_id, ride_type, rider_role, origin_label, destination_label,
+                    pickup_date, pickup_time, status)
+                   VALUES (?, ?, 'CARPOOL_OFFER', 'DRIVER', 'Kamareddy, Telangana, India', 'Hyderabad, Telangana, India', '2026-12-17', '8:00 AM', 'ACTIVE')""",
+                ("OFFER-INDIA-EXPIRED", self.driver_id),
+            ).lastrowid
+            dispatch_id = con.execute(
+                """INSERT INTO ride_dispatch_notifications
+                   (request_ride_post_id, driver_ride_post_id, driver_user_id, status)
+                   VALUES (?, ?, ?, 'ACCEPTED')""",
+                (request_id, offer_id, self.driver_id),
+            ).lastrowid
+            self.assertEqual(
+                app.expire_stale_ride_dispatches(con, datetime(2026, 12, 17, 3, 1, tzinfo=app.UTC)),
+                1,
+            )
             status = con.execute("SELECT status FROM ride_dispatch_notifications WHERE id = ?", (dispatch_id,)).fetchone()["status"]
         self.assertEqual(status, "EXPIRED")
 

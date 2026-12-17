@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { ActivityIndicator, Alert, AppState, Image, ImageSourcePropType, Linking, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, useColorScheme, View } from "react-native";
 import { createSupportTicket, getHousingActivity, getMobileNotificationPreferences, getMobileNotificationTestStatus, getRentalBookings, getRideActivity, MobileNotificationPreferences, requestAccountDeletion as submitAccountDeletionRequest, sendMobileNotificationTest, updateDiceBearAvatar, updateMobileNotificationPreferences, updateMobileProfile } from "../api/client";
@@ -499,7 +500,13 @@ export function ProfileScreen({
       const result = await sendMobileNotificationTest("general", Platform.OS, getPushToken?.() || "");
       const queued = Number(result.queuedDevices || 0);
       if (!queued) {
-        Alert.alert("This device is not registered", result.message || "Open FairFares again, allow phone notifications, then retry.");
+        const simulatorPushLimitation = Platform.OS === "ios" && !Device.isDevice;
+        Alert.alert(
+          simulatorPushLimitation ? "Push testing needs an iPhone" : "This device is not registered",
+          simulatorPushLimitation
+            ? "This iOS Simulator could not obtain an Apple push token. Test on an installed FairFares build on a real iPhone to verify remote notifications."
+            : result.message || "Open FairFares again, allow phone notifications, then retry."
+        );
         return;
       }
       const delivery = result.deliveries?.[0];
