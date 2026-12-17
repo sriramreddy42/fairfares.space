@@ -2041,18 +2041,19 @@ export async function updateMobileNotificationPreferences(preferences: Partial<M
   });
 }
 
-export async function sendMobileNotificationTest(category = "general", platform = Platform.OS) {
+export async function sendMobileNotificationTest(category = "general", platform = Platform.OS, token = "") {
   return request<{
     ok: boolean;
     diagnosticId: string;
     queuedDevices: number;
     registeredDevices: number;
     devices: Array<{ platform: string; label: string; lastSeenAt?: string }>;
+    deliveries?: Array<{ platform: string; label: string; status: string; error?: string }>;
     message?: string;
   }>("/api/mobile/notification-test", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ category, platform })
+    body: JSON.stringify({ category, platform, token })
   });
 }
 

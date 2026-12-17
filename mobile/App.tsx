@@ -41,6 +41,7 @@ import { StaffPickupScreen } from "./src/screens/StaffPickupScreen";
 import { CommunityScreen } from "./src/screens/CommunityScreen";
 import { GasStationsScreen } from "./src/screens/GasStationsScreen";
 import { LanguageProvider, useLanguage } from "./src/i18n";
+import "./src/utils/activeRideLocation";
 
 declare const process: {
   env: {
@@ -3612,6 +3613,7 @@ function FairFaresApp() {
           setSelectedService("cars");
           setActiveTab("services");
         }}
+        getPushToken={() => pushTokenRef.current}
         onOpenMessenger={() => setActiveTab("messenger")}
         onOpenStaffPickup={() => setStaffPickupOpen(true)}
       />

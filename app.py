@@ -19110,11 +19110,11 @@ def google_routing_monthly_cap() -> int:
     return positive_int_env("FAIRFARES_GOOGLE_ROUTING_MONTHLY_CAP", 9_000)
 
 
-def reserve_google_routing_request() -> bool:
+def reserve_google_routing_request(connection: sqlite3.Connection | None = None) -> bool:
     """Atomically reserve one Google fallback request inside a monthly cap."""
     period = datetime.now(UTC).strftime("%Y-%m")
     cap = google_routing_monthly_cap()
-    with db() as con:
+    def reserve(con: sqlite3.Connection) -> bool:
         existing = con.execute(
             "SELECT request_count FROM route_provider_usage WHERE provider = 'GOOGLE_ROUTES' AND billing_period = ?",
             (period,),
@@ -19137,6 +19137,13 @@ def reserve_google_routing_request() -> bool:
             (period, cap),
         )
         return updated.rowcount == 1
+    # Matching may already be in an open write transaction. Reusing that
+    # connection avoids a second SQLite writer locking the transaction that is
+    # creating the ride dispatch notification.
+    if connection is not None:
+        return reserve(connection)
+    with db() as con:
+        return reserve(con)
 
 
 def clean_route_points(points: list[dict[str, float]]) -> list[dict[str, float]]:
@@ -19466,7 +19473,10 @@ def google_route_totals(points: list[dict[str, float]]) -> tuple[float, int] | N
     return (meters / 1609.344, int(math.ceil(seconds / 60.0)) if seconds else 0)
 
 
-def road_route_totals(points: list[dict[str, float]]) -> tuple[float, int, str] | None:
+def road_route_totals(
+    points: list[dict[str, float]],
+    usage_connection: sqlite3.Connection | None = None,
+) -> tuple[float, int, str] | None:
     """Use the free-tier provider first, cache it, then preserve safe fallbacks.
 
     The Google function remains as an optional compatibility fallback for
@@ -19489,7 +19499,7 @@ def road_route_totals(points: list[dict[str, float]]) -> tuple[float, int, str] 
     geoapify_totals, geoapify_status = geoapify_route_response(clean_points)
     if geoapify_totals:
         result: tuple[float, int, str] | None = (geoapify_totals[0], geoapify_totals[1], "GEOAPIFY")
-    elif geoapify_status in {"quota", "unavailable", "not_configured"} and legacy_google_routing_enabled() and reserve_google_routing_request():
+    elif geoapify_status in {"quota", "unavailable", "not_configured"} and legacy_google_routing_enabled() and reserve_google_routing_request(usage_connection):
         google_totals = google_route_totals(clean_points)
         result = (google_totals[0], google_totals[1], "GOOGLE_DIRECTIONS") if google_totals else None
     else:
@@ -22044,6 +22054,7 @@ def ride_route_detour_details(
     origin_point: dict[str, object],
     destination_point: dict[str, object],
     allow_google: bool = True,
+    usage_connection: sqlite3.Connection | None = None,
 ) -> dict[str, object]:
     driver_origin_lat = ride_coordinate_value(row, "origin_lat", "originLat")
     driver_origin_lng = ride_coordinate_value(row, "origin_lng", "originLng")
@@ -22067,8 +22078,8 @@ def ride_route_detour_details(
     )
     straight_extra_miles = round(max(0.0, straight_route_with_rider - direct_driver_distance), 1)
     if allow_google:
-        direct_route = road_route_totals([driver_origin, driver_destination])
-        route_with_rider = road_route_totals([driver_origin, query_origin, query_destination, driver_destination])
+        direct_route = road_route_totals([driver_origin, driver_destination], usage_connection=usage_connection)
+        route_with_rider = road_route_totals([driver_origin, query_origin, query_destination, driver_destination], usage_connection=usage_connection)
         if direct_route and route_with_rider:
             road_extra_miles = round(max(0.0, route_with_rider[0] - direct_route[0]), 1)
             # The waypoint path cannot be shorter than its three great-circle
@@ -22137,6 +22148,7 @@ def ride_route_match_metrics(
     origin_point: dict[str, object],
     destination_point: dict[str, object],
     allow_google: bool = True,
+    usage_connection: sqlite3.Connection | None = None,
 ) -> dict[str, object]:
     origin_lat = float(row_value(row, "origin_lat") or 0)
     origin_lng = float(row_value(row, "origin_lng") or 0)
@@ -22156,7 +22168,13 @@ def ride_route_match_metrics(
         if dest_lat and dest_lng and query_dest_lat and query_dest_lng
         else None
     )
-    route_deviation_details = ride_route_detour_details(row, origin_point, destination_point, allow_google=allow_google)
+    route_deviation_details = ride_route_detour_details(
+        row,
+        origin_point,
+        destination_point,
+        allow_google=allow_google,
+        usage_connection=usage_connection,
+    )
     route_deviation = route_deviation_details.get("miles")
     route_deviation_minutes = route_deviation_details.get("minutes")
     if route_deviation is None:
@@ -22295,6 +22313,79 @@ def ride_effective_status(row: sqlite3.Row | dict[str, object]) -> str:
     if ride_post_expired(row) and status in {"ACTIVE", "OPEN", "PENDING", "LISTED"}:
         return "EXPIRED"
     return status
+
+
+def expire_stale_ride_dispatches(con: sqlite3.Connection) -> int:
+    """Close unfinished match states once either side's pickup window ends.
+
+    An accepted match is a relationship between a rider request and a driver
+    offer.  Previously, only *pending* matches were screened for expiry when
+    loading activity.  That left an old ARRIVED/EN_ROUTE dispatch looking live
+    after the scheduled trip had passed.  Do not touch IN_PROGRESS rides here:
+    a real ride can legitimately run late and must be completed or reported by
+    its participants instead.
+    """
+    rows = con.execute(
+        """
+        SELECT notifications.id, requests.*,
+               driver_posts.pickup_date AS driver_pickup_date,
+               driver_posts.start_date AS driver_start_date,
+               driver_posts.pickup_time AS driver_pickup_time,
+               driver_posts.status AS driver_status
+        FROM ride_dispatch_notifications notifications
+        JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
+        JOIN ride_posts driver_posts ON driver_posts.id = notifications.driver_ride_post_id
+        WHERE notifications.status IN ('PENDING', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+        """
+    ).fetchall()
+    expired_ids: list[int] = []
+    for row in rows:
+        driver_timing = {
+            "pickup_date": row_value(row, "driver_pickup_date"),
+            "start_date": row_value(row, "driver_start_date"),
+            "pickup_time": row_value(row, "driver_pickup_time"),
+        }
+        driver_status = str(row_value(row, "driver_status") or "ACTIVE").upper()
+        if ride_post_expired(row) or ride_post_expired(driver_timing) or driver_status in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"}:
+            expired_ids.append(int(row_value(row, "id") or 0))
+    if not expired_ids:
+        return 0
+    placeholders = ",".join("?" for _ in expired_ids)
+    con.execute(
+        f"""
+        UPDATE ride_dispatch_notifications
+        SET status = 'EXPIRED', responded_at = COALESCE(responded_at, CURRENT_TIMESTAMP)
+        WHERE id IN ({placeholders})
+        """,
+        expired_ids,
+    )
+    return len(expired_ids)
+
+
+def queued_carpool_status_is_stale(con: sqlite3.Connection, notification_data: dict[str, object]) -> bool:
+    """Prevent a delayed active-trip push from reaching a device after expiry."""
+    if str(notification_data.get("type") or "").upper() != "CARPOOL_STATUS":
+        return False
+    status = str(notification_data.get("status") or "").upper()
+    if status not in {"ACCEPTED", "EN_ROUTE", "ARRIVED"}:
+        return False
+    ride_public_id = clean_text_value(notification_data.get("rideId"), 80)
+    if not ride_public_id:
+        return False
+    # Reconcile both the rider request and the matched driver offer before
+    # deciding whether a queued event remains meaningful.
+    expire_stale_ride_dispatches(con)
+    ride = con.execute("SELECT * FROM ride_posts WHERE public_id = ? LIMIT 1", (ride_public_id,)).fetchone()
+    if not ride:
+        return True
+    if ride_post_expired(ride) or ride_effective_status(ride) in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"}:
+        return True
+    active_dispatch = con.execute(
+        """SELECT 1 FROM ride_dispatch_notifications
+           WHERE request_ride_post_id = ? AND status = ? LIMIT 1""",
+        (int(row_value(ride, "id") or 0), status),
+    ).fetchone()
+    return not bool(active_dispatch)
 
 
 def mobile_ride_payload(
@@ -22720,7 +22811,13 @@ def create_ride_dispatch_notifications(
 
     verified_by_radius: dict[int, list[tuple[sqlite3.Row, dict[str, object]]]] = {}
     for driver in shortlist:
-        metrics = ride_route_match_metrics(driver, request_origin_point, request_destination_point, allow_google=True)
+        metrics = ride_route_match_metrics(
+            driver,
+            request_origin_point,
+            request_destination_point,
+            allow_google=True,
+            usage_connection=con,
+        )
         for radius in (10, 20, 30, 50):
             if ride_route_match_is_valid(driver, metrics, maximum_miles=float(radius)):
                 verified_by_radius.setdefault(radius, []).append((driver, metrics))
@@ -27358,6 +27455,23 @@ def process_mobile_push_outbox(limit: int = 100) -> dict[str, int]:
                 notification_data = json.loads(str(row_value(row, "data_json") or "{}"))
             except json.JSONDecodeError:
                 notification_data = {}
+            # A device can keep a notification that was already delivered, but
+            # an outbox retry must never announce a driver arrival for a ride
+            # whose pickup window has expired in the meantime.
+            with db() as con:
+                stale_carpool_status = queued_carpool_status_is_stale(con, notification_data)
+                if stale_carpool_status:
+                    con.execute(
+                        """UPDATE mobile_push_outbox
+                           SET status = 'FAILED',
+                               last_error = 'Ride expired before notification delivery',
+                               updated_at = CURRENT_TIMESTAMP
+                           WHERE id = ?""",
+                        (outbox_id,),
+                    )
+            if stale_carpool_status:
+                summary["failed"] += 1
+                continue
             category = mobile_push_category(notification_data)
             if category != "mandatory" and not notification_data.get("diagnosticId"):
                 with db() as con:
@@ -43907,7 +44021,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.send_json({"ok": True, "preferences": notification_preferences_payload(row)})
 
     def api_mobile_send_notification_test(self) -> None:
-        """Queue an authenticated delivery test to every active device for this account."""
+        """Queue an authenticated delivery test to the selected active device.
+
+        The Account screen supplies its current Expo token.  Older builds
+        broadcasted a diagnostic to every historical token for the account,
+        which could produce duplicates and falsely imply that the phone in
+        hand had received the alert.
+        """
         user = self.current_user()
         if not user:
             self.send_json({"ok": False, "login_required": True, "message": "Login is required."}, 401)
@@ -43916,6 +44036,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         payload = self.read_json_body()
         category = clean_text_value(payload.get("category"), 20).lower() or "general"
         target_platform = clean_text_value(payload.get("platform"), 20).lower()
+        target_token = clean_text_value(payload.get("token"), 320)
         if category not in {"general", "chitthi", "carpool", "housing", "rentals", "support", "marketing"}:
             self.send_json({"ok": False, "message": "Choose a supported notification category."}, 400)
             return
@@ -43985,7 +44106,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             device for device in registered_devices
             if not target_platform or clean_text_value(row_value(device, "platform"), 30).lower() == target_platform
         ]
-        if category != "general":
+        if target_token:
+            devices = [
+                device for device in devices
+                if str(row_value(device, "token") or "") == target_token
+            ]
+        if category != "general" and not target_token:
             # A category check should reach the current installation on each
             # platform once. Historical Expo tokens may remain valid briefly
             # after rotation and would otherwise duplicate every test.
@@ -44005,6 +44131,33 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             notification_data,
             dispatch_immediately=True,
         )
+        # The explicit test processes its outbox row synchronously. Expose
+        # Expo's immediate ticket result so the app never calls an alert
+        # "sent" when the provider already rejected it (for example missing
+        # APNs or FCM credentials). A later receipt upgrades ACCEPTED to
+        # DELIVERED once Apple/Google confirms handoff.
+        delivery_rows: list[dict[str, object]] = []
+        if queued:
+            with db() as con:
+                rows = con.execute(
+                    """SELECT outbox.status, outbox.last_error, tokens.platform, tokens.device_label
+                       FROM mobile_push_outbox outbox
+                       LEFT JOIN mobile_push_tokens tokens ON tokens.token = outbox.token
+                       WHERE outbox.user_id = ?
+                         AND json_valid(outbox.data_json)
+                         AND json_extract(outbox.data_json, '$.diagnosticId') = ?
+                       ORDER BY outbox.id DESC""",
+                    (user_id, diagnostic_id),
+                ).fetchall()
+            delivery_rows = [
+                {
+                    "platform": clean_text_value(row_value(row, "platform"), 30),
+                    "label": clean_text_value(row_value(row, "device_label"), 120) or "Mobile device",
+                    "status": clean_text_value(row_value(row, "status"), 30) or "PENDING",
+                    "error": clean_text_value(row_value(row, "last_error"), 500),
+                }
+                for row in rows
+            ]
         response = {
             "ok": bool(queued),
             "diagnosticId": diagnostic_id,
@@ -44012,6 +44165,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "registeredDevices": len(devices),
             "activeAccountDevices": len(registered_devices),
             "queuedDevices": queued,
+            "deliveries": delivery_rows,
             "devices": [
                 {
                     "platform": clean_text_value(row_value(device, "platform"), 30),
@@ -45934,6 +46088,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         user_id = int(row_value(user, "id") or 0)
         cache_key = ("rides", "activity", user_id)
+        # Reconcile time-sensitive dispatches before using the short activity
+        # cache. Otherwise an ARRIVED card can survive after its pickup grace
+        # window has passed.
+        with db() as con:
+            expired_dispatches = expire_stale_ride_dispatches(con)
+        if expired_dispatches:
+            invalidate_mobile_search_cache("rides")
         cached_response = cached_mobile_value(cache_key)
         if isinstance(cached_response, dict):
             self.send_json(cached_response, headers={"X-FairFares-Cache": "HIT"})

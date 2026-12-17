@@ -129,6 +129,33 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertFalse(app.ride_post_expired(ride, datetime(2026, 12, 17, 8, 29, tzinfo=timezone)))
         self.assertTrue(app.ride_post_expired(ride, datetime(2026, 12, 17, 8, 30, tzinfo=timezone)))
 
+    def test_expired_pickup_closes_arrived_dispatch(self):
+        """An old arrival must never remain an active trip in Activity."""
+        with app.db() as con:
+            request_id = con.execute(
+                """INSERT INTO ride_posts
+                   (public_id, user_id, ride_type, rider_role, origin_label, destination_label,
+                    pickup_date, pickup_time, status)
+                   VALUES (?, ?, 'CARPOOL_REQUEST', 'RIDER', 'Denver, CO', 'Boulder, CO', '2020-01-01', '8:00 AM', 'ACTIVE')""",
+                ("REQ-EXPIRED-ARRIVAL", self.rider_id),
+            ).lastrowid
+            offer_id = con.execute(
+                """INSERT INTO ride_posts
+                   (public_id, user_id, ride_type, rider_role, origin_label, destination_label,
+                    pickup_date, pickup_time, status)
+                   VALUES (?, ?, 'CARPOOL_OFFER', 'DRIVER', 'Denver, CO', 'Boulder, CO', '2020-01-01', '8:00 AM', 'ACTIVE')""",
+                ("OFFER-EXPIRED-ARRIVAL", self.driver_id),
+            ).lastrowid
+            dispatch_id = con.execute(
+                """INSERT INTO ride_dispatch_notifications
+                   (request_ride_post_id, driver_ride_post_id, driver_user_id, status)
+                   VALUES (?, ?, ?, 'ARRIVED')""",
+                (request_id, offer_id, self.driver_id),
+            ).lastrowid
+            self.assertEqual(app.expire_stale_ride_dispatches(con), 1)
+            status = con.execute("SELECT status FROM ride_dispatch_notifications WHERE id = ?", (dispatch_id,)).fetchone()["status"]
+        self.assertEqual(status, "EXPIRED")
+
     def test_airport_selection_keeps_its_name_when_geocoder_returns_denver(self):
         airport = "Denver International Airport (DEN), 8500 Peña Blvd, Denver, CO"
         point = {"label": "Denver", "lat": 39.8563486, "lng": -104.6764061}

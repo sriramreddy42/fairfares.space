@@ -27,6 +27,7 @@ type Props = {
   onOpenServices?: (bookingId?: string) => void;
   onOpenMessenger?: () => void;
   onOpenStaffPickup?: () => void;
+  getPushToken?: () => string;
   openProfileDetails?: boolean;
   onProfileDetailsOpened?: () => void;
 };
@@ -64,6 +65,7 @@ export function ProfileScreen({
   onOpenServices,
   onOpenMessenger,
   onOpenStaffPickup,
+  getPushToken,
   openProfileDetails = false,
   onProfileDetailsOpened
 }: Props) {
@@ -491,17 +493,29 @@ export function ProfileScreen({
     if (!user?.id || notificationTestSending) return;
     setNotificationTestSending(true);
     try {
-      const categories = ["general", "chitthi", "carpool", "housing", "rentals", "support", "marketing"];
-      const results = await Promise.all(categories.map((category) => sendMobileNotificationTest(category, Platform.OS)));
-      const queued = results.reduce((total, result) => total + Number(result.queuedDevices || 0), 0);
+      // Test precisely the installation that initiated this action.  A
+      // notification preference test should never spam an account's old
+      // phones or make a broad test look like a confirmed delivery.
+      const result = await sendMobileNotificationTest("general", Platform.OS, getPushToken?.() || "");
+      const queued = Number(result.queuedDevices || 0);
       if (!queued) {
-        const firstFailure = results.find((result) => result.message)?.message;
-        Alert.alert("No device registered", firstFailure || "Open the installed app again and allow phone notifications, then retry.");
+        Alert.alert("This device is not registered", result.message || "Open FairFares again, allow phone notifications, then retry.");
         return;
       }
+      const delivery = result.deliveries?.[0];
+      if (delivery?.status === "FAILED" || delivery?.status === "DISABLED") {
+        Alert.alert(
+          "Alert provider rejected the test",
+          delivery.error || "FairFares could not deliver an alert to this device."
+        );
+        return;
+      }
+      const acceptedCopy = delivery?.status === "ACCEPTED" || delivery?.status === "DELIVERED"
+        ? "FairFares handed it to the notification provider. Check the notification shade now."
+        : "The alert is queued and will be retried shortly. Check the notification shade in a moment.";
       Alert.alert(
-        "Test alerts queued",
-        `${queued} ${queued === 1 ? "alert was" : "alerts were"} sent to this ${Platform.OS === "android" ? "Android" : "iPhone"} device. Check the notification shade now.`
+        "Test alert queued",
+        acceptedCopy
       );
     } catch (error) {
       Alert.alert("Test could not be sent", error instanceof Error ? error.message : "Please try again.");
@@ -764,7 +778,7 @@ export function ProfileScreen({
                   accessibilityRole="button"
                   accessibilityLabel="Send a test notification to this device"
                 >
-                  {notificationTestSending ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.notificationTestButtonText}>Send test alerts</Text>}
+                  {notificationTestSending ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.notificationTestButtonText}>Send test alert</Text>}
                 </TouchableOpacity>
               ) : null}
               {notificationPreferencesError ? <Text style={styles.cardCopy}>Could not load notification preferences. Close and reopen Account to try again.</Text> : null}
