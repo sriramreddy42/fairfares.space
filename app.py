@@ -27431,6 +27431,7 @@ def enqueue_mobile_pushes(
     body: str,
     data: dict[str, object] | None = None,
     dispatch_immediately: bool = False,
+    deliver_now: bool = False,
 ) -> int:
     notification_data = data or {}
     event_key = push_idempotency_key(notification_data, title, body)
@@ -27453,6 +27454,21 @@ def enqueue_mobile_pushes(
         )
         inserted = con.total_changes - before
     if inserted:
+        if deliver_now:
+            # High-signal ride updates (arrival and ETA) should behave like a
+            # Chitthi message: hand them to Expo now, rather than waiting for
+            # unrelated background work to drain. Rows are claimed first, so
+            # the durable worker cannot duplicate a delivery.
+            with db() as con:
+                outbox_rows = con.execute(
+                    """SELECT id FROM mobile_push_outbox
+                       WHERE idempotency_key = ? AND status IN ('PENDING', 'RETRY')
+                         AND token IN ({})""".format(",".join("?" for _ in rows)),
+                    (event_key, *(row[1] for row in rows)),
+                ).fetchall()
+            for outbox_row in outbox_rows:
+                deliver_mobile_push_outbox_row_now(int(row_value(outbox_row, "id") or 0))
+            return inserted
         # The account notification test is an explicit diagnostic action. Send
         # it in the request so the caller can tell that Expo was contacted;
         # ordinary product events remain asynchronous and never make chat or
@@ -27469,27 +27485,18 @@ def enqueue_mobile_pushes(
     return inserted
 
 
-def deliver_mobile_push_diagnostic_now(user_id: int, diagnostic_id: str) -> None:
-    """Send one member-initiated test without waiting behind the shared queue.
-
-    This is deliberately diagnostic-only: normal Chitthi, carpool and housing
-    alerts remain durable asynchronous work. Claiming the row first prevents a
-    duplicate if the background worker wakes at the same moment.
-    """
+def deliver_mobile_push_outbox_row_now(outbox_id: int) -> None:
+    """Claim a durable outbox row and hand it to Expo immediately."""
+    if not outbox_id:
+        return
     with db() as con:
-        candidates = con.execute(
+        row = con.execute(
             """SELECT id, token, title, body, data_json, attempt_count
-               FROM mobile_push_outbox
-               WHERE user_id = ? AND status IN ('PENDING', 'RETRY')
-                 AND json_valid(data_json)
-                 AND json_extract(data_json, '$.diagnosticId') = ?
-               ORDER BY id DESC LIMIT 1""",
-            (user_id, diagnostic_id),
-        ).fetchall()
-        row = candidates[0] if candidates else None
+               FROM mobile_push_outbox WHERE id = ? AND status IN ('PENDING', 'RETRY')""",
+            (outbox_id,),
+        ).fetchone()
         if not row:
             return
-        outbox_id = int(row_value(row, "id") or 0)
         claimed = con.execute(
             """UPDATE mobile_push_outbox SET status = 'PROCESSING', updated_at = CURRENT_TIMESTAMP
                WHERE id = ? AND status IN ('PENDING', 'RETRY')""",
@@ -27804,11 +27811,21 @@ def send_mobile_push_for_users(
         token_data["notificationSchema"] = int(row_value(row, "notification_schema") or 0)
         if bool(token_data.get("isGroup")) or str(token_data.get("conversationName") or "").strip():
             token_data["nativeGroupEnrichment"] = True
+        notification_type = str(token_data.get("type") or "").upper()
+        carpool_status = str(token_data.get("status") or "").upper()
+        # Time-sensitive driver movement must not sit behind non-urgent queue
+        # work. Requests and ordinary acceptance updates stay queued, so a
+        # rider can still turn the Carpool preference off before delivery.
+        priority_carpool_update = (
+            notification_type == "CARPOOL_ETA"
+            or (notification_type == "CARPOOL_STATUS" and carpool_status in {"EN_ROUTE", "ARRIVED"})
+        )
         enqueue_mobile_pushes(
             [(int(row_value(row, "user_id") or 0), str(row_value(row, "token") or ""))],
             title,
             body,
             token_data,
+            deliver_now=priority_carpool_update,
         )
 
 
@@ -44271,9 +44288,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             title,
             body,
             notification_data,
+            deliver_now=True,
         )
-        if queued:
-            deliver_mobile_push_diagnostic_now(user_id, diagnostic_id)
         # The explicit test processes its outbox row synchronously. Expose
         # Expo's immediate ticket result so the app never calls an alert
         # "sent" when the provider already rejected it (for example missing

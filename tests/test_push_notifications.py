@@ -940,21 +940,20 @@ class PushNotificationTest(unittest.TestCase):
         self.assertEqual(inserted, 1)
         self.assertTrue(app._PUSH_OUTBOX_WAKE_EVENT.is_set())
 
-    def test_member_notification_diagnostic_claims_and_sends_its_own_row(self):
+    def test_priority_notification_claims_and_sends_its_own_row(self):
         token = "ExponentPushToken[diagnostic-now]"
         self.add_token(token)
         diagnostic_id = "push-test-0123456789abcdef0123456789abcdef"
-        with patch.object(app.threading, "Thread", DeferredThread):
+        with patch.object(app.threading, "Thread", DeferredThread), patch.object(app, "send_expo_push", return_value={
+            token: {"status": "ACCEPTED", "ticketId": "ticket-diagnostic", "error": ""}
+        }) as send_push:
             app.enqueue_mobile_pushes(
                 [(self.user_id, token)],
                 "FairFares test",
                 "Your alerts are working.",
                 {"type": "NOTIFICATION_TEST", "diagnosticId": diagnostic_id},
+                deliver_now=True,
             )
-        with patch.object(app, "send_expo_push", return_value={
-            token: {"status": "ACCEPTED", "ticketId": "ticket-diagnostic", "error": ""}
-        }) as send_push:
-            app.deliver_mobile_push_diagnostic_now(self.user_id, diagnostic_id)
         send_push.assert_called_once()
         with app.db() as con:
             row = con.execute(
