@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Driver verifications | FairFares Admin</title>
+  $stylesheet_links
+  <script defer src="/static/js/app.js?v=54"></script>
+</head>
+<body class="admin-screen">
+  <header class="admin-shell-header"><a class="logo-lockup" href="/admin"><img src="/static/img/fairfares-logo-20260708.webp" alt="FairFares logo"></a>$admin_nav</header>
+  <main class="admin-layout">
+    <section class="admin-hero"><div><p class="eyebrow">People safety</p><h1>Driver verifications</h1><span>Review submitted driver-license and selfie evidence · $admin_name</span></div></section>
+    <section class="admin-card">
+      <nav class="booking-calendar-tabs" aria-label="Verification status">
+        <a href="/admin/carpool-verifications?status=PENDING" $pending_selected>Pending</a>
+        <a href="/admin/carpool-verifications?status=VERIFIED" $verified_selected>Verified</a>
+        <a href="/admin/carpool-verifications?status=REJECTED" $rejected_selected>Rejected</a>
+        <a href="/admin/carpool-verifications?status=ALL" $all_selected>All</a>
+      </nav>
+      <p class="admin-muted">Approve only when the license and selfie are legible and plausibly belong to the same person. A verification badge is not a driving-record or identity guarantee.</p>
+    </section>
+    <section class="admin-community-list">$verification_cards</section>
+  </main>
+</body>
+</html>

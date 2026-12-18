@@ -7,7 +7,7 @@ export type RideMapPoint = {
   longitude: number;
 };
 
-export function EmbeddedRideMap({ origin, destination }: { origin: RideMapPoint; destination: RideMapPoint }) {
+export function EmbeddedRideMap({ origin, destination, originLabel = "Pickup", destinationLabel = "Destination" }: { origin: RideMapPoint; destination: RideMapPoint; originLabel?: string; destinationLabel?: string }) {
   const mapRef = useRef<MapView>(null);
   const coordinates = [origin, destination];
 
@@ -37,8 +37,8 @@ export function EmbeddedRideMap({ origin, destination }: { origin: RideMapPoint;
       showsMyLocationButton
       toolbarEnabled={false}
     >
-      <Marker coordinate={origin} title="Pickup" pinColor="#14c98b" />
-      <Marker coordinate={destination} title="Destination" pinColor="#4d7cff" />
+      <Marker coordinate={origin} title={originLabel} pinColor="#14c98b" />
+      <Marker coordinate={destination} title={destinationLabel} pinColor="#4d7cff" />
       <Polyline coordinates={coordinates} strokeColor="#4d7cff" strokeWidth={5} lineDashPattern={[12, 8]} />
     </MapView>
   );

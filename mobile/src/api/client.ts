@@ -976,13 +976,27 @@ export async function deleteMobileRide(rideId: string) {
   });
 }
 
-export async function respondToRideDispatch(rideId: string, action: "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "COMPLETED" | "CANCELLED" | "RIDER_ARRIVED" | "NO_SHOW") {
+export type RideDispatchAction = "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "START_RIDE" | "COMPLETED" | "CANCELLED" | "RIDER_CANCELLED" | "RIDER_NO_SHOW" | "DRIVER_NO_SHOW";
+
+export async function respondToRideDispatch(
+  rideId: string,
+  action: RideDispatchAction,
+  options: { reason?: string; pickupPin?: string } = {}
+) {
   const payload = await request<{ ok: boolean; ride: RidePost }>("/api/mobile/rides/dispatch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rideId, action })
+    body: JSON.stringify({ rideId, action, reason: options.reason, pickupPin: options.pickupPin })
   });
   return payload.ride;
+}
+
+export async function reportMobileRideIssue(rideId: string, category: "SAFETY" | "DRIVER_BEHAVIOR" | "PICKUP" | "ROUTE" | "PAYMENT" | "OTHER", details: string) {
+  return request<{ ok: boolean; message: string }>("/api/mobile/rides/report", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rideId, category, details })
+  });
 }
 
 export async function updateRideDriverLocation(rideId: string, latitude: number, longitude: number) {

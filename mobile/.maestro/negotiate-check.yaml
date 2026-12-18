@@ -1,0 +1,7 @@
+appId: com.fairfares.mobile
+---
+- tapOn: Negotiate
+- extendedWaitUntil:
+    visible: "MAKE AN OFFER"
+    timeout: 5000
+- takeScreenshot: fairfares-negotiate-modal

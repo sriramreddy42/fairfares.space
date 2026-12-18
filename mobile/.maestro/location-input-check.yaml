@@ -1,0 +1,5 @@
+appId: com.fairfares.mobile
+---
+- tapOn: "Pickup location"
+- inputText: "Kamareddy"
+- takeScreenshot: pickup-location-typing

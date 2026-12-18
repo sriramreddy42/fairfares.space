@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Carpool reports | FairFares Admin</title>
+  $stylesheet_links
+  <script defer src="/static/js/app.js?v=54"></script>
+</head>
+<body class="admin-screen">
+  <header class="admin-shell-header"><a class="logo-lockup" href="/admin"><img src="/static/img/fairfares-logo-20260708.webp" alt="FairFares logo"></a>$admin_nav</header>
+  <main class="admin-layout">
+    <section class="admin-hero"><div><p class="eyebrow">People safety</p><h1>Carpool reports</h1><span>Review safety, pickup, route, behavior, and payment reports · $admin_name</span></div></section>
+    <section class="admin-card">
+      <nav class="booking-calendar-tabs" aria-label="Carpool report status">
+        <a href="/admin/carpool-reports?status=OPEN" $pending_selected>Open</a>
+        <a href="/admin/carpool-reports?status=RESOLVED" $resolved_selected>Resolved</a>
+        <a href="/admin/carpool-reports?status=ALL" $all_selected>All</a>
+      </nav>
+      <p class="admin-muted">Reports are private. Review the facts, contact the members when needed, and do not expose a reporter’s details to another member.</p>
+    </section>
+    <section class="admin-community-list">$report_cards</section>
+  </main>
+</body>
+</html>

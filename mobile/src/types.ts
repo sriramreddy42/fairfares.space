@@ -397,6 +397,7 @@ export type RidePost = {
   currencySymbol?: string;
   pickupDate: string;
   pickupTime: string;
+  canReportDriverNoShow?: boolean;
   startDate: string;
   endDate: string;
   daysOfWeek: string[];
@@ -449,7 +450,8 @@ export type RidePost = {
   matchedContributionPerSeat?: number;
   pickupPin?: string;
   myRating?: number;
-  driverTrust?: { completedRides: number; cancelledRides: number; labels: string[] };
+  driverTrust?: { completedRides: number; cancelledRides: number; missedPickups?: number; labels: string[] };
+  riderTrust?: { completedRides: number; cancelledRides: number; missedPickups?: number; labels: string[] };
 };
 
 export type RideDispatchSummary = {
@@ -523,6 +525,9 @@ export type RideInput = {
   notes: string;
   /** Present only when a rider books one chosen driver offer. */
   selectedDriverOfferId?: string;
+  /** A negotiated offer must remain a driver-review request, even when the
+   * driver normally accepts ordinary bookings instantly. */
+  isNegotiation?: boolean;
 };
 
 export type Car = {

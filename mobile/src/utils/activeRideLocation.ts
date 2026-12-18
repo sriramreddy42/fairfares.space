@@ -1,0 +1,103 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Location from "expo-location";
+import type * as ExpoTaskManager from "expo-task-manager";
+import { hydrateAuthToken, updateRideDriverLocation } from "../api/client";
+
+// Task Manager is a native dependency. A production build includes it, but an
+// already-installed development build may predate this addition. Loading it
+// defensively keeps foreground ride sharing and the rest of the app usable in
+// that older client instead of failing during JavaScript startup.
+let TaskManager: typeof ExpoTaskManager | null = null;
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  TaskManager = require("expo-task-manager") as typeof ExpoTaskManager;
+} catch {
+  TaskManager = null;
+}
+
+const ACTIVE_RIDE_LOCATION_TASK = "fairfares-active-carpool-location-v1";
+const ACTIVE_RIDE_LOCATION_KEY = "fairfares.active-carpool-location.v1";
+
+type ActiveRideLocationState = { rideId: string; expiresAt: number };
+
+async function readActiveRideLocation(): Promise<ActiveRideLocationState | null> {
+  try {
+    const raw = await AsyncStorage.getItem(ACTIVE_RIDE_LOCATION_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (!parsed?.rideId || !Number.isFinite(Number(parsed.expiresAt)) || Number(parsed.expiresAt) <= Date.now()) return null;
+    return { rideId: String(parsed.rideId), expiresAt: Number(parsed.expiresAt) };
+  } catch {
+    return null;
+  }
+}
+
+async function clearActiveRideLocation() {
+  await AsyncStorage.removeItem(ACTIVE_RIDE_LOCATION_KEY).catch(() => undefined);
+  if (!TaskManager) return;
+  const registered = await TaskManager.isTaskRegisteredAsync(ACTIVE_RIDE_LOCATION_TASK).catch(() => false);
+  if (registered) await Location.stopLocationUpdatesAsync(ACTIVE_RIDE_LOCATION_TASK).catch(() => undefined);
+}
+
+// This must be declared at module load time. Expo can launch this handler
+// without mounting React when the driver has explicitly allowed active-trip
+// background sharing.
+if (TaskManager && !TaskManager.isTaskDefined(ACTIVE_RIDE_LOCATION_TASK)) {
+  TaskManager.defineTask(ACTIVE_RIDE_LOCATION_TASK, async ({ data, error }) => {
+    if (error) return;
+    const active = await readActiveRideLocation();
+    if (!active) {
+      await clearActiveRideLocation();
+      return;
+    }
+    const locations = (data as { locations?: Location.LocationObject[] } | undefined)?.locations || [];
+    const latest = locations[locations.length - 1];
+    if (!latest) return;
+    try {
+      await hydrateAuthToken();
+      await updateRideDriverLocation(active.rideId, latest.coords.latitude, latest.coords.longitude);
+    } catch (caught) {
+      const status = Number((caught as Error & { fairFaresHttpStatus?: number }).fairFaresHttpStatus || 0);
+      // The server no longer recognizes this driver/ride relationship. Do not
+      // keep collecting location after a ride was cancelled or completed on
+      // another device.
+      if ([401, 403, 404, 409].includes(status)) await clearActiveRideLocation();
+      // A transient network failure must not stop the OS location task. The
+      // next significant movement or timed update will retry safely.
+    }
+  });
+}
+
+export async function requestActiveTripLocationPermission(): Promise<{ foreground: boolean; background: boolean }> {
+  let foreground = await Location.getForegroundPermissionsAsync();
+  if (!foreground.granted && foreground.canAskAgain) foreground = await Location.requestForegroundPermissionsAsync();
+  if (!foreground.granted) return { foreground: false, background: false };
+
+  let background = await Location.getBackgroundPermissionsAsync();
+  if (!background.granted && background.canAskAgain) background = await Location.requestBackgroundPermissionsAsync();
+  return { foreground: true, background: Boolean(background.granted) };
+}
+
+export async function startActiveRideLocationSharing(rideId: string): Promise<{ backgroundAvailable: boolean }> {
+  // Foreground watchPositionAsync remains active in the calling screen. This
+  // branch is only for legacy dev clients that have not been rebuilt yet.
+  if (!TaskManager) return { backgroundAvailable: false };
+  const expiresAt = Date.now() + 12 * 60 * 60 * 1000;
+  await AsyncStorage.setItem(ACTIVE_RIDE_LOCATION_KEY, JSON.stringify({ rideId, expiresAt }));
+  const alreadyRunning = await TaskManager.isTaskRegisteredAsync(ACTIVE_RIDE_LOCATION_TASK).catch(() => false);
+  if (!alreadyRunning) {
+    await Location.startLocationUpdatesAsync(ACTIVE_RIDE_LOCATION_TASK, {
+      accuracy: Location.Accuracy.High,
+      timeInterval: 15_000,
+      distanceInterval: 25,
+      pausesUpdatesAutomatically: true,
+      showsBackgroundLocationIndicator: true,
+      foregroundService: {
+        notificationTitle: "FairFares ride location",
+        notificationBody: "Sharing your location with your matched rider until this ride ends."
+      }
+    });
+  }
+  return { backgroundAvailable: true };
+}
+
+export { clearActiveRideLocation as stopActiveRideLocationSharing };

@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Location from "expo-location";
 import { ActivityIndicator, Alert, Image, Linking, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
-import { completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivity, getRideDriverLocation, rateCompletedRide, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
+import { completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivity, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
 import { appAssets } from "../assets";
+import { EmbeddedRideMap } from "../components/RideMap";
 import { isLightAppearance, theme } from "../theme";
 import { useResponsiveLayout } from "../utils/layout";
 import { shareHousingListing } from "../utils/listingShare";
 import { requestUserLocationPermission } from "../utils/locationPermission";
+import { requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { avatarInitials } from "../utils/text";
 import { formatRideDistance, formatRideRadius } from "../utils/rideDistance";
 import { BootstrapPayload, HousingActivityPost, RentalServiceBooking, RidePost } from "../types";
@@ -28,6 +30,15 @@ type ActivitySnapshot = {
   bookings: RentalServiceBooking[];
   housing: HousingActivityPost[];
   updatedAt: number;
+};
+
+type RiderDriverLocation = {
+  available: boolean;
+  latitude?: number;
+  longitude?: number;
+  ageSeconds?: number;
+  etaMinutes?: number | null;
+  distanceMiles?: number | null;
 };
 
 // Tabs are intentionally mounted on demand in App.tsx. Keep the latest
@@ -100,6 +111,7 @@ function etaFromDistance(distance: number | null | undefined) {
 }
 
 function distanceCopy(ride: RidePost) {
+  if ((ride.dispatchStatus || "").toUpperCase() === "ARRIVED") return "At pickup";
   const distance = ride.pickupDistanceMiles ?? ride.routeDeviationMiles ?? ride.distanceMiles;
   if (distance === null || distance === undefined) return "Distance calculating";
   return `${formatRideDistance(distance, ride)} from pickup`;
@@ -220,8 +232,12 @@ function rideActionLabel(ride: RidePost) {
 }
 
 function ratingTargetName(ride: RidePost) {
-  if (isIncomingRiderRequest(ride)) return ride.ownerName || "your rider";
-  return ride.acceptedDriverName || ride.ownerName || "your driver";
+  const name = isIncomingRiderRequest(ride)
+    ? ride.ownerName || "your rider"
+    : ride.acceptedDriverName || ride.ownerName || "your driver";
+  // System-owned seed/listing records should not masquerade as a person in
+  // activity, detail, or rating surfaces.
+  return /fairfares/i.test(name.trim()) ? "FairFares member" : name;
 }
 
 function CarOutlineIcon() {
@@ -261,6 +277,8 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   const [ratingRide, setRatingRide] = useState<RidePost | null>(null);
   const [ratingScore, setRatingScore] = useState(0);
   const [ratingComment, setRatingComment] = useState("");
+  const [rideDetailsRide, setRideDetailsRide] = useState<RidePost | null>(null);
+  const [riderDriverLocations, setRiderDriverLocations] = useState<Record<string, RiderDriverLocation>>({});
   const driverLocationSubscription = useRef<Location.LocationSubscription | null>(null);
   const sharingDriverRideId = useRef("");
 
@@ -342,8 +360,13 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       setLoading(false);
     }
     void loadActivity();
+    // A driver or rider can update the same trip from another device. Keep the
+    // Activity timeline current while it is visible instead of requiring a
+    // tab change or a manual pull-to-refresh.
+    const timer = setInterval(() => void loadActivity(), 15_000);
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
   }, [data?.user?.id]);
 
@@ -373,6 +396,39 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     () => incomingRiderRequests.find((ride) => ["EN_ROUTE", "ARRIVED"].includes((ride.dispatchStatus || "").toUpperCase())) || null,
     [incomingRiderRequests]
   );
+  const riderTripsWithLiveDriver = useMemo(
+    () => upcomingRides.filter((ride) => !isIncomingRiderRequest(ride) && ["EN_ROUTE", "ARRIVED"].includes((ride.dispatchStatus || "").toUpperCase())),
+    [upcomingRides]
+  );
+
+  useEffect(() => {
+    if (!riderTripsWithLiveDriver.length) {
+      setRiderDriverLocations({});
+      return;
+    }
+    let cancelled = false;
+    const refresh = async () => {
+      const rows = await Promise.all(riderTripsWithLiveDriver.map(async (ride) => {
+        try {
+          const response = await getRideDriverLocation(ride.id);
+          return [ride.id, {
+            available: response.available,
+            latitude: response.location?.latitude,
+            longitude: response.location?.longitude,
+            ageSeconds: response.location?.ageSeconds,
+            etaMinutes: response.trip?.etaMinutes,
+            distanceMiles: response.trip?.distanceMiles
+          }] as const;
+        } catch {
+          return [ride.id, { available: false }] as const;
+        }
+      }));
+      if (!cancelled) setRiderDriverLocations(Object.fromEntries(rows));
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 15_000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [riderTripsWithLiveDriver]);
 
   useEffect(() => {
     let cancelled = false;
@@ -426,7 +482,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     onRideMessage?.(ride);
   }
 
-  async function handleRequestDecision(ride: RidePost, action: "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "COMPLETED") {
+  async function handleRequestDecision(ride: RidePost, action: "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "COMPLETED" | "CANCELLED" | "RIDER_CANCELLED" | "RIDER_NO_SHOW" | "DRIVER_NO_SHOW") {
     if (ride.isExpired) {
       Alert.alert("Request expired", "This ride date has passed, so the request can no longer be accepted.");
       return;
@@ -434,12 +490,9 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     setRideActionBusyId(ride.id);
     try {
       if (action === "EN_ROUTE") {
-        const hasLocationPermission = await requestUserLocationPermission({
-          title: "Location permission required",
-          requestMessage: "Allow location while using FairFares so the matched rider can see the driver's live location.",
-          settingsMessage: "Enable location for FairFares in Settings so the matched rider can see the driver's live location."
-        });
-        if (!hasLocationPermission) {
+        const permission = await requestActiveTripLocationPermission();
+        if (!permission.foreground) {
+          Alert.alert("Location permission required", "Allow location so your matched rider can see your live trip position.");
           return;
         }
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
@@ -447,6 +500,24 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       }
       const updated = await respondToRideDispatch(ride.id, action);
       setRides((current) => current.map((item) => item.id === ride.id ? { ...item, ...updated } : item));
+      if (action === "EN_ROUTE") {
+        const backgroundAllowed = (await Location.getBackgroundPermissionsAsync()).granted;
+        if (backgroundAllowed) {
+          try {
+            await startActiveRideLocationSharing(updated.id);
+          } catch {
+            // The state transition already succeeded. The foreground watcher
+            // continues while the app is open, so don't report the ride update
+            // itself as failed just because the OS declined the background task.
+            Alert.alert("Ride started", "Your rider can see your location while FairFares is open. Background sharing could not start on this device.");
+          }
+        } else {
+          Alert.alert("Location sharing is on", "Your rider can see your location while FairFares is open. Enable Always Allow in Settings to keep sharing when the app is in the background.");
+        }
+      }
+      if (["COMPLETED", "CANCELLED", "RIDER_CANCELLED", "RIDER_NO_SHOW", "DRIVER_NO_SHOW"].includes(action)) {
+        await stopActiveRideLocationSharing();
+      }
       if (action === "ACCEPT") {
         Alert.alert("Request accepted", `The seat is confirmed.${updated.pickupPin ? ` Pickup PIN: ${updated.pickupPin}.` : ""} You can continue in Chitthi.`);
       } else if (action === "DECLINE") {
@@ -469,6 +540,12 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
             { text: "Open destination", onPress: () => void openRiderDestinationRoute({ ...ride, ...updated }) },
           ],
         );
+      } else if (action === "RIDER_NO_SHOW") {
+        Alert.alert("Missed pickup recorded", "This ride has been closed. You can find another ride anytime.");
+      } else if (action === "DRIVER_NO_SHOW") {
+        Alert.alert("Missed pickup recorded", "This ride has been closed and the rider has been notified.");
+      } else if (action === "CANCELLED" || action === "RIDER_CANCELLED") {
+        Alert.alert("Ride cancelled", "The other person has been notified. Any eligible rider request can be matched with another driver.");
       } else {
         Alert.alert("Ride completed", "This carpool is now in Past activity.");
       }
@@ -477,6 +554,17 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     } finally {
       setRideActionBusyId("");
     }
+  }
+
+  function confirmRideCancellation(ride: RidePost, isRider: boolean) {
+    Alert.alert(
+      isRider ? "Cancel your ride request?" : "Cancel this ride?",
+      "The other person will be notified immediately.",
+      [
+        { text: "Keep ride", style: "cancel" },
+        { text: "Plans changed", style: "destructive", onPress: () => void handleRequestDecision(ride, isRider ? "RIDER_CANCELLED" : "CANCELLED") },
+      ],
+    );
   }
 
   function latestRideChatPreview(ride: RidePost) {
@@ -593,9 +681,114 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     }
   }
 
+  function reportCompletedRideIssue(ride: RidePost) {
+    const submit = async (category: "SAFETY" | "DRIVER_BEHAVIOR" | "PICKUP" | "ROUTE" | "PAYMENT" | "OTHER") => {
+      setRideActionBusyId(ride.id);
+      try {
+        await reportMobileRideIssue(
+          ride.id,
+          category,
+          `Reported from Activity for ${routeLabel(ride)} on ${compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}.`
+        );
+        Alert.alert("Report sent", "FairFares saved your report for review. We may contact you in Chitthi if more details are needed.");
+      } catch (error) {
+        Alert.alert("Could not send report", error instanceof Error ? error.message : "Please try again.");
+      } finally {
+        setRideActionBusyId("");
+      }
+    };
+    Alert.alert("Report a problem", "Choose the issue that best describes what happened.", [
+      { text: "Safety concern", style: "destructive", onPress: () => void submit("SAFETY") },
+      { text: "Driver or rider behavior", onPress: () => void submit("DRIVER_BEHAVIOR") },
+      { text: "Pickup or route", onPress: () => void submit("PICKUP") },
+      { text: "Payment", onPress: () => void submit("PAYMENT") },
+      { text: "Cancel", style: "cancel" }
+    ]);
+  }
+
   const upcomingCardWidth = layout.isTablet
     ? Math.min(560, Math.max(430, windowWidth - 52))
     : Math.min(430, Math.max(286, windowWidth - 52));
+
+  function renderLiveDriverPreview(ride: RidePost) {
+    if (isIncomingRiderRequest(ride) || (ride.dispatchStatus || "").toUpperCase() !== "EN_ROUTE") return null;
+    const location = riderDriverLocations[ride.id];
+    const hasDriverPosition = Boolean(location?.available && Number.isFinite(location.latitude) && Number.isFinite(location.longitude));
+    const hasPickupPosition = Number.isFinite(ride.originLat) && Number.isFinite(ride.originLng);
+    const eta = location?.etaMinutes
+      ? `Driver is ${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} mins`} away`
+      : location?.distanceMiles !== null && location?.distanceMiles !== undefined
+        ? `${formatRideDistance(location.distanceMiles, ride)} away`
+        : "Live location shared";
+    const updated = location?.ageSeconds === undefined
+      ? "Waiting for the driver to start sharing"
+      : location.ageSeconds < 15 ? "Updated just now" : `Updated ${Math.max(1, Math.round(location.ageSeconds / 60))} min ago`;
+    return (
+      <View style={styles.driverLiveCard}>
+        <View style={styles.driverLiveHeader}>
+          <View style={styles.driverLiveCopy}>
+            <Text style={styles.driverLiveTitle}>● Driver location</Text>
+            <Text style={styles.driverLiveMeta}>{hasDriverPosition ? eta : updated}</Text>
+          </View>
+          <TouchableOpacity onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel={hasDriverPosition ? "Open driver's live location in Maps" : "Refresh driver location"}>
+            <Text style={styles.driverLiveOpen}>{hasDriverPosition ? "Open map ↗" : "Refresh"}</Text>
+          </TouchableOpacity>
+        </View>
+        {Platform.OS === "ios" && hasDriverPosition && hasPickupPosition ? (
+          <TouchableOpacity style={styles.driverLiveMap} onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel="Open driver's live location in Maps">
+            <EmbeddedRideMap
+              origin={{ latitude: Number(ride.originLat), longitude: Number(ride.originLng) }}
+              destination={{ latitude: Number(location!.latitude), longitude: Number(location!.longitude) }}
+              originLabel="Pickup"
+              destinationLabel="Driver"
+            />
+            <View style={styles.driverLiveMapCaption}><Text style={styles.driverLiveMapCaptionText}>{updated}</Text></View>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    );
+  }
+
+  function renderArrivedDriverMap(ride: RidePost) {
+    const location = riderDriverLocations[ride.id];
+    const hasDriverPosition = Boolean(location?.available && Number.isFinite(location.latitude) && Number.isFinite(location.longitude));
+    const hasPickupPosition = Number.isFinite(ride.originLat) && Number.isFinite(ride.originLng);
+    const ageMinutes = location?.ageSeconds === undefined ? null : Math.max(1, Math.round(location.ageSeconds / 60));
+    const updateLabel = location?.ageSeconds === undefined
+      ? "Waiting for driver location"
+      : location.ageSeconds < 15 ? "Updated just now" : `Last shared ${ageMinutes} min ago`;
+    // A stale coordinate is useful as context, but must never look like an
+    // ETA or an actively moving driver. Keep the full map for a recent share
+    // and collapse older positions into a clear, compact action.
+    const locationIsFresh = Boolean(location?.ageSeconds !== undefined && location.ageSeconds <= 5 * 60);
+    if (Platform.OS === "ios" && hasDriverPosition && hasPickupPosition && locationIsFresh) {
+      return (
+        <View style={styles.arrivedMapSection}>
+          <View style={styles.arrivedSectionHeader}>
+            <Text style={styles.arrivedSectionTitle}>Driver location</Text>
+            <Text style={styles.arrivedSectionMeta}>{updateLabel}</Text>
+          </View>
+          <TouchableOpacity style={styles.arrivedDriverMap} onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel="Open driver's current location in Maps">
+            <EmbeddedRideMap
+              origin={{ latitude: Number(ride.originLat), longitude: Number(ride.originLng) }}
+              destination={{ latitude: Number(location!.latitude), longitude: Number(location!.longitude) }}
+              originLabel="Pickup"
+              destinationLabel="Driver"
+            />
+          </TouchableOpacity>
+        </View>
+      );
+    }
+    return (
+      <TouchableOpacity style={styles.arrivedDriverMapFallback} onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel="Open driver's last shared location in Maps">
+        <View>
+          <Text style={styles.arrivedDriverMapFallbackTitle}>Driver location</Text>
+          <Text style={styles.arrivedDriverMapFallbackText}>{updateLabel}</Text>
+        </View>
+        <Text style={styles.arrivedDriverMapFallbackAction}>Open map ↗</Text>
+      </TouchableOpacity>
+    );
+  }
 
   return (
     <View style={styles.screen}>
@@ -649,18 +842,25 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
               <Text style={styles.metricPill}>{distanceCopy(ride)}</Text>
             </View>
             {latestRideChatPreview(ride) ? <Text style={styles.latestChatPreview} numberOfLines={1}>Chitthi · {latestRideChatPreview(ride)}</Text> : null}
+            {renderLiveDriverPreview(ride)}
             {!isIncomingRiderRequest(ride) && (ride.dispatchStatus || "").toUpperCase() === "ARRIVED" && ride.acceptedVehicleNumber ? (
               <View style={styles.arrivedVehicleCard}>
-                <Text style={styles.arrivedVehicleLabel}>Your driver has arrived</Text>
-                <View style={styles.licensePlate}>
-                  <View style={[styles.licensePlateBolt, styles.licensePlateBoltLeft]} />
-                  <View style={[styles.licensePlateBolt, styles.licensePlateBoltRight]} />
-                  <Text style={styles.licensePlateState}>{ride.acceptedVehicleState || "VEHICLE"}</Text>
-                  <View style={styles.licensePlateRule} />
-                  <Text style={styles.licensePlateNumber} adjustsFontSizeToFit numberOfLines={1}>{ride.acceptedVehiclePlate || ride.acceptedVehicleNumber}</Text>
-                  <Text style={styles.licensePlateFooter}>FAIRFARES · VERIFIED ARRIVAL</Text>
+                <Text style={styles.arrivedVehicleLabel}>Check the vehicle</Text>
+                {renderArrivedDriverMap(ride)}
+                <View style={styles.licensePlateSection}>
+                  <View style={styles.arrivedSectionHeader}>
+                    <Text style={styles.arrivedSectionTitle}>Number plate</Text>
+                    <Text style={styles.arrivedSectionMeta}>Match before entering</Text>
+                  </View>
+                  <View style={styles.licensePlate}>
+                    <View style={[styles.licensePlateBolt, styles.licensePlateBoltLeft]} />
+                    <View style={[styles.licensePlateBolt, styles.licensePlateBoltRight]} />
+                    <Text style={styles.licensePlateState}>{ride.acceptedVehicleState || "VEHICLE"}</Text>
+                    <View style={styles.licensePlateRule} />
+                    <Text style={styles.licensePlateNumber} adjustsFontSizeToFit numberOfLines={1}>{ride.acceptedVehiclePlate || ride.acceptedVehicleNumber}</Text>
+                    <Text style={styles.licensePlateFooter}>FAIRFARES · VERIFIED ARRIVAL</Text>
+                  </View>
                 </View>
-                <Text style={styles.arrivedVehicleSafety}>Confirm the plate before entering the vehicle.</Text>
               </View>
             ) : null}
             <View style={styles.actionRow}>
@@ -677,6 +877,47 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
               {isIncomingRiderRequest(ride) && ["ARRIVED", "IN_PROGRESS"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) ? (
                 <TouchableOpacity style={styles.acceptPill} onPress={() => handleRequestDecision(ride, "COMPLETED")} disabled={rideActionBusyId === ride.id}>
                   <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Complete trip"}</Text>
+                </TouchableOpacity>
+              ) : null}
+              {isIncomingRiderRequest(ride) && (ride.dispatchStatus || ride.status || "").toUpperCase() === "ARRIVED" ? (
+                <TouchableOpacity
+                  style={styles.declinePill}
+                  onPress={() => Alert.alert(
+                    "Rider did not arrive?",
+                    "Only report a no-show after waiting at the agreed pickup point. This ends the ride and records the missed pickup.",
+                    [
+                      { text: "Keep waiting", style: "cancel" },
+                      { text: "Report no-show", style: "destructive", onPress: () => void handleRequestDecision(ride, "DRIVER_NO_SHOW") },
+                    ],
+                  )}
+                  disabled={rideActionBusyId === ride.id}
+                >
+                  <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Rider did not arrive"}</Text>
+                </TouchableOpacity>
+              ) : null}
+              {!isIncomingRiderRequest(ride) && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) && ride.canReportDriverNoShow === true ? (
+                <TouchableOpacity
+                  style={styles.declinePill}
+                  onPress={() => Alert.alert(
+                    "Driver did not arrive?",
+                    "Only report a no-show after waiting at the agreed pickup point. This ends the ride and records the missed pickup.",
+                    [
+                      { text: "Keep waiting", style: "cancel" },
+                      { text: "Report no-show", style: "destructive", onPress: () => void handleRequestDecision(ride, "RIDER_NO_SHOW") },
+                    ],
+                  )}
+                  disabled={rideActionBusyId === ride.id}
+                >
+                  <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Driver did not arrive"}</Text>
+                </TouchableOpacity>
+              ) : null}
+              {["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) ? (
+                <TouchableOpacity
+                  style={styles.secondaryPill}
+                  onPress={() => confirmRideCancellation(ride, !isIncomingRiderRequest(ride))}
+                  disabled={rideActionBusyId === ride.id}
+                >
+                  <Text style={styles.secondaryPillText}>Cancel ride</Text>
                 </TouchableOpacity>
               ) : null}
               <TouchableOpacity style={styles.secondaryPill} onPress={() => handleRideChat(ride)}>
@@ -863,7 +1104,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       </View>
 
       {pastRides.slice(0, 2).map((ride) => (
-        <View key={`past-ride-${ride.id}`} style={styles.pastFeature}>
+        <TouchableOpacity key={`past-ride-${ride.id}`} style={styles.pastFeature} activeOpacity={0.88} onPress={() => setRideDetailsRide(ride)} accessibilityRole="button" accessibilityLabel={`Open completed ride details for ${routeLabel(ride)}`}>
           <Text style={styles.roleBadge}>{statusCopy(ride)}</Text>
           <Text style={styles.cardTitle} numberOfLines={2}>{routeLabel(ride)}</Text>
           <Text style={styles.cardMeta}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text>
@@ -874,11 +1115,11 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
               <Text style={styles.secondaryPillText}>↻ Rebook</Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </TouchableOpacity>
       ))}
 
       {pastRides.slice(2, 5).map((ride) => (
-        <TouchableOpacity key={`past-row-${ride.id}`} style={styles.historyRow} onPress={handleReserveRide}>
+        <TouchableOpacity key={`past-row-${ride.id}`} style={styles.historyRow} onPress={() => setRideDetailsRide(ride)}>
           <View style={styles.rowIcon}><Text style={styles.rowIconText}>🚘</Text></View>
           <View style={styles.rowText}>
             <Text style={styles.rowTitle} numberOfLines={2}>{routeLabel(ride)}</Text>
@@ -919,6 +1160,48 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
         </View>
       ) : null}
     </ScrollView>
+    <Modal visible={Boolean(rideDetailsRide)} animationType="slide" onRequestClose={() => setRideDetailsRide(null)}>
+      <View style={styles.rideDetailsScreen}>
+        <View style={styles.rideDetailsHeader}>
+          <TouchableOpacity style={styles.rideDetailsClose} onPress={() => setRideDetailsRide(null)} accessibilityRole="button" accessibilityLabel="Close ride details"><Text style={styles.rideDetailsCloseText}>×</Text></TouchableOpacity>
+          <Text style={styles.rideDetailsHeaderTitle}>Ride details</Text>
+          <View style={styles.rideDetailsHeaderSpacer} />
+        </View>
+        {rideDetailsRide ? (
+          <ScrollView contentContainerStyle={styles.rideDetailsContent} showsVerticalScrollIndicator={false}>
+            {Number.isFinite(rideDetailsRide.originLat) && Number.isFinite(rideDetailsRide.originLng) && Number.isFinite(rideDetailsRide.destinationLat) && Number.isFinite(rideDetailsRide.destinationLng) ? (
+              <View style={styles.rideDetailsMap}>
+                <EmbeddedRideMap
+                  origin={{ latitude: Number(rideDetailsRide.originLat), longitude: Number(rideDetailsRide.originLng) }}
+                  destination={{ latitude: Number(rideDetailsRide.destinationLat), longitude: Number(rideDetailsRide.destinationLng) }}
+                  originLabel="Pickup"
+                  destinationLabel="Drop-off"
+                />
+              </View>
+            ) : (
+              <View style={styles.rideDetailsMapFallback}><Text style={styles.rideDetailsMapFallbackText}>Route map unavailable</Text></View>
+            )}
+            <View style={styles.rideDetailsSummary}>
+              <View style={styles.rideDetailsTitleRow}>
+                <View style={styles.rideDetailsTitleCopy}><Text style={styles.rideDetailsEyebrow}>Completed carpool</Text><Text style={styles.rideDetailsTitle}>Ride with {ratingTargetName(rideDetailsRide)}</Text></View>
+                <View style={styles.rideDetailsAvatar}><Text style={styles.rideDetailsAvatarText}>{avatarInitials(ratingTargetName(rideDetailsRide), "FF")}</Text></View>
+              </View>
+              <Text style={styles.rideDetailsDate}>{compactDate(rideDetailsRide.pickupDate || rideDetailsRide.startDate, rideDetailsRide.pickupTime)}</Text>
+              {rideDetailsRide.contributionPerSeat ? <Text style={styles.rideDetailsPrice}>{money(rideDetailsRide.contributionPerSeat, rideDetailsRide.currencySymbol || "")} agreed contribution</Text> : <Text style={styles.rideDetailsPrice}>Direct agreement</Text>}
+            </View>
+            <View style={styles.rideDetailsTimeline}>
+              <View style={styles.rideDetailsTimelineRow}><View style={styles.timelineStartDot} /><View style={styles.rideDetailsTimelineCopy}><Text style={styles.rideDetailsTimelineLabel}>Pickup</Text><Text style={styles.rideDetailsTimelineValue}>{cleanRoutePoint(rideDetailsRide.origin) || "Pickup location"}</Text></View></View>
+              <View style={styles.timelineConnector} />
+              <View style={styles.rideDetailsTimelineRow}><View style={styles.timelineEndDot} /><View style={styles.rideDetailsTimelineCopy}><Text style={styles.rideDetailsTimelineLabel}>Drop-off</Text><Text style={styles.rideDetailsTimelineValue}>{cleanRoutePoint(rideDetailsRide.destination) || "Drop-off location"}</Text></View></View>
+            </View>
+            <TouchableOpacity style={styles.rideDetailsRow} onPress={() => { setRideDetailsRide(null); setRatingRide(rideDetailsRide); setRatingScore(rideDetailsRide.myRating || 0); setRatingComment(""); }}><Text style={styles.rideDetailsRowIcon}>☆</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>{rideDetailsRide.myRating ? `Rated ${rideDetailsRide.myRating} stars` : "Rate this ride"}</Text><Text style={styles.rideDetailsRowText}>Your feedback helps keep FairFares trusted.</Text></View><Text style={styles.rideDetailsChevron}>›</Text></TouchableOpacity>
+            <View style={styles.rideDetailsRow}><Text style={styles.rideDetailsRowIcon}>⌂</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>Your addresses stay private</Text><Text style={styles.rideDetailsRowText}>After the ride, the driver cannot view your pickup or drop-off details.</Text></View></View>
+            <TouchableOpacity style={styles.rideDetailsRow} onPress={() => Alert.alert("Trip summary", `${routeLabel(rideDetailsRide)}\n${compactDate(rideDetailsRide.pickupDate || rideDetailsRide.startDate, rideDetailsRide.pickupTime)}\n${rideDetailsRide.contributionPerSeat ? money(rideDetailsRide.contributionPerSeat, rideDetailsRide.currencySymbol || "") : "Direct agreement"}`)}><Text style={styles.rideDetailsRowIcon}>▤</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>Trip summary</Text><Text style={styles.rideDetailsRowText}>Review the route, date, and agreed contribution.</Text></View><Text style={styles.rideDetailsChevron}>›</Text></TouchableOpacity>
+            <TouchableOpacity style={[styles.rideDetailsRow, styles.rideDetailsReport]} onPress={() => reportCompletedRideIssue(rideDetailsRide)}><Text style={styles.rideDetailsRowIcon}>!</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>Report a problem with this ride</Text><Text style={styles.rideDetailsRowText}>Send FairFares the trip details and your concern.</Text></View><Text style={styles.rideDetailsChevron}>›</Text></TouchableOpacity>
+          </ScrollView>
+        ) : null}
+      </View>
+    </Modal>
     <Modal visible={Boolean(ratingRide)} transparent animationType="fade" onRequestClose={() => setRatingRide(null)}>
       <View style={styles.ratingBackdrop}>
         <View style={styles.ratingSheet}>
@@ -970,17 +1253,35 @@ const styles = StyleSheet.create({
   upcomingCarousel: { gap: 10, paddingRight: 10 },
   rideCard: { backgroundColor: theme.colors.panel, borderRadius: theme.radius.lg, borderWidth: 1, borderColor: theme.colors.line, padding: theme.spacing.md, gap: theme.spacing.sm },
   latestChatPreview: { color: theme.colors.soft, backgroundColor: "rgba(59,130,246,0.12)", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 12, fontWeight: "500", overflow: "hidden" },
-  arrivedVehicleCard: { backgroundColor: "rgba(34,197,94,0.14)", borderWidth: 1, borderColor: "rgba(34,197,94,0.48)", borderRadius: 14, paddingHorizontal: 13, paddingVertical: 12 },
-  arrivedVehicleLabel: { color: "#7DE5A8", fontSize: 12, fontWeight: "800", textTransform: "uppercase", letterSpacing: 0.5 },
-  licensePlate: { position: "relative", minHeight: 112, backgroundColor: "#FDFEFC", borderWidth: 3, borderColor: "#183B76", borderRadius: 13, alignItems: "center", justifyContent: "center", paddingHorizontal: 25, paddingTop: 10, paddingBottom: 8, marginTop: 9, overflow: "hidden" },
-  licensePlateBolt: { position: "absolute", top: 12, width: 15, height: 7, borderRadius: 4, backgroundColor: "#D7D9D6", borderWidth: 1, borderColor: "#A9ACA8" },
+  driverLiveCard: { backgroundColor: "rgba(27,94,72,0.18)", borderWidth: 1, borderColor: "rgba(88,214,154,0.48)", borderRadius: 14, padding: 11, gap: 9 },
+  driverLiveHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+  driverLiveCopy: { flex: 1, minWidth: 0 },
+  driverLiveTitle: { color: "#82EDB1", fontSize: 13, fontWeight: "900", textTransform: "uppercase", letterSpacing: 0.45 },
+  driverLiveMeta: { color: theme.colors.soft, fontSize: 12, fontWeight: "600", marginTop: 3 },
+  driverLiveOpen: { color: "#9BEFC0", fontSize: 12, fontWeight: "900", paddingHorizontal: 5, paddingVertical: 5 },
+  driverLiveMap: { height: 132, borderRadius: 11, overflow: "hidden", backgroundColor: "#16231e" },
+  driverLiveMapCaption: { position: "absolute", left: 8, bottom: 8, backgroundColor: "rgba(4,18,12,0.82)", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5 },
+  driverLiveMapCaptionText: { color: "#E9FFF2", fontSize: 11, fontWeight: "800" },
+  arrivedVehicleCard: { backgroundColor: "rgba(34,197,94,0.14)", borderWidth: 1, borderColor: "rgba(34,197,94,0.48)", borderRadius: 14, paddingHorizontal: 14, paddingVertical: 13, gap: 12 },
+  arrivedVehicleLabel: { color: "#84E8B0", fontSize: 11, fontWeight: "900", textTransform: "uppercase", letterSpacing: 0.8 },
+  arrivedMapSection: { gap: 6 },
+  arrivedSectionHeader: { flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 10 },
+  arrivedSectionTitle: { color: "#E9FFF2", fontSize: 12, fontWeight: "900", letterSpacing: 0.25 },
+  arrivedSectionMeta: { color: "#AABCB4", fontSize: 11, fontWeight: "700", textAlign: "right", flexShrink: 1 },
+  arrivedDriverMap: { height: 82, borderRadius: 10, overflow: "hidden", backgroundColor: "#16231e" },
+  arrivedDriverMapFallback: { minHeight: 52, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, borderRadius: 10, backgroundColor: "rgba(7,41,29,0.58)", paddingHorizontal: 12 },
+  arrivedDriverMapFallbackTitle: { color: "#E9FFF2", fontSize: 12, fontWeight: "900" },
+  arrivedDriverMapFallbackText: { color: "#AABCB4", fontSize: 11, fontWeight: "700", marginTop: 2 },
+  arrivedDriverMapFallbackAction: { color: "#8FE6B5", fontSize: 12, fontWeight: "900" },
+  licensePlateSection: { gap: 6 },
+  licensePlate: { position: "relative", minHeight: 73, backgroundColor: "#FDFEFC", borderWidth: 2, borderColor: "#183B76", borderRadius: 11, alignItems: "center", justifyContent: "center", paddingHorizontal: 20, paddingTop: 7, paddingBottom: 6, overflow: "hidden" },
+  licensePlateBolt: { position: "absolute", top: 8, width: 12, height: 6, borderRadius: 4, backgroundColor: "#D7D9D6", borderWidth: 1, borderColor: "#A9ACA8" },
   licensePlateBoltLeft: { left: 22 },
   licensePlateBoltRight: { right: 22 },
-  licensePlateState: { color: "#183B76", fontSize: 14, lineHeight: 17, fontWeight: "900", letterSpacing: 2.2, textTransform: "uppercase" },
-  licensePlateRule: { width: "84%", height: 3, borderRadius: 2, backgroundColor: "#F5A623", marginTop: 4, marginBottom: 3 },
-  licensePlateNumber: { width: "100%", color: "#123A79", fontSize: 37, lineHeight: 43, fontWeight: "900", letterSpacing: 3, textAlign: "center" },
-  licensePlateFooter: { color: "#B87912", fontSize: 8, fontWeight: "900", letterSpacing: 1.1, marginTop: 1 },
-  arrivedVehicleSafety: { color: theme.colors.muted, fontSize: 11, fontWeight: "600", marginTop: 7, textAlign: "center" },
+  licensePlateState: { color: "#183B76", fontSize: 11, lineHeight: 13, fontWeight: "900", letterSpacing: 1.7, textTransform: "uppercase" },
+  licensePlateRule: { width: "76%", height: 2, borderRadius: 2, backgroundColor: "#F5A623", marginTop: 3, marginBottom: 2 },
+  licensePlateNumber: { width: "100%", color: "#123A79", fontSize: 27, lineHeight: 31, fontWeight: "900", letterSpacing: 2.2, textAlign: "center" },
+  licensePlateFooter: { color: "#B87912", fontSize: 7, fontWeight: "900", letterSpacing: 0.8, marginTop: 1 },
   cardTitle: { color: theme.colors.text, ...theme.typography.cardTitle },
   routeText: { color: theme.colors.soft, fontSize: 16, fontWeight: "700", lineHeight: 22 },
   cardMeta: { color: theme.colors.muted, ...theme.typography.body },
@@ -1100,6 +1401,40 @@ const styles = StyleSheet.create({
   filterButton: { width: 48, height: 48, borderRadius: 24, backgroundColor: theme.colors.panel2, alignItems: "center", justifyContent: "center" },
   filterText: { color: theme.colors.text, fontWeight: "900", fontSize: 20 },
   pastFeature: { backgroundColor: theme.colors.panel, borderRadius: theme.radius.lg, padding: theme.spacing.md, borderWidth: 1, borderColor: theme.colors.line, gap: 3 },
+  rideDetailsScreen: { flex: 1, backgroundColor: "#171817" },
+  rideDetailsHeader: { height: Platform.OS === "ios" ? 86 : 64, paddingTop: Platform.OS === "ios" ? 34 : 0, paddingHorizontal: 18, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderBottomWidth: StyleSheet.hairlineWidth, borderColor: "#2C2F2D" },
+  rideDetailsClose: { width: 42, height: 42, justifyContent: "center", alignItems: "flex-start" },
+  rideDetailsCloseText: { color: "#F6F8F7", fontSize: 38, lineHeight: 40, fontWeight: "200" },
+  rideDetailsHeaderTitle: { color: "#F6F8F7", fontSize: 21, fontWeight: "800" },
+  rideDetailsHeaderSpacer: { width: 42 },
+  rideDetailsContent: { paddingBottom: 42 },
+  rideDetailsMap: { height: 205, overflow: "hidden", backgroundColor: "#263033" },
+  rideDetailsMapFallback: { height: 150, alignItems: "center", justifyContent: "center", backgroundColor: "#222624" },
+  rideDetailsMapFallbackText: { color: "#AAB3AD", fontSize: 14, fontWeight: "700" },
+  rideDetailsSummary: { paddingHorizontal: 20, paddingTop: 24, paddingBottom: 22, borderBottomWidth: 1, borderColor: "#303330" },
+  rideDetailsTitleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 18 },
+  rideDetailsTitleCopy: { flex: 1 },
+  rideDetailsEyebrow: { color: "#7CFFB2", textTransform: "uppercase", fontSize: 11, letterSpacing: 1.1, fontWeight: "900", marginBottom: 6 },
+  rideDetailsTitle: { color: "#F7F9F8", fontSize: 29, lineHeight: 35, fontWeight: "800" },
+  rideDetailsAvatar: { width: 58, height: 58, borderRadius: 29, backgroundColor: "#686966", alignItems: "center", justifyContent: "center" },
+  rideDetailsAvatarText: { color: "#F6F8F7", fontSize: 17, fontWeight: "900" },
+  rideDetailsDate: { color: "#C8CDC9", fontSize: 16, fontWeight: "500", marginTop: 17 },
+  rideDetailsPrice: { color: "#F6F8F7", fontSize: 17, fontWeight: "700", marginTop: 6 },
+  rideDetailsTimeline: { marginHorizontal: 20, paddingVertical: 19, borderBottomWidth: 1, borderColor: "#303330" },
+  rideDetailsTimelineRow: { flexDirection: "row", alignItems: "flex-start", gap: 17 },
+  rideDetailsTimelineCopy: { flex: 1, paddingBottom: 2 },
+  rideDetailsTimelineLabel: { color: "#A7B0AA", fontSize: 12, fontWeight: "800", textTransform: "uppercase", letterSpacing: 0.6, marginBottom: 4 },
+  rideDetailsTimelineValue: { color: "#F2F4F3", fontSize: 16, lineHeight: 22, fontWeight: "600" },
+  timelineStartDot: { width: 12, height: 12, marginTop: 5, borderRadius: 6, backgroundColor: "#F1F4F2", borderWidth: 3, borderColor: "#F1F4F2" },
+  timelineEndDot: { width: 12, height: 12, marginTop: 5, borderRadius: 3, backgroundColor: "transparent", borderWidth: 2, borderColor: "#F1F4F2" },
+  timelineConnector: { height: 23, width: 2, backgroundColor: "#929A95", marginLeft: 5, marginVertical: -1 },
+  rideDetailsRow: { minHeight: 76, marginHorizontal: 20, paddingVertical: 15, flexDirection: "row", alignItems: "center", gap: 15, borderBottomWidth: 1, borderColor: "#303330" },
+  rideDetailsRowIcon: { color: "#F2F4F3", fontSize: 27, width: 30, textAlign: "center", fontWeight: "600" },
+  rideDetailsRowCopy: { flex: 1 },
+  rideDetailsRowTitle: { color: "#F3F5F4", fontSize: 16, lineHeight: 21, fontWeight: "700" },
+  rideDetailsRowText: { color: "#B3BBB5", fontSize: 13, lineHeight: 18, marginTop: 3, fontWeight: "500" },
+  rideDetailsChevron: { color: "#D8DED9", fontSize: 30, fontWeight: "300" },
+  rideDetailsReport: { marginTop: 8, borderRadius: 14, borderWidth: 1, borderColor: "rgba(248,113,113,0.35)", paddingHorizontal: 12, backgroundColor: "rgba(127,29,29,0.15)" },
   historyRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing.md, paddingVertical: theme.spacing.md, borderBottomWidth: 1, borderColor: theme.colors.line },
   listingRowMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: theme.spacing.md },
   listingActions: { alignItems: "stretch", gap: 6 },

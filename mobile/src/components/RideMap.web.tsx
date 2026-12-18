@@ -5,6 +5,6 @@ export type RideMapPoint = {
   longitude: number;
 };
 
-export function EmbeddedRideMap(_: { origin: RideMapPoint; destination: RideMapPoint }) {
+export function EmbeddedRideMap(_: { origin: RideMapPoint; destination: RideMapPoint; originLabel?: string; destinationLabel?: string }) {
   return null;
 }

@@ -7,6 +7,6 @@ export type RideMapPoint = {
 
 // TypeScript and non-native platforms resolve this fallback. Metro selects
 // RideMap.native.tsx for iOS and Android production builds.
-export function EmbeddedRideMap(_: { origin: RideMapPoint; destination: RideMapPoint }) {
+export function EmbeddedRideMap(_: { origin: RideMapPoint; destination: RideMapPoint; originLabel?: string; destinationLabel?: string }) {
   return null;
 }

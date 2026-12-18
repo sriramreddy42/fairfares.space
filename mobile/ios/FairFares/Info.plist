@@ -21,7 +21,7 @@
     <key>CFBundlePackageType</key>
     <string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
     <key>CFBundleShortVersionString</key>
-    <string>$(MARKETING_VERSION)</string>
+    <string>0.1.21</string>
     <key>CFBundleSignature</key>
     <string>????</string>
     <key>CFBundleURLTypes</key>
@@ -47,7 +47,7 @@
       </dict>
     </array>
     <key>CFBundleVersion</key>
-    <string>$(CURRENT_PROJECT_VERSION)</string>
+    <string>86</string>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>LSMinimumSystemVersion</key>
@@ -65,8 +65,12 @@
     <string>Allow FairFares to take a photo that you choose to send in Chitthi.</string>
     <key>NSContactsUsageDescription</key>
     <string>Allow FairFares to privately find your contacts who use Chitthi and let you select a contact to share. Your address book is not uploaded.</string>
+    <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+    <string>When you start an accepted carpool trip, FairFares can share your live location with your matched rider until the ride ends.</string>
+    <key>NSLocationAlwaysUsageDescription</key>
+    <string>When you start an accepted carpool trip, FairFares can share your live location with your matched rider until the ride ends.</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>Allow FairFares to share your live location only when you explicitly start location sharing in Chitthi.</string>
+    <string>Allow FairFares to share your live location only when you explicitly start location sharing in Chitthi or an accepted carpool trip.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>Allow FairFares to select photos and videos that you choose to send in Chitthi.</string>
     <key>NSUserActivityTypes</key>
@@ -75,6 +79,11 @@
     </array>
     <key>RCTNewArchEnabled</key>
     <true/>
+    <key>UIBackgroundModes</key>
+    <array>
+      <string>location</string>
+      <string>fetch</string>
+    </array>
     <key>UILaunchStoryboardName</key>
     <string>SplashScreen</string>
     <key>UIRequiredDeviceCapabilities</key>

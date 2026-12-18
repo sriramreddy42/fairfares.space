@@ -2,7 +2,7 @@
   "expo": {
     "name": "FairFares",
     "slug": "fairfares-mobile",
-    "newArchEnabled": false,
+    "newArchEnabled": true,
     "scheme": "fairfares",
     "version": "0.1.21",
     "icon": "./assets/app-icon.png",
@@ -38,6 +38,10 @@
           "INSendMessageIntent"
         ],
         "NSLocationWhenInUseUsageDescription": "FairFares uses your location to set ride pickup, find nearby drivers, and estimate distance.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "When you start an accepted carpool trip, FairFares can share your live location with your matched rider until the ride ends.",
+        "UIBackgroundModes": [
+          "location"
+        ],
         "NSCameraUsageDescription": "Allow FairFares to take a photo that you choose to send in Chitthi.",
         "NSPhotoLibraryUsageDescription": "Allow FairFares to select photos and videos that you choose to send in Chitthi.",
         "NSAppTransportSecurity": {
@@ -55,6 +59,7 @@
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
         "android.permission.CAMERA",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.READ_CONTACTS"
@@ -146,10 +151,11 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Allow FairFares to share your live location only when you explicitly start location sharing in Chitthi.",
-          "locationAlwaysAndWhenInUsePermission": false,
-          "locationAlwaysPermission": false,
-          "isIosBackgroundLocationEnabled": false
+          "locationWhenInUsePermission": "Allow FairFares to share your live location only when you explicitly start location sharing in Chitthi or an accepted carpool trip.",
+          "locationAlwaysAndWhenInUsePermission": "When you start an accepted carpool trip, FairFares can share your live location with your matched rider until the ride ends.",
+          "locationAlwaysPermission": "When you start an accepted carpool trip, FairFares can share your live location with your matched rider until the ride ends.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true
         }
       ],
       [
