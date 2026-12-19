@@ -49,7 +49,13 @@ type RiderDriverLocation = {
 const activitySnapshots = new Map<number, ActivitySnapshot>();
 
 const ACTIVE_RIDE_STATUSES = new Set(["ACTIVE", "REQUESTED", "MATCHING", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS", "OPEN", "PENDING"]);
-const PAST_RIDE_STATUSES = new Set(["COMPLETED", "CANCELLED", "CANCELED", "EXPIRED", "DECLINED"]);
+// Terminal dispatch states must remain visible in Activity → Past.  A driver
+// listing and its rider request can each reach one of these states, so do not
+// discard either record while preparing the active Activity sections.
+const PAST_RIDE_STATUSES = new Set([
+  "COMPLETED", "CANCELLED", "CANCELED", "EXPIRED", "DECLINED",
+  "RIDER_CANCELLED", "RIDER_NO_SHOW", "DRIVER_NO_SHOW", "NO_SHOW",
+]);
 const CONFIRMED_TRIP_STATUSES = new Set(["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"]);
 
 function titleCase(value: string) {
@@ -132,6 +138,10 @@ function statusCopy(ride: RidePost) {
   if (ride.isExpired) return "Expired";
   const dispatch = (ride.dispatchStatus || "").toUpperCase();
   const status = (dispatch || ride.status || "ACTIVE").toUpperCase();
+  if (status === "RIDER_CANCELLED") return "Rider cancelled";
+  if (status === "RIDER_NO_SHOW") return "Rider did not arrive";
+  if (status === "DRIVER_NO_SHOW") return "Driver did not arrive";
+  if (status === "NO_SHOW") return "No-show recorded";
   if (status === "ACCEPTED") return `${etaFromDistance(ride.pickupDistanceMiles)} · Accepted`;
   if (status === "EN_ROUTE") return `${etaFromDistance(ride.pickupDistanceMiles)} · Driver on the way`;
   if (status === "ARRIVED") return "Driver arrived";
@@ -371,7 +381,11 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     };
   }, [data?.user?.id]);
 
-  const cleanRides = useMemo(() => rides.filter((ride) => isDisplayableRide(ride) && !isExpiredRide(ride)), [rides]);
+  // Keep the complete, displayable activity feed intact. Expired/cancelled
+  // rides are intentionally removed only from the *current* sections below;
+  // they belong in Past so members retain their record of what happened.
+  const displayableRides = useMemo(() => rides.filter(isDisplayableRide), [rides]);
+  const cleanRides = useMemo(() => displayableRides.filter((ride) => !isExpiredRide(ride)), [displayableRides]);
   const driverListedRides = useMemo(() => cleanRides.filter(isDriverListedRide), [cleanRides]);
   const incomingRiderRequests = useMemo(() => cleanRides.filter(isIncomingRiderRequest), [cleanRides]);
   const pendingRiderRequests = useMemo(() => incomingRiderRequests.filter(isPendingRiderRequest), [incomingRiderRequests]);
@@ -386,7 +400,16 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       return true;
     });
   }, [travelerRides, incomingRiderRequests]);
-  const pastRides = useMemo(() => [...travelerRides, ...incomingRiderRequests].filter((ride) => !isUpcomingRide(ride)), [travelerRides, incomingRiderRequests]);
+  const pastRides = useMemo(() => {
+    const seen = new Set<string>();
+    return displayableRides.filter((ride) => {
+      if (isUpcomingRide(ride)) return false;
+      const key = `${ride.activityRole || ""}:${ride.id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [displayableRides]);
   const carpoolActivityCount = driverListedRides.length + pendingRiderRequests.length;
   const upcomingBookings = useMemo(() => bookings.filter(isUpcomingBooking), [bookings]);
   const pastBookings = useMemo(() => bookings.filter((booking) => !isUpcomingBooking(booking)), [bookings]);
@@ -708,10 +731,6 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     ]);
   }
 
-  const upcomingCardWidth = layout.isTablet
-    ? Math.min(560, Math.max(430, windowWidth - 52))
-    : Math.min(430, Math.max(286, windowWidth - 52));
-
   function renderLiveDriverPreview(ride: RidePost) {
     if (isIncomingRiderRequest(ride) || (ride.dispatchStatus || "").toUpperCase() !== "EN_ROUTE") return null;
     const location = riderDriverLocations[ride.id];
@@ -809,154 +828,6 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
           </TouchableOpacity>
         </View>
       ) : null}
-
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>{t("upcoming")}</Text>
-        {loading ? <View style={styles.inlineLoading}><ActivityIndicator size="small" color={theme.colors.brand} /><Text style={styles.sectionMeta}>{t("refreshing")}</Text></View> : null}
-      </View>
-
-      {upcomingRides.length ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} snapToInterval={upcomingCardWidth + 10} decelerationRate="fast" contentContainerStyle={styles.upcomingCarousel}>
-        {upcomingRides.map((ride) => (
-          <View key={`ride-${ride.activityRole || "trip"}-${ride.id}`} style={[styles.rideCard, { width: upcomingCardWidth }]}>
-            <View style={styles.roleRow}>
-              <Text style={styles.roleBadge}>{isIncomingRiderRequest(ride) ? driverTripStatusCopy(ride) : riderTripStatusLabel(ride)}</Text>
-              <Text style={styles.cardMeta}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text>
-            </View>
-            <Text style={styles.cardTitle}>{rideActionLabel(ride)}</Text>
-            <Text style={styles.routeText} numberOfLines={2}>{riderRequestRouteLabel(ride)}</Text>
-            {isIncomingRiderRequest(ride) && matchedListingLabel(ride) ? <Text style={styles.matchedListingText} numberOfLines={2}>{matchedListingLabel(ride)}</Text> : null}
-            <View style={styles.metricRow}>
-              {ride.pickupPin ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
-              <Text style={styles.metricPill}>{distanceCopy(ride)}</Text>
-            </View>
-            {latestRideChatPreview(ride) ? <Text style={styles.latestChatPreview} numberOfLines={1}>Chitthi · {latestRideChatPreview(ride)}</Text> : null}
-            {renderLiveDriverPreview(ride)}
-            {!isIncomingRiderRequest(ride) && (ride.dispatchStatus || "").toUpperCase() === "ARRIVED" && ride.acceptedVehicleNumber ? (
-              <View style={styles.arrivedVehicleCard}>
-                <Text style={styles.arrivedVehicleLabel}>Check the vehicle</Text>
-                {renderArrivedDriverMap(ride)}
-                <View style={styles.licensePlateSection}>
-                  <View style={styles.arrivedSectionHeader}>
-                    <Text style={styles.arrivedSectionTitle}>Number plate</Text>
-                    <Text style={styles.arrivedSectionMeta}>Match before entering</Text>
-                  </View>
-                  <View style={styles.licensePlate}>
-                    <View style={[styles.licensePlateBolt, styles.licensePlateBoltLeft]} />
-                    <View style={[styles.licensePlateBolt, styles.licensePlateBoltRight]} />
-                    <Text style={styles.licensePlateState}>{ride.acceptedVehicleState || "VEHICLE"}</Text>
-                    <View style={styles.licensePlateRule} />
-                    <Text style={styles.licensePlateNumber} adjustsFontSizeToFit numberOfLines={1}>{ride.acceptedVehiclePlate || ride.acceptedVehicleNumber}</Text>
-                    <Text style={styles.licensePlateFooter}>FAIRFARES · VERIFIED ARRIVAL</Text>
-                  </View>
-                </View>
-              </View>
-            ) : null}
-            <View style={styles.primaryRideActionRow}>
-              {isIncomingRiderRequest(ride) && (ride.dispatchStatus || "").toUpperCase() === "ACCEPTED" ? (
-                <TouchableOpacity style={styles.ridePrimaryAction} onPress={() => handleRequestDecision(ride, "EN_ROUTE")} disabled={rideActionBusyId === ride.id}>
-                  <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Start to pickup"}</Text>
-                </TouchableOpacity>
-              ) : null}
-              {isIncomingRiderRequest(ride) && (ride.dispatchStatus || "").toUpperCase() === "EN_ROUTE" ? (
-                <TouchableOpacity style={styles.ridePrimaryAction} onPress={() => handleRequestDecision(ride, "ARRIVED")} disabled={rideActionBusyId === ride.id}>
-                  <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "I've arrived"}</Text>
-                </TouchableOpacity>
-              ) : null}
-              {isIncomingRiderRequest(ride) && ["ARRIVED", "IN_PROGRESS"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) ? (
-                <TouchableOpacity style={styles.ridePrimaryAction} onPress={() => handleRequestDecision(ride, "COMPLETED")} disabled={rideActionBusyId === ride.id}>
-                  <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Complete trip"}</Text>
-                </TouchableOpacity>
-              ) : null}
-              {["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) ? (
-                <TouchableOpacity
-                  style={styles.rideCancelAction}
-                  onPress={() => confirmRideCancellation(ride, !isIncomingRiderRequest(ride))}
-                  disabled={rideActionBusyId === ride.id}
-                >
-                  <Text style={styles.requestActionText}>Cancel ride</Text>
-                </TouchableOpacity>
-              ) : null}
-            </View>
-            {isIncomingRiderRequest(ride) && (ride.dispatchStatus || ride.status || "").toUpperCase() === "ARRIVED" ? (
-              <View style={styles.rideDangerActionRow}>
-                <TouchableOpacity
-                  style={styles.declinePill}
-                  onPress={() => Alert.alert(
-                    "Rider did not arrive?",
-                    "Only report a no-show after waiting at the agreed pickup point. This ends the ride and records the missed pickup.",
-                    [
-                      { text: "Keep waiting", style: "cancel" },
-                      { text: "Report no-show", style: "destructive", onPress: () => void handleRequestDecision(ride, "DRIVER_NO_SHOW") },
-                    ],
-                  )}
-                  disabled={rideActionBusyId === ride.id}
-                >
-                  <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Rider did not arrive"}</Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
-            {!isIncomingRiderRequest(ride) && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) && ride.canReportDriverNoShow === true ? (
-              <View style={styles.rideDangerActionRow}>
-                <TouchableOpacity
-                  style={styles.declinePill}
-                  onPress={() => Alert.alert(
-                    "Driver did not arrive?",
-                    "Only report a no-show after waiting at the agreed pickup point. This ends the ride and records the missed pickup.",
-                    [
-                      { text: "Keep waiting", style: "cancel" },
-                      { text: "Report no-show", style: "destructive", onPress: () => void handleRequestDecision(ride, "RIDER_NO_SHOW") },
-                    ],
-                  )}
-                  disabled={rideActionBusyId === ride.id}
-                >
-                  <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Driver did not arrive"}</Text>
-                </TouchableOpacity>
-              </View>
-            ) : null}
-            <View style={styles.rideUtilityRow}>
-              <TouchableOpacity style={styles.rideUtilityButton} onPress={() => handleRideChat(ride)}>
-                <Text style={styles.secondaryPillText}>Chitthi</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.rideUtilityButton} onPress={() => void openRideRoute(ride)}>
-                <Text style={styles.secondaryPillText}>View route</Text>
-              </TouchableOpacity>
-              {isIncomingRiderRequest(ride) && (ride.dispatchStatus || "").toUpperCase() === "EN_ROUTE" ? (
-                <TouchableOpacity style={styles.rideUtilityButton} onPress={() => void openRiderPickupRoute(ride)}>
-                  <Text style={styles.secondaryPillText}>Navigate pickup</Text>
-                </TouchableOpacity>
-              ) : null}
-              {isIncomingRiderRequest(ride) && ["ARRIVED", "IN_PROGRESS"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) ? (
-                <TouchableOpacity style={styles.rideUtilityButton} onPress={() => void openRiderDestinationRoute(ride)}>
-                  <Text style={styles.secondaryPillText}>Navigate destination</Text>
-                </TouchableOpacity>
-              ) : null}
-              <TouchableOpacity style={styles.rideUtilityButton} onPress={() => void openDriverLocation(ride)} disabled={rideActionBusyId === ride.id}>
-                <Text style={styles.secondaryPillText}>{isIncomingRiderRequest(ride) ? "Share location" : "Driver location"}</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        ))}
-        </ScrollView>
-      ) : (
-        <TouchableOpacity style={[styles.emptyTripCard, isLight && styles.flatLightCard]} onPress={handleReserveRide}>
-          <View style={styles.emptyTripText}>
-            <Text style={styles.emptyTitle}>{t("noUpcomingTrips")}</Text>
-            <Text style={styles.emptyCopy}>{t("reserveRide")} →</Text>
-          </View>
-          <View style={styles.emptyIconBox}>
-            <Text style={styles.emptyIcon}>📅</Text>
-          </View>
-        </TouchableOpacity>
-      )}
-
-      {upcomingBookings.slice(0, 2).map((booking) => (
-        <TouchableOpacity key={`booking-${booking.id}`} style={[styles.bookingCard, isLight && styles.flatLightCard]} onPress={() => onOpenServices?.(booking.id)}>
-          <Text style={styles.cardTitle}>{booking.carName || "Rental car booking"}</Text>
-          <Text style={styles.cardMeta}>{compactDate(booking.pickupDate, booking.pickupTime)} · {booking.pickupLocation}</Text>
-          <Text style={styles.moneyText}>{booking.totalLabel || money(booking.total)}</Text>
-        </TouchableOpacity>
-      ))}
 
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>{t("yourPropertyListings")}</Text>

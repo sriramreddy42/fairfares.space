@@ -47623,7 +47623,16 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     or str(row_value(row, "matched_driver_status") or "").upper() != "ACTIVE"
                 ):
                     continue
-                if dispatch_status not in {"PENDING", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
+                # Retain every resolved rider request in the driver's
+                # Activity history.  Only the active states are actionable;
+                # completed, declined, cancelled, no-show, and expired
+                # dispatches are deliberately returned so the mobile client
+                # can place them under Past activity rather than making them
+                # disappear after their final action.
+                if dispatch_status not in {
+                    "PENDING", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS",
+                    "COMPLETED", "DECLINED", "CANCELLED", "NO_SHOW", "EXPIRED",
+                }:
                     continue
                 if public_id in seen:
                     continue
