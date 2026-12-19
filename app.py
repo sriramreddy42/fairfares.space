@@ -7444,6 +7444,15 @@ def init_db() -> None:
                 cancelled_by_user_id INTEGER,
                 started_at TEXT,
                 completed_at TEXT,
+                -- PICKUP: travelling to the agreed pickup point; ONBOARD:
+                -- rider is in the vehicle; DROPOFF: travelling to that
+                -- rider's fixed destination.
+                journey_phase TEXT NOT NULL DEFAULT 'PICKUP',
+                stop_order INTEGER NOT NULL DEFAULT 0,
+                -- The pickup and the later drop-off have different positions
+                -- in a multi-rider route. Persist both so navigation never
+                -- re-guesses the drop-off order in the mobile client.
+                dropoff_order INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(request_ride_post_id, driver_ride_post_id),
                 FOREIGN KEY(request_ride_post_id) REFERENCES ride_posts(id),
                 FOREIGN KEY(driver_ride_post_id) REFERENCES ride_posts(id),
@@ -8990,10 +8999,16 @@ def init_db() -> None:
         # rider should hear about each milestone once, not on every GPS ping.
         ensure_column(con, "ride_dispatch_notifications", "driver_eta_10_notified_at", "driver_eta_10_notified_at TEXT")
         ensure_column(con, "ride_dispatch_notifications", "driver_eta_5_notified_at", "driver_eta_5_notified_at TEXT")
+        # One-time reminder for a driver to manually confirm arrival; GPS
+        # proximity must never mark a rider as arrived automatically.
+        ensure_column(con, "ride_dispatch_notifications", "driver_arrival_check_notified_at", "driver_arrival_check_notified_at TEXT")
         ensure_column(con, "ride_dispatch_notifications", "cancellation_reason", "cancellation_reason TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_dispatch_notifications", "cancelled_by_user_id", "cancelled_by_user_id INTEGER")
         ensure_column(con, "ride_dispatch_notifications", "started_at", "started_at TEXT")
         ensure_column(con, "ride_dispatch_notifications", "completed_at", "completed_at TEXT")
+        ensure_column(con, "ride_dispatch_notifications", "journey_phase", "journey_phase TEXT NOT NULL DEFAULT 'PICKUP'")
+        ensure_column(con, "ride_dispatch_notifications", "stop_order", "stop_order INTEGER NOT NULL DEFAULT 0")
+        ensure_column(con, "ride_dispatch_notifications", "dropoff_order", "dropoff_order INTEGER NOT NULL DEFAULT 0")
         ensure_column(con, "ride_driver_profiles", "vehicle_make_model", "vehicle_make_model TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_driver_profiles", "vehicle_year", "vehicle_year TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_driver_profiles", "vehicle_color", "vehicle_color TEXT NOT NULL DEFAULT ''")
@@ -19673,7 +19688,7 @@ def notify_ride_driver_proximity(dispatch_id: int, driver_latitude: float, drive
     with db() as con:
         dispatch = con.execute(
             """
-            SELECT notifications.id, notifications.status,
+            SELECT notifications.id, notifications.status, notifications.journey_phase,
                    requests.user_id AS rider_user_id,
                    requests.origin_lat AS rider_origin_lat,
                    requests.origin_lng AS rider_origin_lng,
@@ -19686,6 +19701,10 @@ def notify_ride_driver_proximity(dispatch_id: int, driver_latitude: float, drive
             (dispatch_id,),
         ).fetchone()
     if not dispatch or str(row_value(dispatch, "status") or "").upper() != "EN_ROUTE":
+        return
+    # After pickup, the rider is already in the car. ETA-to-pickup alerts are
+    # no longer useful; the driver will receive the separate drop-off prompt.
+    if str(row_value(dispatch, "journey_phase") or "PICKUP").upper() == "DROPOFF":
         return
     rider_latitude = float(row_value(dispatch, "rider_origin_lat") or 0)
     rider_longitude = float(row_value(dispatch, "rider_origin_lng") or 0)
@@ -19734,6 +19753,73 @@ def notify_ride_driver_proximity(dispatch_id: int, driver_latitude: float, drive
             "rideId": ride_public_id,
             "event": f"DRIVER_{threshold}_MINUTES_AWAY",
             "etaMinutes": threshold,
+            "target": "activity",
+        },
+    )
+
+
+def notify_driver_arrival_check(dispatch_id: int, driver_latitude: float, driver_longitude: float) -> None:
+    """Prompt a driver to manually confirm arrival when road ETA is very near.
+
+    GPS may be stale or place someone on the wrong side of a road. This is a
+    one-time reminder only; it never changes the ride status automatically.
+    """
+    if not dispatch_id or not valid_ride_coordinate_pair(driver_latitude, driver_longitude):
+        return
+    with db() as con:
+        dispatch = con.execute(
+            """
+            SELECT notifications.id, notifications.status, notifications.journey_phase, notifications.driver_user_id,
+                   requests.origin_lat AS rider_origin_lat,
+                   requests.origin_lng AS rider_origin_lng,
+                   requests.destination_lat AS rider_destination_lat,
+                   requests.destination_lng AS rider_destination_lng,
+                   requests.public_id AS request_public_id
+            FROM ride_dispatch_notifications notifications
+            JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
+            WHERE notifications.id = ?
+            LIMIT 1
+            """,
+            (dispatch_id,),
+        ).fetchone()
+    if not dispatch or str(row_value(dispatch, "status") or "").upper() != "EN_ROUTE":
+        return
+    is_dropoff = str(row_value(dispatch, "journey_phase") or "PICKUP").upper() == "DROPOFF"
+    rider_latitude = float(row_value(dispatch, "rider_destination_lat" if is_dropoff else "rider_origin_lat") or 0)
+    rider_longitude = float(row_value(dispatch, "rider_destination_lng" if is_dropoff else "rider_origin_lng") or 0)
+    if not valid_ride_coordinate_pair(rider_latitude, rider_longitude):
+        return
+    trip = live_ride_route_summary(dispatch_id, driver_latitude, driver_longitude, rider_latitude, rider_longitude)
+    eta_minutes = int(float_from_value(trip.get("etaMinutes")) or 0)
+    # live_ride_route_summary deliberately normalizes a near-zero routed ETA
+    # to one minute. Therefore ``<= 1`` is the dependable equivalent of the
+    # driver reaching the agreed pickup point, without pretending GPS itself
+    # can confirm an arrival.
+    if eta_minutes <= 0 or eta_minutes > 1:
+        return
+    with db() as con:
+        claimed = con.execute(
+            """
+            UPDATE ride_dispatch_notifications
+            SET driver_arrival_check_notified_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'EN_ROUTE'
+              AND driver_arrival_check_notified_at IS NULL
+            """,
+            (dispatch_id,),
+        )
+        should_notify = claimed.rowcount == 1
+    if not should_notify:
+        return
+    driver_user_id = int(row_value(dispatch, "driver_user_id") or 0)
+    ride_public_id = clean_text_value(row_value(dispatch, "request_public_id"), 40)
+    send_mobile_push_for_users(
+        [driver_user_id],
+        "Are you at the destination?" if is_dropoff else "Are you at the pickup?",
+        "Open FairFares and confirm drop-off when you reach the agreed destination." if is_dropoff else "Open FairFares and tap “I've arrived” when you reach the agreed pickup point.",
+        {
+            "type": "CARPOOL_DRIVER_ARRIVAL_CHECK",
+            "rideId": ride_public_id,
+            "event": "DRIVER_ARRIVAL_CHECK",
             "target": "activity",
         },
     )
@@ -22761,6 +22847,9 @@ def mobile_ride_payload(
         "notes": row_value(row, "notes"),
         "status": status,
         "statusLabel": status.replace("_", " ").title(),
+        "dispatchPhase": str(row_value(row, "dispatch_phase") or row_value(row, "journey_phase") or "PICKUP").upper(),
+        "dispatchStopOrder": int(row_value(row, "dispatch_stop_order") or row_value(row, "stop_order") or 0),
+        "dispatchDropoffOrder": int(row_value(row, "dispatch_dropoff_order") or row_value(row, "dropoff_order") or 0),
         "isExpired": expired,
         "distanceMiles": route_metrics.get("pickupDistanceMiles"),
         "pickupDistanceMiles": route_metrics.get("pickupDistanceMiles"),
@@ -23264,6 +23353,203 @@ def notify_riders_of_new_ride_match(offer_row: sqlite3.Row | None, matched_rider
             print(f"Ride match push enqueue failed: {exc}")
 
 
+def replan_active_ride_stops(
+    con: sqlite3.Connection,
+    driver_user_id: int,
+    driver_ride_post_id: int,
+) -> None:
+    """Persist the remaining fixed-stop plan for one driver's active ride.
+
+    This is deliberately a small, deterministic planner.  It never uses a
+    rider's live position: pickup and drop-off coordinates are the agreed
+    points saved with the booking.  A stop the driver is already travelling to
+    (``EN_ROUTE``/``ARRIVED``) is locked.  Only later accepted pickups and
+    onboard drop-offs may be reordered after a new booking or a cancellation.
+
+    Do not call an external route provider from here.  This runs inside the
+    action transaction, and provider usage accounting can require another
+    SQLite write connection.  Road ETAs continue to be calculated outside the
+    transaction for the active stop; this helper only persists the safe order.
+    """
+    rows = con.execute(
+        """
+        SELECT notifications.id AS dispatch_id, notifications.status,
+               notifications.journey_phase, notifications.driver_lat,
+               notifications.driver_lng,
+               requests.origin_lat, requests.origin_lng,
+               requests.destination_lat, requests.destination_lng,
+               requests.public_id AS ride_public_id
+        FROM ride_dispatch_notifications notifications
+        JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
+        WHERE notifications.driver_user_id = ?
+          AND notifications.driver_ride_post_id = ?
+          AND notifications.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
+        ORDER BY notifications.id
+        """,
+        (driver_user_id, driver_ride_post_id),
+    ).fetchall()
+    if not rows:
+        return
+
+    def point(row: sqlite3.Row, phase: str) -> tuple[float, float] | None:
+        lat = float(row_value(row, "destination_lat" if phase == "DROPOFF" else "origin_lat") or 0)
+        lng = float(row_value(row, "destination_lng" if phase == "DROPOFF" else "origin_lng") or 0)
+        return (lat, lng) if valid_ride_coordinate_pair(lat, lng) else None
+
+    # Start from the last reported driver coordinate, with the offered route
+    # origin as a deterministic fallback when GPS is not yet being shared.
+    live = next(
+        (row for row in rows if valid_ride_coordinate_pair(row_value(row, "driver_lat"), row_value(row, "driver_lng"))),
+        None,
+    )
+    if live:
+        start = (float(row_value(live, "driver_lat")), float(row_value(live, "driver_lng")))
+    else:
+        offer = con.execute(
+            "SELECT origin_lat, origin_lng FROM ride_posts WHERE id = ? LIMIT 1",
+            (driver_ride_post_id,),
+        ).fetchone()
+        start = (
+            float(row_value(offer, "origin_lat") or 0),
+            float(row_value(offer, "origin_lng") or 0),
+        )
+
+    # An active stop is never moved by late bookings or a future cancellation.
+    locked = next(
+        (row for row in rows if str(row_value(row, "status") or "").upper() in {"EN_ROUTE", "ARRIVED"}),
+        None,
+    )
+    ordered_pickups: list[sqlite3.Row] = []
+    ordered_dropoffs: list[sqlite3.Row] = []
+    if locked:
+        locked_phase = str(row_value(locked, "journey_phase") or "PICKUP").upper()
+        locked_phase = "DROPOFF" if locked_phase == "DROPOFF" else "PICKUP"
+        if locked_phase == "DROPOFF":
+            ordered_dropoffs.append(locked)
+        else:
+            ordered_pickups.append(locked)
+        start = point(locked, locked_phase) or start
+
+    # Keep accepted pickups ahead of every drop-off.  This gives riders a
+    # stable, understandable rule: once confirmed, their fixed pickup order is
+    # optimized until the driver starts toward one; then that current stop is
+    # frozen and only the remaining stops can change.
+    waiting_pickups = [
+        row for row in rows
+        if str(row_value(row, "status") or "").upper() == "ACCEPTED"
+    ]
+    while waiting_pickups:
+        def pickup_key(row: sqlite3.Row) -> tuple[float, str]:
+            candidate = point(row, "PICKUP")
+            return (
+                distance_miles_between(start[0], start[1], candidate[0], candidate[1]) if candidate and valid_ride_coordinate_pair(*start) else float("inf"),
+                str(row_value(row, "ride_public_id") or ""),
+            )
+        chosen = min(waiting_pickups, key=pickup_key)
+        ordered_pickups.append(chosen)
+        start = point(chosen, "PICKUP") or start
+        waiting_pickups.remove(chosen)
+
+    # Riders already in the car are fixed to their agreed destinations.  They
+    # are sequenced after the remaining pickups unless a drop-off is already
+    # the locked current stop.
+    # Plan every confirmed rider's destination now, including riders who have
+    # not boarded yet.  That gives Maps a complete stable itinerary (all
+    # pickups, then all destinations), while later transitions simply remove
+    # completed stops instead of inventing a new destination order.
+    future_dropoffs = [
+        row for row in rows
+        if not (locked and int(row_value(row, "dispatch_id") or 0) == int(row_value(locked, "dispatch_id") or 0)
+                and str(row_value(locked, "journey_phase") or "").upper() == "DROPOFF")
+    ]
+    while future_dropoffs:
+        def dropoff_key(row: sqlite3.Row) -> tuple[float, str]:
+            candidate = point(row, "DROPOFF")
+            return (
+                distance_miles_between(start[0], start[1], candidate[0], candidate[1]) if candidate and valid_ride_coordinate_pair(*start) else float("inf"),
+                str(row_value(row, "ride_public_id") or ""),
+            )
+        chosen = min(future_dropoffs, key=dropoff_key)
+        ordered_dropoffs.append(chosen)
+        start = point(chosen, "DROPOFF") or start
+        future_dropoffs.remove(chosen)
+
+    # Orders are deliberately phase-specific.  A rider can be pickup #3 yet
+    # drop-off #1 after all passengers are onboard; one column cannot express
+    # both facts without making the client invent a different itinerary.
+    active_ids = [int(row_value(row, "dispatch_id") or 0) for row in rows]
+    if active_ids:
+        placeholders = ",".join("?" for _ in active_ids)
+        con.execute(
+            f"UPDATE ride_dispatch_notifications SET stop_order = 0, dropoff_order = 0 WHERE id IN ({placeholders})",
+            active_ids,
+        )
+    for index, row in enumerate(ordered_pickups, start=1):
+        con.execute(
+            "UPDATE ride_dispatch_notifications SET stop_order = ? WHERE id = ?",
+            (index, int(row_value(row, "dispatch_id") or 0)),
+        )
+    for index, row in enumerate(ordered_dropoffs, start=1):
+        con.execute(
+            "UPDATE ride_dispatch_notifications SET dropoff_order = ? WHERE id = ?",
+            (index, int(row_value(row, "dispatch_id") or 0)),
+        )
+
+
+def promote_next_pickup_if_idle(
+    con: sqlite3.Connection,
+    driver_user_id: int,
+    driver_ride_post_id: int,
+) -> dict[str, object] | None:
+    """Start the next persisted pickup only when no stop is already active.
+
+    This is used after a future rider or the active pickup cancels.  It does
+    not choose a new route: ``replan_active_ride_stops`` has already written
+    the safe remaining order.  Keeping promotion here also prevents two
+    rider cards from ever becoming EN_ROUTE at the same time.
+    """
+    active = con.execute(
+        """
+        SELECT id FROM ride_dispatch_notifications
+        WHERE driver_user_id = ? AND driver_ride_post_id = ?
+          AND status IN ('EN_ROUTE', 'ARRIVED')
+        LIMIT 1
+        """,
+        (driver_user_id, driver_ride_post_id),
+    ).fetchone()
+    if active:
+        return None
+    next_row = con.execute(
+        """
+        SELECT notifications.id AS dispatch_id, requests.public_id AS ride_public_id,
+               requests.user_id AS rider_user_id, requests.origin_label AS pickup_label
+        FROM ride_dispatch_notifications notifications
+        JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
+        WHERE notifications.driver_user_id = ? AND notifications.driver_ride_post_id = ?
+          AND notifications.status = 'ACCEPTED'
+        ORDER BY CASE WHEN notifications.stop_order > 0 THEN notifications.stop_order ELSE 999999 END,
+                 notifications.id
+        LIMIT 1
+        """,
+        (driver_user_id, driver_ride_post_id),
+    ).fetchone()
+    if not next_row:
+        return None
+    con.execute(
+        """
+        UPDATE ride_dispatch_notifications
+        SET status = 'EN_ROUTE', responded_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'ACCEPTED'
+        """,
+        (int(row_value(next_row, "dispatch_id") or 0),),
+    )
+    return {
+        "rideId": clean_text_value(row_value(next_row, "ride_public_id"), 40),
+        "riderUserId": int(row_value(next_row, "rider_user_id") or 0),
+        "pickupLabel": clean_text_value(row_value(next_row, "pickup_label"), 180),
+    }
+
+
 def apply_ride_dispatch_action(
     user_id: int,
     ride_public_id: str,
@@ -23285,6 +23571,12 @@ def apply_ride_dispatch_action(
     # push; notifications must never be sent while SQLite can still roll back.
     redispatched_driver_user_ids: list[int] = []
     redispatch_route_label = ""
+    next_pickup_notification: dict[str, object] | None = None
+    # Returned only after the final fixed drop-off.  This lets the client show
+    # a meaningful end-of-trip state instead of an empty activity card.
+    journey_completed = False
+    completed_rider_count = 0
+    expected_contribution_total = 0.0
     with db() as con:
         # Serialize acceptance so two drivers cannot both claim one request.
         con.execute("BEGIN IMMEDIATE")
@@ -23293,7 +23585,11 @@ def apply_ride_dispatch_action(
             return 404, {"ok": False, "error": "Ride request was not found."}
         if ride_post_expired(request_row):
             return 409, {"ok": False, "error": "This ride date has passed."}
-        rider_action = action in {"RIDER_CANCELLED", "RIDER_NO_SHOW", "START_RIDE"}
+        # Starting a trip is a driver-only transition. Treating START_RIDE as
+        # a rider action made the query look for the request owner instead of
+        # the accepting driver, which rejected a legitimate arrival handoff
+        # with "You cannot update this ride."
+        rider_action = action in {"RIDER_CANCELLED", "RIDER_NO_SHOW"}
         notification = con.execute(
             """
             SELECT *
@@ -23310,6 +23606,7 @@ def apply_ride_dispatch_action(
         if not notification:
             return 403, {"ok": False, "error": "You cannot update this ride."}
         current_status = str(row_value(notification, "status") or "PENDING").upper()
+        current_phase = str(row_value(notification, "journey_phase") or "PICKUP").upper()
         if action == "RIDER_NO_SHOW" and not ride_pickup_no_show_eligible(request_row):
             return 409, {
                 "ok": False,
@@ -23328,8 +23625,12 @@ def apply_ride_dispatch_action(
             "PENDING": {"ACCEPTED", "DECLINED", "CANCELLED"},
             "ACCEPTED": {"EN_ROUTE", "CANCELLED", "NO_SHOW"},
             "EN_ROUTE": {"ARRIVED", "CANCELLED", "NO_SHOW"},
-            "ARRIVED": {"IN_PROGRESS", "NO_SHOW", "CANCELLED"},
-            "IN_PROGRESS": {"COMPLETED", "CANCELLED"},
+            "ARRIVED": ({"COMPLETED", "NO_SHOW", "CANCELLED"} if current_phase == "DROPOFF" else {"IN_PROGRESS", "NO_SHOW", "CANCELLED"}),
+            # IN_PROGRESS means a rider is onboard. It is not a completed
+            # ride until their agreed destination has been reached.
+            # COMPLETED remains accepted for legacy clients; current mobile
+            # flow routes to DROPOFF/ARRIVED first.
+            "IN_PROGRESS": {"EN_ROUTE", "COMPLETED", "CANCELLED"},
             "COMPLETED": set(),
             "CANCELLED": set(),
             "NO_SHOW": set(),
@@ -23338,6 +23639,17 @@ def apply_ride_dispatch_action(
         }
         if next_status not in valid_transitions.get(current_status, set()):
             return 409, {"ok": False, "error": f"Cannot change ride request from {current_status} to {next_status}."}
+        # A rider who is already onboard cannot silently disappear from an
+        # active trip.  Normal cancellation is only for a future pickup;
+        # onboard safety concerns go through the dedicated report flow.
+        if action in {"CANCELLED", "RIDER_CANCELLED"} and (
+            (current_status == "IN_PROGRESS" and current_phase == "ONBOARD")
+            or (current_phase == "DROPOFF" and current_status in {"EN_ROUTE", "ARRIVED"})
+        ):
+            return 409, {
+                "ok": False,
+                "error": "This rider is already onboard. Finish the drop-off or report a safety issue instead.",
+            }
         # A pickup PIN is a real handoff gate. It prevents a rider from
         # starting an arrival card accidentally, and creates one unambiguous
         # moment at which the trip becomes in progress.
@@ -23352,6 +23664,25 @@ def apply_ride_dispatch_action(
             ).fetchone()
             if not driver_offer:
                 return 409, {"ok": False, "error": "This driver offer is no longer available."}
+            # A late booking may join while the driver is still collecting
+            # riders: the active pickup stays locked and the future plan is
+            # recalculated. Once any rider is onboard, do not insert a new
+            # passenger into a live journey; that would silently change a
+            # confirmed person's drop-off and safety expectations.
+            journey_started = con.execute(
+                """
+                SELECT 1 FROM ride_dispatch_notifications
+                WHERE driver_ride_post_id = ?
+                  AND (
+                    status = 'IN_PROGRESS'
+                    OR (status IN ('EN_ROUTE', 'ARRIVED') AND COALESCE(journey_phase, 'PICKUP') = 'DROPOFF')
+                  )
+                LIMIT 1
+                """,
+                (int(row_value(notification, "driver_ride_post_id") or 0),),
+            ).fetchone()
+            if journey_started:
+                return 409, {"ok": False, "error": "This ride has already started. The driver cannot accept new passengers now."}
             reserved = con.execute(
                 """
                 SELECT COALESCE(SUM(requests.seats), 0) AS seats_taken
@@ -23373,14 +23704,237 @@ def apply_ride_dispatch_action(
                 cancellation_reason = CASE WHEN ? IN ('CANCELLED', 'NO_SHOW') THEN ? ELSE cancellation_reason END,
                 cancelled_by_user_id = CASE WHEN ? IN ('CANCELLED', 'NO_SHOW') THEN ? ELSE cancelled_by_user_id END,
                 started_at = CASE WHEN ? = 'IN_PROGRESS' THEN CURRENT_TIMESTAMP ELSE started_at END,
-                completed_at = CASE WHEN ? = 'COMPLETED' THEN CURRENT_TIMESTAMP ELSE completed_at END
+                completed_at = CASE WHEN ? = 'COMPLETED' THEN CURRENT_TIMESTAMP ELSE completed_at END,
+                journey_phase = CASE
+                    WHEN ? = 'IN_PROGRESS' THEN 'ONBOARD'
+                    ELSE journey_phase
+                END
             WHERE id = ?
             """,
             (
                 next_status, next_status, clean_text_value(cancellation_reason, 240), next_status, user_id,
-                next_status, next_status, int(row_value(notification, "id") or 0),
+                next_status, next_status, next_status, int(row_value(notification, "id") or 0),
             ),
         )
+        # Persist one shared plan after every state change.  The planner keeps
+        # the active EN_ROUTE/ARRIVED stop locked, so accepting or cancelling
+        # another rider can only affect later stops.
+        replan_active_ride_stops(
+            con,
+            int(row_value(notification, "driver_user_id") or 0),
+            int(row_value(notification, "driver_ride_post_id") or 0),
+        )
+        # Cancelling a future rider only changes future stop numbers.  If the
+        # cancelled rider was the one currently en route, there is no active
+        # pickup left; immediately expose the next persisted pickup instead
+        # of leaving the driver with an empty activity card.
+        if action in {"CANCELLED", "RIDER_CANCELLED"}:
+            promoted = promote_next_pickup_if_idle(
+                con,
+                int(row_value(notification, "driver_user_id") or 0),
+                int(row_value(notification, "driver_ride_post_id") or 0),
+            )
+            if promoted:
+                next_pickup_notification = promoted
+        # A driver can carry more than one confirmed rider. Once the current
+        # rider boards, immediately promote the closest *fixed* remaining
+        # pickup to EN_ROUTE. This is deliberately done in this transaction:
+        # there is never a moment where pickup one is in progress but the
+        # driver has no next destination, and the driver cannot accidentally
+        # start two pickups at once.
+        if action == "START_RIDE":
+            current_pickup_lat = float(row_value(request_row, "origin_lat") or 0)
+            current_pickup_lng = float(row_value(request_row, "origin_lng") or 0)
+            candidates = con.execute(
+                """
+                SELECT next_notification.id AS dispatch_id, next_notification.stop_order,
+                       next_request.public_id AS ride_public_id,
+                       next_request.user_id AS rider_user_id,
+                       next_request.origin_label AS pickup_label,
+                       next_request.origin_lat AS pickup_lat,
+                       next_request.origin_lng AS pickup_lng
+                FROM ride_dispatch_notifications next_notification
+                JOIN ride_posts next_request ON next_request.id = next_notification.request_ride_post_id
+                WHERE next_notification.driver_user_id = ?
+                  AND next_notification.driver_ride_post_id = ?
+                  AND next_notification.id != ?
+                  AND next_notification.status = 'ACCEPTED'
+                ORDER BY CASE WHEN COALESCE(next_notification.stop_order, 0) > 0 THEN next_notification.stop_order ELSE 999999 END,
+                         COALESCE(next_notification.responded_at, next_notification.notified_at), next_notification.id
+                """,
+                (
+                    int(row_value(notification, "driver_user_id") or 0),
+                    int(row_value(notification, "driver_ride_post_id") or 0),
+                    int(row_value(notification, "id") or 0),
+                ),
+            ).fetchall()
+            if candidates:
+                def pickup_sort_key(candidate: sqlite3.Row) -> tuple[float, str]:
+                    candidate_lat = float(row_value(candidate, "pickup_lat") or 0)
+                    candidate_lng = float(row_value(candidate, "pickup_lng") or 0)
+                    if all((current_pickup_lat, current_pickup_lng, candidate_lat, candidate_lng)):
+                        # This runs within BEGIN IMMEDIATE.  Do not invoke a
+                        # route provider here: provider usage accounting can
+                        # open a second SQLite write connection and deadlock
+                        # the pickup handoff. A deterministic straight-line
+                        # comparison is enough to choose the next *fixed*
+                        # pickup; live road ETA is then calculated normally
+                        # outside this transaction for the active rider.
+                        return (
+                            distance_miles_between(
+                                current_pickup_lat,
+                                current_pickup_lng,
+                                candidate_lat,
+                                candidate_lng,
+                            ),
+                            str(row_value(candidate, "ride_public_id") or ""),
+                        )
+                    return float("inf"), str(row_value(candidate, "ride_public_id") or "")
+
+                # The persisted plan is the source of truth.  Keep the
+                # distance fallback for older rows created before stop_order
+                # existed, so upgrading never strands an active ride.
+                planned = next((candidate for candidate in candidates if int(row_value(candidate, "stop_order") or 0) > 0), None)
+                next_candidate = planned or min(candidates, key=pickup_sort_key)
+                con.execute(
+                    """
+                    UPDATE ride_dispatch_notifications
+                    SET status = 'EN_ROUTE', responded_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND status = 'ACCEPTED'
+                    """,
+                    (int(row_value(next_candidate, "dispatch_id") or 0),),
+                )
+                next_pickup_notification = {
+                    "rideId": clean_text_value(row_value(next_candidate, "ride_public_id"), 40),
+                    "riderUserId": int(row_value(next_candidate, "rider_user_id") or 0),
+                    "pickupLabel": clean_text_value(row_value(next_candidate, "pickup_label"), 180),
+                }
+            else:
+                # All confirmed riders are now onboard. Start the fixed
+                # drop-off loop by choosing the nearest agreed destination;
+                # riders' live locations never influence this order.
+                dropoff_candidates = con.execute(
+                    """
+                    SELECT onboard.id AS dispatch_id, onboard.stop_order, onboard.dropoff_order,
+                           request.public_id AS ride_public_id,
+                           request.user_id AS rider_user_id,
+                           request.destination_label AS dropoff_label,
+                           request.destination_lat AS dropoff_lat,
+                           request.destination_lng AS dropoff_lng
+                    FROM ride_dispatch_notifications onboard
+                    JOIN ride_posts request ON request.id = onboard.request_ride_post_id
+                    WHERE onboard.driver_user_id = ?
+                      AND onboard.driver_ride_post_id = ?
+                      AND onboard.status = 'IN_PROGRESS'
+                      AND COALESCE(onboard.journey_phase, 'PICKUP') = 'ONBOARD'
+                    ORDER BY onboard.id
+                    """,
+                    (int(row_value(notification, "driver_user_id") or 0), int(row_value(notification, "driver_ride_post_id") or 0)),
+                ).fetchall()
+                if dropoff_candidates:
+                    def dropoff_sort_key(candidate: sqlite3.Row) -> tuple[float, str]:
+                        candidate_lat = float(row_value(candidate, "dropoff_lat") or 0)
+                        candidate_lng = float(row_value(candidate, "dropoff_lng") or 0)
+                        if all((current_pickup_lat, current_pickup_lng, candidate_lat, candidate_lng)):
+                            return (distance_miles_between(current_pickup_lat, current_pickup_lng, candidate_lat, candidate_lng), str(row_value(candidate, "ride_public_id") or ""))
+                        return float("inf"), str(row_value(candidate, "ride_public_id") or "")
+
+                    planned_dropoff = min(
+                        (candidate for candidate in dropoff_candidates if int(row_value(candidate, "dropoff_order") or 0) > 0),
+                        key=lambda candidate: int(row_value(candidate, "dropoff_order") or 0),
+                        default=None,
+                    )
+                    next_dropoff = planned_dropoff or min(dropoff_candidates, key=dropoff_sort_key)
+                    con.execute(
+                        """
+                        UPDATE ride_dispatch_notifications
+                        SET status = 'EN_ROUTE', journey_phase = 'DROPOFF',
+                            dropoff_order = CASE WHEN dropoff_order > 0 THEN dropoff_order ELSE 1 END,
+                            responded_at = CURRENT_TIMESTAMP
+                        WHERE id = ? AND status = 'IN_PROGRESS'
+                        """,
+                        (int(row_value(next_dropoff, "dispatch_id") or 0),),
+                    )
+                    next_pickup_notification = {
+                        "rideId": clean_text_value(row_value(next_dropoff, "ride_public_id"), 40),
+                        "riderUserId": int(row_value(next_dropoff, "rider_user_id") or 0),
+                        "pickupLabel": clean_text_value(row_value(next_dropoff, "dropoff_label"), 180),
+                        "phase": "DROPOFF",
+                    }
+        # Completing a drop-off immediately exposes the next agreed
+        # destination. This mirrors the pickup loop and leaves no ambiguous
+        # state between passengers.
+        if action == "COMPLETED" and current_phase == "DROPOFF":
+            current_dropoff_lat = float(row_value(request_row, "destination_lat") or 0)
+            current_dropoff_lng = float(row_value(request_row, "destination_lng") or 0)
+            dropoff_candidates = con.execute(
+                """
+                SELECT onboard.id AS dispatch_id, onboard.stop_order, onboard.dropoff_order,
+                       request.public_id AS ride_public_id,
+                       request.user_id AS rider_user_id,
+                       request.destination_label AS dropoff_label,
+                       request.destination_lat AS dropoff_lat,
+                       request.destination_lng AS dropoff_lng
+                FROM ride_dispatch_notifications onboard
+                JOIN ride_posts request ON request.id = onboard.request_ride_post_id
+                WHERE onboard.driver_user_id = ?
+                  AND onboard.driver_ride_post_id = ?
+                  AND onboard.status = 'IN_PROGRESS'
+                  AND COALESCE(onboard.journey_phase, 'PICKUP') = 'ONBOARD'
+                ORDER BY onboard.id
+                """,
+                (int(row_value(notification, "driver_user_id") or 0), int(row_value(notification, "driver_ride_post_id") or 0)),
+            ).fetchall()
+            if dropoff_candidates:
+                planned_dropoff = min(
+                    (candidate for candidate in dropoff_candidates if int(row_value(candidate, "dropoff_order") or 0) > 0),
+                    key=lambda candidate: int(row_value(candidate, "dropoff_order") or 0),
+                    default=None,
+                )
+                next_dropoff = planned_dropoff or min(
+                    dropoff_candidates,
+                    key=lambda candidate: (
+                        distance_miles_between(current_dropoff_lat, current_dropoff_lng, float(row_value(candidate, "dropoff_lat") or 0), float(row_value(candidate, "dropoff_lng") or 0))
+                        if all((current_dropoff_lat, current_dropoff_lng, float(row_value(candidate, "dropoff_lat") or 0), float(row_value(candidate, "dropoff_lng") or 0))) else float("inf"),
+                        str(row_value(candidate, "ride_public_id") or ""),
+                    ),
+                )
+                con.execute(
+                    """
+                    UPDATE ride_dispatch_notifications
+                    SET status = 'EN_ROUTE', journey_phase = 'DROPOFF',
+                        dropoff_order = CASE WHEN dropoff_order > 0 THEN dropoff_order ELSE 1 END,
+                        responded_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND status = 'IN_PROGRESS'
+                    """,
+                    (int(row_value(next_dropoff, "dispatch_id") or 0),),
+                )
+                next_pickup_notification = {
+                    "rideId": clean_text_value(row_value(next_dropoff, "ride_public_id"), 40),
+                    "riderUserId": int(row_value(next_dropoff, "rider_user_id") or 0),
+                    "pickupLabel": clean_text_value(row_value(next_dropoff, "dropoff_label"), 180),
+                    "phase": "DROPOFF",
+                }
+            else:
+                # The current row was marked COMPLETED above, and no onboard
+                # riders remain.  Contributions are an agreed expectation,
+                # not a FairFares payment or charge.
+                journey_completed = True
+                completion_summary = con.execute(
+                    """
+                    SELECT COALESCE(SUM(requests.seats), 0) AS rider_count,
+                           COALESCE(SUM(requests.seats * COALESCE(driver_posts.contribution_per_seat, 0)), 0) AS expected_total
+                    FROM ride_dispatch_notifications completed
+                    JOIN ride_posts requests ON requests.id = completed.request_ride_post_id
+                    JOIN ride_posts driver_posts ON driver_posts.id = completed.driver_ride_post_id
+                    WHERE completed.driver_user_id = ?
+                      AND completed.driver_ride_post_id = ?
+                      AND completed.status = 'COMPLETED'
+                    """,
+                    (int(row_value(notification, "driver_user_id") or 0), int(row_value(notification, "driver_ride_post_id") or 0)),
+                ).fetchone()
+                completed_rider_count = int(row_value(completion_summary, "rider_count") or 0)
+                expected_contribution_total = float(row_value(completion_summary, "expected_total") or 0)
         if next_status == "ACCEPTED":
             con.execute(
                 """
@@ -23444,6 +23998,9 @@ def apply_ride_dispatch_action(
             """
             SELECT requests.*,
                    notifications.status AS dispatch_status,
+                   notifications.journey_phase AS dispatch_phase,
+                   notifications.stop_order AS dispatch_stop_order,
+                   notifications.dropoff_order AS dispatch_dropoff_order,
                    notifications.radius_miles AS dispatch_nearest_radius,
                    notifications.distance_miles AS dispatch_distance_miles,
                    notifications.dropoff_distance_miles AS dispatch_dropoff_distance_miles,
@@ -23499,7 +24056,10 @@ def apply_ride_dispatch_action(
         "ACCEPTED": "Carpool request accepted",
         "DECLINED": "Carpool request declined",
         "EN_ROUTE": "Your carpool driver is en route",
-        "ARRIVED": "Your carpool driver has arrived",
+        # GPS only prompts the driver to confirm arrival. Once they explicitly
+        # do so, notify this one queued rider with language that is immediate
+        # and unambiguous; other riders remain on their own pickup schedule.
+        "ARRIVED": "Your ride is here",
         "COMPLETED": "Carpool ride completed",
         "CANCELLED": "Carpool ride cancelled",
         "NO_SHOW": "Driver did not arrive" if action == "RIDER_NO_SHOW" else "Rider did not arrive",
@@ -23516,12 +24076,9 @@ def apply_ride_dispatch_action(
         push_body_parts.append(f"Driver is {distance_label} from pickup.")
     if route_label:
         push_body_parts.append(route_label)
-    send_mobile_push_for_users(
-        [driver_user_id if rider_action else requester_user_id],
-        status_titles.get(next_status, "Carpool request updated"),
-        " ".join(push_body_parts).strip() or "Open FairFares to review your carpool activity.",
-        {"type": "CARPOOL_STATUS", "rideId": ride_public_id, "status": next_status, "target": "activity"},
-    )
+    push_title = status_titles.get(next_status, "Carpool request updated")
+    if next_status == "ARRIVED" and current_phase == "DROPOFF":
+        push_title = "You have reached your destination"
     if redispatched_driver_user_ids:
         send_mobile_push_for_users(
             redispatched_driver_user_ids,
@@ -23529,9 +24086,35 @@ def apply_ride_dispatch_action(
             redispatch_route_label or "A rider needs a compatible carpool route.",
             {"type": "CARPOOL_REQUEST", "rideId": ride_public_id, "target": "activity"},
         )
+    if next_pickup_notification and int(next_pickup_notification.get("riderUserId") or 0):
+        is_next_dropoff = str(next_pickup_notification.get("phase") or "").upper() == "DROPOFF"
+        send_mobile_push_for_users(
+            [int(next_pickup_notification["riderUserId"])],
+            "Your destination is next" if is_next_dropoff else "Your carpool driver is on the way",
+            f"Your driver is heading to {next_pickup_notification.get('pickupLabel') or ('your destination' if is_next_dropoff else 'your pickup point')}.",
+            {
+                "type": "CARPOOL_STATUS",
+                "rideId": str(next_pickup_notification.get("rideId") or ""),
+                "status": "EN_ROUTE", "phase": "DROPOFF" if is_next_dropoff else "PICKUP",
+                "target": "activity",
+            },
+        )
+    # Send the action confirmation last.  If advancing one rider also starts
+    # the next stop, both people are notified, while the actor's own most
+    # recent notification still reflects the action they just performed.
+    send_mobile_push_for_users(
+        [driver_user_id if rider_action else requester_user_id],
+        push_title,
+        " ".join(push_body_parts).strip() or "Open FairFares to review your carpool activity.",
+        {"type": "CARPOOL_STATUS", "rideId": ride_public_id, "status": next_status, "target": "activity"},
+    )
     response = mobile_ride_payload(updated) if updated else mobile_ride_payload(request_row)
     response["activityRole"] = "DRIVER_NOTIFICATION"
     response["dispatchStatus"] = next_status
+    response["dispatchDropoffOrder"] = int(row_value(updated, "dispatch_dropoff_order") or 0) if updated else 0
+    response["tripCompleted"] = journey_completed
+    response["tripPassengerCount"] = completed_rider_count
+    response["tripExpectedContribution"] = expected_contribution_total
     response["dispatchNearestRadius"] = int(row_value(updated, "dispatch_nearest_radius") or row_value(notification, "radius_miles") or 0) if updated else int(row_value(notification, "radius_miles") or 0)
     response["pickupDistanceMiles"] = float(row_value(updated, "dispatch_distance_miles") or row_value(notification, "distance_miles") or 0) if updated else float(row_value(notification, "distance_miles") or 0)
     response["distanceMiles"] = response["pickupDistanceMiles"]
@@ -28156,6 +28739,7 @@ def send_mobile_push_for_users(
         # rider can still turn the Carpool preference off before delivery.
         priority_carpool_update = (
             notification_type == "CARPOOL_ETA"
+            or notification_type == "CARPOOL_DRIVER_ARRIVAL_CHECK"
             or (notification_type == "CARPOOL_STATUS" and carpool_status in {"EN_ROUTE", "ARRIVED"})
         )
         enqueue_mobile_pushes(
@@ -31495,6 +32079,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/mobile/rides/driver-location":
             self.api_mobile_ride_driver_location(parsed)
+            return
+        if parsed.path == "/api/mobile/rides/pickup-sequence":
+            self.api_mobile_ride_pickup_sequence(parsed)
+            return
+        if parsed.path == "/api/mobile/rides/pickup-contact":
+            self.api_mobile_ride_pickup_contact(parsed)
             return
         if parsed.path == "/api/mobile/rides/driver-profile":
             self.api_mobile_ride_driver_profile()
@@ -44988,6 +45578,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             self.send_json({"ok": False, "error": "Review and accept the current FairFares policies to continue."}, 400)
             return
         user_id = int(row_value(user, "id") or 0)
+        active_en_route_dispatch_ids: list[int] = []
         with db() as con:
             con.execute(
                 """UPDATE users SET consented_at = ?, terms_version = ?, privacy_version = ?,
@@ -46846,6 +47437,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 SELECT requests.*,
                        notifications.id AS dispatch_notification_id,
                        notifications.status AS dispatch_status,
+                       notifications.journey_phase AS dispatch_phase,
+                       notifications.stop_order AS dispatch_stop_order,
+                       notifications.dropoff_order AS dispatch_dropoff_order,
                        notifications.radius_miles AS dispatch_nearest_radius,
                        notifications.distance_miles AS dispatch_distance_miles,
                        notifications.dropoff_distance_miles AS dispatch_dropoff_distance_miles,
@@ -46898,7 +47492,14 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                           AND notifications.status IN ('ACCEPTED', 'DECLINED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'NO_SHOW')
                     )
                     SELECT notifications.*, notifications.id AS dispatch_notification_id,
-                           users.name AS driver_name, driver_posts.public_id AS driver_ride_public_id,
+                           users.name AS driver_name, users.profile_photo_url AS driver_photo,
+                           driver_posts.public_id AS driver_ride_public_id,
+                           driver_posts.origin_label AS driver_route_origin,
+                           driver_posts.origin_lat AS driver_route_origin_lat,
+                           driver_posts.origin_lng AS driver_route_origin_lng,
+                           driver_posts.destination_label AS driver_route_destination,
+                           driver_posts.destination_lat AS driver_route_destination_lat,
+                           driver_posts.destination_lng AS driver_route_destination_lng,
                            driver_posts.license_plate AS driver_license_plate,
                            driver_posts.license_state AS driver_license_state
                     FROM latest_dispatch notifications
@@ -46961,6 +47562,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     if accepted:
                         driver_user_id = int(row_value(accepted, "driver_user_id") or 0)
                         payload["dispatchStatus"] = row_value(accepted, "status") or "ACCEPTED"
+                        payload["dispatchPhase"] = str(row_value(accepted, "journey_phase") or "PICKUP").upper()
+                        payload["dispatchStopOrder"] = int(row_value(accepted, "stop_order") or 0)
+                        payload["dispatchDropoffOrder"] = int(row_value(accepted, "dropoff_order") or 0)
                         payload["dispatchRespondedAt"] = row_value(accepted, "responded_at")
                         payload["dispatchNearestRadius"] = int(row_value(accepted, "radius_miles") or 0)
                         payload["pickupDistanceMiles"] = float(row_value(accepted, "distance_miles") or 0)
@@ -46970,7 +47574,16 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         payload["routeDeviationMinutes"] = int(row_value(accepted, "route_deviation_minutes") or 0)
                         payload["acceptedDriverName"] = row_value(accepted, "driver_name") or "Driver"
                         payload["acceptedDriverRideId"] = row_value(accepted, "driver_ride_public_id")
-                        if str(payload["dispatchStatus"]).upper() in {"ARRIVED", "IN_PROGRESS"}:
+                        payload["matchedRouteOrigin"] = row_value(accepted, "driver_route_origin") or ""
+                        payload["matchedRouteOriginLat"] = float(row_value(accepted, "driver_route_origin_lat") or 0) or None
+                        payload["matchedRouteOriginLng"] = float(row_value(accepted, "driver_route_origin_lng") or 0) or None
+                        payload["matchedRouteDestination"] = row_value(accepted, "driver_route_destination") or ""
+                        payload["matchedRouteDestinationLat"] = float(row_value(accepted, "driver_route_destination_lat") or 0) or None
+                        payload["matchedRouteDestinationLng"] = float(row_value(accepted, "driver_route_destination_lng") or 0) or None
+                        # Once a driver accepts, the rider needs the listed
+                        # plate to identify the vehicle at pickup. It is not
+                        # deferred until arrival.
+                        if str(payload["dispatchStatus"]).upper() in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
                             payload["acceptedVehicleState"] = clean_text_value(row_value(accepted, "driver_license_state"), 12)
                             payload["acceptedVehiclePlate"] = clean_text_value(row_value(accepted, "driver_license_plate"), 24)
                             payload["acceptedVehicleNumber"] = " ".join(
@@ -46981,6 +47594,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                             )
                         payload["ownerUserId"] = driver_user_id
                         payload["ownerName"] = row_value(accepted, "driver_name") or "Driver"
+                        payload["ownerPhotoUrl"] = row_value(accepted, "driver_photo") or ""
                         payload["ownerRatingSummary"] = owner_ratings.get(driver_user_id, {"average": 0, "count": 0, "label": "New member"})
                         if str(payload["dispatchStatus"]).upper() in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "COMPLETED"}:
                             payload["pickupPin"] = ride_pickup_pin(str(payload.get("id") or ""), driver_user_id)
@@ -47009,7 +47623,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     or str(row_value(row, "matched_driver_status") or "").upper() != "ACTIVE"
                 ):
                     continue
-                if dispatch_status not in {"PENDING", "ACCEPTED", "EN_ROUTE", "ARRIVED"}:
+                if dispatch_status not in {"PENDING", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
                     continue
                 if public_id in seen:
                     continue
@@ -47017,6 +47631,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     seen.add(public_id)
                 payload["activityRole"] = "DRIVER_NOTIFICATION"
                 payload["dispatchStatus"] = dispatch_status
+                payload["dispatchPhase"] = str(row_value(row, "dispatch_phase") or "PICKUP").upper()
+                payload["dispatchStopOrder"] = int(row_value(row, "dispatch_stop_order") or 0)
+                payload["dispatchDropoffOrder"] = int(row_value(row, "dispatch_dropoff_order") or 0)
                 payload["dispatchNearestRadius"] = int(row_value(row, "dispatch_nearest_radius") or 0)
                 payload["pickupDistanceMiles"] = float(row_value(row, "dispatch_distance_miles") or 0)
                 payload["distanceMiles"] = float(row_value(row, "dispatch_distance_miles") or 0)
@@ -47409,7 +48026,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         with db() as con:
             dispatch = con.execute(
                 """
-                SELECT notifications.id, notifications.status
+                SELECT notifications.id, notifications.status, notifications.journey_phase, notifications.driver_ride_post_id
                 FROM ride_dispatch_notifications notifications
                 JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
                 WHERE requests.public_id = ? AND notifications.driver_user_id = ?
@@ -47421,22 +48038,197 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "This ride is not assigned to your driver account."}, 403)
                 return
             status = str(row_value(dispatch, "status") or "").upper()
-            if status not in {"ACCEPTED", "EN_ROUTE", "ARRIVED"}:
+            if status not in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
                 self.send_json({"ok": False, "error": "Live location is available only during an accepted active trip."}, 409)
                 return
+            # One driver position belongs to the driver's offered route, not
+            # to just the rider whose card happened to be open. Propagate it
+            # to every active confirmed passenger so each rider can track the
+            # same driver while their agreed pickup point remains fixed.
             con.execute(
                 """
                 UPDATE ride_dispatch_notifications
                 SET driver_lat = ?, driver_lng = ?, driver_location_updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
+                WHERE driver_user_id = ?
+                  AND driver_ride_post_id = ?
+                  AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
                 """,
-                (latitude, longitude, int(row_value(dispatch, "id") or 0)),
+                (latitude, longitude, user_id, int(row_value(dispatch, "driver_ride_post_id") or 0)),
             )
+            # The driver may be reporting from the previous pickup after it
+            # has been marked IN_PROGRESS.  Find the one rider who is
+            # currently en route rather than tying ETA alerts to that stale
+            # request.  This keeps pickup 2, 3, ... notifications aligned
+            # with the active fixed pickup in the sequence.
+            active_en_route_dispatches = [
+                (int(row_value(row, "id") or 0), str(row_value(row, "journey_phase") or "PICKUP").upper())
+                for row in con.execute(
+                    """
+                    SELECT id, journey_phase
+                    FROM ride_dispatch_notifications
+                    WHERE driver_user_id = ?
+                      AND driver_ride_post_id = ?
+                      AND status = 'EN_ROUTE'
+                    """,
+                    (user_id, int(row_value(dispatch, "driver_ride_post_id") or 0)),
+                ).fetchall()
+                if int(row_value(row, "id") or 0) > 0
+            ]
         # Road ETA is only meaningful after the driver actively begins the
-        # trip. This queues, at most, the 10- and 5-minute milestones.
-        if status == "EN_ROUTE":
-            notify_ride_driver_proximity(int(row_value(dispatch, "id") or 0), latitude, longitude)
+        # trip. This queues, at most, the 10- and 5-minute milestones for
+        # the one pickup currently being approached.
+        for dispatch_id, journey_phase in active_en_route_dispatches:
+            if journey_phase != "DROPOFF":
+                notify_ride_driver_proximity(dispatch_id, latitude, longitude)
+            notify_driver_arrival_check(dispatch_id, latitude, longitude)
         self.send_json({"ok": True, "location": {"latitude": latitude, "longitude": longitude, "status": status}})
+
+    def api_mobile_ride_pickup_sequence(self, parsed: urllib.parse.ParseResult) -> None:
+        """Return the driver's next fixed pickup points in route-aware order.
+
+        This intentionally never reads a rider's live location.  A rider's
+        origin stored with their confirmed request is the agreed pickup point.
+        The sequence is recalculated from the driver's latest shared position
+        only while there is no pickup already in progress.
+        """
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "login_required": True, "error": "Login is required to view pickup order."}, 401)
+            return
+        query = urllib.parse.parse_qs(parsed.query)
+        ride_public_id = clean_text_value((query.get("rideId") or query.get("ride_id") or [""])[0], 40)
+        user_id = int(row_value(user, "id") or 0)
+        with db() as con:
+            current = con.execute(
+                """
+                SELECT notifications.driver_ride_post_id, offers.origin_lat AS offer_origin_lat,
+                       offers.origin_lng AS offer_origin_lng
+                FROM ride_dispatch_notifications notifications
+                JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
+                JOIN ride_posts offers ON offers.id = notifications.driver_ride_post_id
+                WHERE requests.public_id = ? AND notifications.driver_user_id = ?
+                LIMIT 1
+                """,
+                (ride_public_id, user_id),
+            ).fetchone()
+            if not current:
+                self.send_json({"ok": False, "error": "Pickup order is available only to the assigned driver."}, 403)
+                return
+            offer_id = int(row_value(current, "driver_ride_post_id") or 0)
+            rows = con.execute(
+                """
+                SELECT notifications.id AS dispatch_id, notifications.status, notifications.stop_order,
+                       notifications.driver_lat, notifications.driver_lng,
+                       notifications.driver_location_updated_at,
+                       requests.public_id AS ride_public_id,
+                       requests.origin_label, requests.origin_lat, requests.origin_lng,
+                       requests.seats, users.name AS rider_name
+                FROM ride_dispatch_notifications notifications
+                JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
+                JOIN users ON users.id = requests.user_id
+                WHERE notifications.driver_user_id = ? AND notifications.driver_ride_post_id = ?
+                  AND notifications.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
+                  AND COALESCE(notifications.journey_phase, 'PICKUP') = 'PICKUP'
+                ORDER BY CASE notifications.status
+                    WHEN 'ARRIVED' THEN 0 WHEN 'EN_ROUTE' THEN 1 WHEN 'ACCEPTED' THEN 2 ELSE 3 END,
+                    COALESCE(notifications.responded_at, notifications.notified_at), notifications.id
+                """,
+                (user_id, offer_id),
+            ).fetchall()
+
+        live_row = next((row for row in rows if valid_ride_coordinate_pair(row_value(row, "driver_lat"), row_value(row, "driver_lng"))), None)
+        start = {
+            "lat": float(row_value(live_row, "driver_lat") or row_value(current, "offer_origin_lat") or 0),
+            "lng": float(row_value(live_row, "driver_lng") or row_value(current, "offer_origin_lng") or 0),
+        }
+        waiting = [row for row in rows if str(row_value(row, "status") or "").upper() in {"ARRIVED", "EN_ROUTE", "ACCEPTED"} and valid_ride_coordinate_pair(row_value(row, "origin_lat"), row_value(row, "origin_lng"))]
+        ordered: list[tuple[sqlite3.Row, float | None, int | None]] = []
+        # State transitions persist stop_order.  Prefer it over a fresh
+        # calculation so the driver, every rider, and the navigation handoff
+        # all see the same plan.  Old pre-migration records still use the
+        # deterministic fallback below.
+        has_persisted_plan = any(int(row_value(row, "stop_order") or 0) > 0 for row in waiting)
+        if has_persisted_plan:
+            waiting.sort(key=lambda row: (
+                int(row_value(row, "stop_order") or 999999),
+                str(row_value(row, "ride_public_id") or ""),
+            ))
+            for row in waiting:
+                route = road_route_totals([
+                    start,
+                    {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))},
+                ])
+                ordered.append((row, route[0] if route else None, route[1] if route else None))
+                start = {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}
+            waiting = []
+        # Never reshuffle a rider the driver has already started toward or has
+        # reached. That makes the displayed order dependable for everyone.
+        locked = next((row for row in waiting if str(row_value(row, "status") or "").upper() in {"ARRIVED", "EN_ROUTE"}), None)
+        if locked:
+            route = road_route_totals([start, {"lat": float(row_value(locked, "origin_lat")), "lng": float(row_value(locked, "origin_lng"))}])
+            ordered.append((locked, route[0] if route else None, route[1] if route else None))
+            start = {"lat": float(row_value(locked, "origin_lat")), "lng": float(row_value(locked, "origin_lng"))}
+            waiting = [row for row in waiting if int(row_value(row, "dispatch_id") or 0) != int(row_value(locked, "dispatch_id") or 0)]
+        # Small, deterministic greedy pass. All candidates were already
+        # route-compatible at booking time; this just minimizes the next road
+        # leg and avoids a driver deciding on the fly.
+        while waiting:
+            choices: list[tuple[sqlite3.Row, float | None, int | None]] = []
+            for row in waiting:
+                route = road_route_totals([start, {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}])
+                choices.append((row, route[0] if route else None, route[1] if route else None))
+            choices.sort(key=lambda item: (item[2] is None, item[2] if item[2] is not None else 10**9, str(row_value(item[0], "ride_public_id") or "")))
+            chosen = choices[0]
+            ordered.append(chosen)
+            start = {"lat": float(row_value(chosen[0], "origin_lat")), "lng": float(row_value(chosen[0], "origin_lng"))}
+            chosen_id = int(row_value(chosen[0], "dispatch_id") or 0)
+            waiting = [row for row in waiting if int(row_value(row, "dispatch_id") or 0) != chosen_id]
+
+        elapsed = 0
+        pickups: list[dict[str, object]] = []
+        for index, (row, distance, eta) in enumerate(ordered, start=1):
+            elapsed += int(eta or 0)
+            pickups.append({
+                "rideId": str(row_value(row, "ride_public_id") or ""),
+                "order": index,
+                "riderName": clean_text_value(row_value(row, "rider_name"), 100) or "Rider",
+                "pickupLabel": clean_text_value(row_value(row, "origin_label"), 180),
+                "pickupLatitude": float(row_value(row, "origin_lat")),
+                "pickupLongitude": float(row_value(row, "origin_lng")),
+                "status": str(row_value(row, "status") or "ACCEPTED"),
+                "seats": max(1, int(row_value(row, "seats") or 1)),
+                "distanceMiles": round(float(distance), 1) if distance is not None else None,
+                "etaMinutes": elapsed or None,
+            })
+        self.send_json({"ok": True, "pickups": pickups})
+
+    def api_mobile_ride_pickup_contact(self, parsed: urllib.parse.ParseResult) -> None:
+        """Expose a rider phone to their assigned driver only at handoff."""
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "login_required": True, "error": "Login is required to contact this rider."}, 401)
+            return
+        query = urllib.parse.parse_qs(parsed.query)
+        ride_public_id = clean_text_value((query.get("rideId") or query.get("ride_id") or [""])[0], 40)
+        user_id = int(row_value(user, "id") or 0)
+        with db() as con:
+            row = con.execute(
+                """
+                SELECT riders.phone AS rider_phone
+                FROM ride_dispatch_notifications notifications
+                JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
+                JOIN users riders ON riders.id = requests.user_id
+                WHERE requests.public_id = ? AND notifications.driver_user_id = ?
+                  AND notifications.status IN ('ARRIVED', 'IN_PROGRESS')
+                LIMIT 1
+                """,
+                (ride_public_id, user_id),
+            ).fetchone()
+        if not row:
+            self.send_json({"ok": False, "error": "The rider's call contact is available after you arrive at the agreed pickup."}, 403)
+            return
+        phone = canonical_e164_phone(row_value(row, "rider_phone"))
+        self.send_json({"ok": True, "phone": phone})
 
     def api_mobile_ride_driver_location(self, parsed: urllib.parse.ParseResult) -> None:
         user = self.current_user()
@@ -47451,11 +48243,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 """
                 SELECT notifications.*, requests.user_id AS rider_user_id,
                        requests.origin_lat AS rider_origin_lat,
-                       requests.origin_lng AS rider_origin_lng
+                       requests.origin_lng AS rider_origin_lng,
+                       requests.destination_lat AS rider_destination_lat,
+                       requests.destination_lng AS rider_destination_lng
                 FROM ride_dispatch_notifications notifications
                 JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
                 WHERE requests.public_id = ?
-                  AND notifications.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+                  AND notifications.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
                   AND (requests.user_id = ? OR notifications.driver_user_id = ?)
                 ORDER BY datetime(notifications.responded_at) DESC
                 LIMIT 1
@@ -47478,8 +48272,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             age_seconds = max(0, int((datetime.now(timezone.utc) - updated).total_seconds()))
         except ValueError:
             age_seconds = 0
-        rider_latitude = float(row_value(dispatch, "rider_origin_lat") or 0)
-        rider_longitude = float(row_value(dispatch, "rider_origin_lng") or 0)
+        is_dropoff = str(row_value(dispatch, "journey_phase") or "PICKUP").upper() == "DROPOFF"
+        rider_latitude = float(row_value(dispatch, "rider_destination_lat" if is_dropoff else "rider_origin_lat") or 0)
+        rider_longitude = float(row_value(dispatch, "rider_destination_lng" if is_dropoff else "rider_origin_lng") or 0)
         trip: dict[str, object] | None = None
         if valid_ride_coordinate_pair(rider_latitude, rider_longitude):
             trip = live_ride_route_summary(

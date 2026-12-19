@@ -3955,7 +3955,11 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
       clearThreadMessages();
       setHasMoreMessages(false);
       setNextBeforeMessageId(0);
-      setMessageText(`Hi, I am interested in this ride from ${pendingRide.origin} to ${pendingRide.destination}. Is it still available?`);
+      // A ride can be opened from either side of the match.  Do not insert a
+      // rider-style message here: a driver opening an incoming request would
+      // otherwise appear to message themself from the wrong perspective.
+      // Leave the composer empty so the member chooses what to say.
+      setMessageText("");
       let cancelled = false;
       setThreadLoading(false);
       void openChatForRide(pendingRide.id)

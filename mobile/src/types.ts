@@ -430,6 +430,16 @@ export type RidePost = {
   createdAt: string;
   activityRole?: "MINE" | "DRIVER_NOTIFICATION";
   dispatchStatus?: string;
+  /** Operational stop: pickup, onboard, or a fixed rider drop-off. */
+  dispatchPhase?: "PICKUP" | "ONBOARD" | "DROPOFF" | string;
+  dispatchStopOrder?: number;
+  /** Persisted destination position in the driver's multi-stop itinerary. */
+  dispatchDropoffOrder?: number;
+  /** Present only on the final completed drop-off response. */
+  tripCompleted?: boolean;
+  tripPassengerCount?: number;
+  /** Agreed rider contributions; FairFares does not process this payment. */
+  tripExpectedContribution?: number;
   dispatchNotifiedCount?: number;
   dispatchNearestRadius?: number;
   dispatchNotifiedAt?: string;

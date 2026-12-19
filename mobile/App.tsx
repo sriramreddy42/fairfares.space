@@ -1394,7 +1394,7 @@ function FairFaresApp() {
       setSelectedNeed("ride_offer");
       setActiveTab("housing");
       setRideOwnerOpenToken((value) => value + 1);
-    } else if (type === "CARPOOL_STATUS" || type === "CARPOOL_ETA" || type === "CARPOOL_RATING" || type === "CARPOOL_INSTANT_BOOKING") {
+    } else if (type === "CARPOOL_STATUS" || type === "CARPOOL_ETA" || type === "CARPOOL_DRIVER_ARRIVAL_CHECK" || type === "CARPOOL_RATING" || type === "CARPOOL_INSTANT_BOOKING") {
       // Status and rating notifications describe an existing trip. Activity
       // is the canonical timeline for accepted, en-route, arrived, completed,
       // cancelled, and review-ready rides.

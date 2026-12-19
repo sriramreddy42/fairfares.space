@@ -39,6 +39,7 @@ type RiderDriverLocation = {
   ageSeconds?: number;
   etaMinutes?: number | null;
   distanceMiles?: number | null;
+  source?: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE";
 };
 
 // Tabs are intentionally mounted on demand in App.tsx. Keep the latest
@@ -142,7 +143,7 @@ function statusCopy(ride: RidePost) {
 
 function driverTripStatusCopy(ride: RidePost) {
   const status = (ride.dispatchStatus || ride.status || "ACTIVE").toUpperCase();
-  if (status === "ACCEPTED") return "Rider confirmed";
+  if (status === "ACCEPTED") return "Booking confirmed";
   if (status === "EN_ROUTE") return "Trip active · Location sharing";
   if (status === "ARRIVED") return "Arrival sent to rider";
   if (status === "IN_PROGRESS") return "Ride in progress";
@@ -417,7 +418,8 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
             longitude: response.location?.longitude,
             ageSeconds: response.location?.ageSeconds,
             etaMinutes: response.trip?.etaMinutes,
-            distanceMiles: response.trip?.distanceMiles
+            distanceMiles: response.trip?.distanceMiles,
+            source: response.trip?.source
           }] as const;
         } catch {
           return [ride.id, { available: false }] as const;
@@ -714,12 +716,15 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     if (isIncomingRiderRequest(ride) || (ride.dispatchStatus || "").toUpperCase() !== "EN_ROUTE") return null;
     const location = riderDriverLocations[ride.id];
     const hasDriverPosition = Boolean(location?.available && Number.isFinite(location.latitude) && Number.isFinite(location.longitude));
-    const hasPickupPosition = Number.isFinite(ride.originLat) && Number.isFinite(ride.originLng);
-    const eta = location?.etaMinutes
+    // A driver coordinate is only a live position for a short period. Once
+    // the driver has stopped sharing (for example after switching accounts on
+    // one simulator), never continue to show the old route ETA as current.
+    const locationIsFresh = Boolean(location?.ageSeconds !== undefined && location.ageSeconds <= 5 * 60);
+    const eta = locationIsFresh && location?.etaMinutes
       ? `Driver is ${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} mins`} away`
-      : location?.distanceMiles !== null && location?.distanceMiles !== undefined
+      : locationIsFresh && location?.distanceMiles !== null && location?.distanceMiles !== undefined
         ? `${formatRideDistance(location.distanceMiles, ride)} away`
-        : "Live location shared";
+        : locationIsFresh ? "Live location shared" : "Last shared location";
     const updated = location?.ageSeconds === undefined
       ? "Waiting for the driver to start sharing"
       : location.ageSeconds < 15 ? "Updated just now" : `Updated ${Math.max(1, Math.round(location.ageSeconds / 60))} min ago`;
@@ -730,29 +735,31 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
             <Text style={styles.driverLiveTitle}>● Driver location</Text>
             <Text style={styles.driverLiveMeta}>{hasDriverPosition ? eta : updated}</Text>
           </View>
-          <TouchableOpacity onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel={hasDriverPosition ? "Open driver's live location in Maps" : "Refresh driver location"}>
-            <Text style={styles.driverLiveOpen}>{hasDriverPosition ? "Open map ↗" : "Refresh"}</Text>
+          <TouchableOpacity onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel={hasDriverPosition ? "Open driver's location in Maps" : "Refresh driver location"}>
+            <Text style={styles.driverLiveOpen}>{hasDriverPosition ? (locationIsFresh ? "Open map ↗" : "Last map ↗") : "Refresh"}</Text>
           </TouchableOpacity>
         </View>
-        {Platform.OS === "ios" && hasDriverPosition && hasPickupPosition ? (
-          <TouchableOpacity style={styles.driverLiveMap} onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel="Open driver's live location in Maps">
-            <EmbeddedRideMap
-              origin={{ latitude: Number(ride.originLat), longitude: Number(ride.originLng) }}
-              destination={{ latitude: Number(location!.latitude), longitude: Number(location!.longitude) }}
-              originLabel="Pickup"
-              destinationLabel="Driver"
-            />
-            <View style={styles.driverLiveMapCaption}><Text style={styles.driverLiveMapCaptionText}>{updated}</Text></View>
-          </TouchableOpacity>
-        ) : null}
+        {hasDriverPosition && !locationIsFresh ? <Text style={styles.driverLiveStaleCopy}>The driver has not shared an update recently. We’ll refresh this card when sharing resumes.</Text> : null}
       </View>
     );
+  }
+
+  function riderTripStatusLabel(ride: RidePost) {
+    if (isIncomingRiderRequest(ride) || (ride.dispatchStatus || "").toUpperCase() !== "EN_ROUTE") return statusCopy(ride);
+    const location = riderDriverLocations[ride.id];
+    if (location?.ageSeconds !== undefined && location.ageSeconds > 5 * 60) return "Driver update paused";
+    // Never turn the original match/detour distance into a live ETA. Only a
+    // fresh road-provider response is allowed to say how many minutes away.
+    if (location?.ageSeconds !== undefined && location.ageSeconds <= 5 * 60
+      && location.etaMinutes && location.source !== "STRAIGHT_LINE") {
+      return `${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} min`} away · Driver on the way`;
+    }
+    return "Driver on the way";
   }
 
   function renderArrivedDriverMap(ride: RidePost) {
     const location = riderDriverLocations[ride.id];
     const hasDriverPosition = Boolean(location?.available && Number.isFinite(location.latitude) && Number.isFinite(location.longitude));
-    const hasPickupPosition = Number.isFinite(ride.originLat) && Number.isFinite(ride.originLng);
     const ageMinutes = location?.ageSeconds === undefined ? null : Math.max(1, Math.round(location.ageSeconds / 60));
     const updateLabel = location?.ageSeconds === undefined
       ? "Waiting for driver location"
@@ -761,24 +768,6 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     // ETA or an actively moving driver. Keep the full map for a recent share
     // and collapse older positions into a clear, compact action.
     const locationIsFresh = Boolean(location?.ageSeconds !== undefined && location.ageSeconds <= 5 * 60);
-    if (Platform.OS === "ios" && hasDriverPosition && hasPickupPosition && locationIsFresh) {
-      return (
-        <View style={styles.arrivedMapSection}>
-          <View style={styles.arrivedSectionHeader}>
-            <Text style={styles.arrivedSectionTitle}>Driver location</Text>
-            <Text style={styles.arrivedSectionMeta}>{updateLabel}</Text>
-          </View>
-          <TouchableOpacity style={styles.arrivedDriverMap} onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel="Open driver's current location in Maps">
-            <EmbeddedRideMap
-              origin={{ latitude: Number(ride.originLat), longitude: Number(ride.originLng) }}
-              destination={{ latitude: Number(location!.latitude), longitude: Number(location!.longitude) }}
-              originLabel="Pickup"
-              destinationLabel="Driver"
-            />
-          </TouchableOpacity>
-        </View>
-      );
-    }
     return (
       <TouchableOpacity style={styles.arrivedDriverMapFallback} onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel="Open driver's last shared location in Maps">
         <View>
@@ -831,7 +820,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
         {upcomingRides.map((ride) => (
           <View key={`ride-${ride.activityRole || "trip"}-${ride.id}`} style={[styles.rideCard, { width: upcomingCardWidth }]}>
             <View style={styles.roleRow}>
-              <Text style={styles.roleBadge}>{isIncomingRiderRequest(ride) ? driverTripStatusCopy(ride) : statusCopy(ride)}</Text>
+              <Text style={styles.roleBadge}>{isIncomingRiderRequest(ride) ? driverTripStatusCopy(ride) : riderTripStatusLabel(ride)}</Text>
               <Text style={styles.cardMeta}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text>
             </View>
             <Text style={styles.cardTitle}>{rideActionLabel(ride)}</Text>
@@ -863,23 +852,34 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
                 </View>
               </View>
             ) : null}
-            <View style={styles.actionRow}>
+            <View style={styles.primaryRideActionRow}>
               {isIncomingRiderRequest(ride) && (ride.dispatchStatus || "").toUpperCase() === "ACCEPTED" ? (
-                <TouchableOpacity style={styles.acceptPill} onPress={() => handleRequestDecision(ride, "EN_ROUTE")} disabled={rideActionBusyId === ride.id}>
-                  <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Start trip"}</Text>
+                <TouchableOpacity style={styles.ridePrimaryAction} onPress={() => handleRequestDecision(ride, "EN_ROUTE")} disabled={rideActionBusyId === ride.id}>
+                  <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Start to pickup"}</Text>
                 </TouchableOpacity>
               ) : null}
               {isIncomingRiderRequest(ride) && (ride.dispatchStatus || "").toUpperCase() === "EN_ROUTE" ? (
-                <TouchableOpacity style={styles.acceptPill} onPress={() => handleRequestDecision(ride, "ARRIVED")} disabled={rideActionBusyId === ride.id}>
+                <TouchableOpacity style={styles.ridePrimaryAction} onPress={() => handleRequestDecision(ride, "ARRIVED")} disabled={rideActionBusyId === ride.id}>
                   <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "I've arrived"}</Text>
                 </TouchableOpacity>
               ) : null}
               {isIncomingRiderRequest(ride) && ["ARRIVED", "IN_PROGRESS"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) ? (
-                <TouchableOpacity style={styles.acceptPill} onPress={() => handleRequestDecision(ride, "COMPLETED")} disabled={rideActionBusyId === ride.id}>
+                <TouchableOpacity style={styles.ridePrimaryAction} onPress={() => handleRequestDecision(ride, "COMPLETED")} disabled={rideActionBusyId === ride.id}>
                   <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Complete trip"}</Text>
                 </TouchableOpacity>
               ) : null}
-              {isIncomingRiderRequest(ride) && (ride.dispatchStatus || ride.status || "").toUpperCase() === "ARRIVED" ? (
+              {["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) ? (
+                <TouchableOpacity
+                  style={styles.rideCancelAction}
+                  onPress={() => confirmRideCancellation(ride, !isIncomingRiderRequest(ride))}
+                  disabled={rideActionBusyId === ride.id}
+                >
+                  <Text style={styles.requestActionText}>Cancel ride</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            {isIncomingRiderRequest(ride) && (ride.dispatchStatus || ride.status || "").toUpperCase() === "ARRIVED" ? (
+              <View style={styles.rideDangerActionRow}>
                 <TouchableOpacity
                   style={styles.declinePill}
                   onPress={() => Alert.alert(
@@ -894,8 +894,10 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
                 >
                   <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Rider did not arrive"}</Text>
                 </TouchableOpacity>
-              ) : null}
-              {!isIncomingRiderRequest(ride) && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) && ride.canReportDriverNoShow === true ? (
+              </View>
+            ) : null}
+            {!isIncomingRiderRequest(ride) && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) && ride.canReportDriverNoShow === true ? (
+              <View style={styles.rideDangerActionRow}>
                 <TouchableOpacity
                   style={styles.declinePill}
                   onPress={() => Alert.alert(
@@ -910,33 +912,26 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
                 >
                   <Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Driver did not arrive"}</Text>
                 </TouchableOpacity>
-              ) : null}
-              {["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) ? (
-                <TouchableOpacity
-                  style={styles.secondaryPill}
-                  onPress={() => confirmRideCancellation(ride, !isIncomingRiderRequest(ride))}
-                  disabled={rideActionBusyId === ride.id}
-                >
-                  <Text style={styles.secondaryPillText}>Cancel ride</Text>
-                </TouchableOpacity>
-              ) : null}
-              <TouchableOpacity style={styles.secondaryPill} onPress={() => handleRideChat(ride)}>
+              </View>
+            ) : null}
+            <View style={styles.rideUtilityRow}>
+              <TouchableOpacity style={styles.rideUtilityButton} onPress={() => handleRideChat(ride)}>
                 <Text style={styles.secondaryPillText}>Chitthi</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.secondaryPill} onPress={() => void openRideRoute(ride)}>
+              <TouchableOpacity style={styles.rideUtilityButton} onPress={() => void openRideRoute(ride)}>
                 <Text style={styles.secondaryPillText}>View route</Text>
               </TouchableOpacity>
               {isIncomingRiderRequest(ride) && (ride.dispatchStatus || "").toUpperCase() === "EN_ROUTE" ? (
-                <TouchableOpacity style={styles.secondaryPill} onPress={() => void openRiderPickupRoute(ride)}>
+                <TouchableOpacity style={styles.rideUtilityButton} onPress={() => void openRiderPickupRoute(ride)}>
                   <Text style={styles.secondaryPillText}>Navigate pickup</Text>
                 </TouchableOpacity>
               ) : null}
               {isIncomingRiderRequest(ride) && ["ARRIVED", "IN_PROGRESS"].includes((ride.dispatchStatus || ride.status || "").toUpperCase()) ? (
-                <TouchableOpacity style={styles.secondaryPill} onPress={() => void openRiderDestinationRoute(ride)}>
+                <TouchableOpacity style={styles.rideUtilityButton} onPress={() => void openRiderDestinationRoute(ride)}>
                   <Text style={styles.secondaryPillText}>Navigate destination</Text>
                 </TouchableOpacity>
               ) : null}
-              <TouchableOpacity style={styles.secondaryPill} onPress={() => void openDriverLocation(ride)} disabled={rideActionBusyId === ride.id}>
+              <TouchableOpacity style={styles.rideUtilityButton} onPress={() => void openDriverLocation(ride)} disabled={rideActionBusyId === ride.id}>
                 <Text style={styles.secondaryPillText}>{isIncomingRiderRequest(ride) ? "Share location" : "Driver location"}</Text>
               </TouchableOpacity>
             </View>
@@ -1259,7 +1254,10 @@ const styles = StyleSheet.create({
   driverLiveTitle: { color: "#82EDB1", fontSize: 13, fontWeight: "900", textTransform: "uppercase", letterSpacing: 0.45 },
   driverLiveMeta: { color: theme.colors.soft, fontSize: 12, fontWeight: "600", marginTop: 3 },
   driverLiveOpen: { color: "#9BEFC0", fontSize: 12, fontWeight: "900", paddingHorizontal: 5, paddingVertical: 5 },
-  driverLiveMap: { height: 132, borderRadius: 11, overflow: "hidden", backgroundColor: "#16231e" },
+  driverLiveStaleCopy: { color: theme.colors.muted, fontSize: 12, lineHeight: 17, fontWeight: "600" },
+  // The rider needs enough map context to recognise the driver's approach;
+  // keep it dominant without turning the upcoming-trip card into a full map.
+  driverLiveMap: { height: 190, borderRadius: 11, overflow: "hidden", backgroundColor: "#16231e" },
   driverLiveMapCaption: { position: "absolute", left: 8, bottom: 8, backgroundColor: "rgba(4,18,12,0.82)", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5 },
   driverLiveMapCaptionText: { color: "#E9FFF2", fontSize: 11, fontWeight: "800" },
   arrivedVehicleCard: { backgroundColor: "rgba(34,197,94,0.14)", borderWidth: 1, borderColor: "rgba(34,197,94,0.48)", borderRadius: 14, paddingHorizontal: 14, paddingVertical: 13, gap: 12 },
@@ -1288,8 +1286,14 @@ const styles = StyleSheet.create({
   metricRow: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing.sm },
   metricPill: { color: theme.colors.text, backgroundColor: theme.colors.panel2, borderRadius: theme.radius.pill, paddingHorizontal: 10, paddingVertical: 7, fontWeight: "700", fontSize: 13, overflow: "hidden" },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing.sm, marginTop: 2 },
+  primaryRideActionRow: { flexDirection: "row", gap: theme.spacing.sm, marginTop: 2 },
+  ridePrimaryAction: { flex: 1, minHeight: 48, alignItems: "center", justifyContent: "center", backgroundColor: "#16a34a", borderRadius: theme.radius.pill, paddingHorizontal: 12, paddingVertical: 10 },
+  rideCancelAction: { flex: 1, minHeight: 48, alignItems: "center", justifyContent: "center", backgroundColor: "#dc2626", borderRadius: theme.radius.pill, paddingHorizontal: 12, paddingVertical: 10 },
+  rideDangerActionRow: { marginTop: theme.spacing.sm },
+  rideUtilityRow: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing.sm, marginTop: theme.spacing.sm },
+  rideUtilityButton: { flexGrow: 1, flexBasis: "30%", minHeight: 44, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(53, 60, 68, 0.9)", borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(255,255,255,0.18)", borderRadius: theme.radius.pill, paddingHorizontal: 8, paddingVertical: 10, shadowColor: "#000", shadowOpacity: 0.28, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 3 },
   secondaryPill: { backgroundColor: theme.colors.panel2, borderRadius: theme.radius.pill, paddingHorizontal: 16, paddingVertical: 10 },
-  secondaryPillText: { color: theme.colors.text, fontWeight: "500", fontSize: 12 },
+  secondaryPillText: { color: theme.colors.text, fontWeight: "500", fontSize: 12, textAlign: "center", alignSelf: "center" },
   ratedPill: { backgroundColor: "rgba(245,166,35,0.15)", borderWidth: 1, borderColor: "rgba(245,166,35,0.45)", borderRadius: theme.radius.pill, paddingHorizontal: 14, paddingVertical: 10 },
   ratedPillText: { color: "#F5B942", fontWeight: "800", fontSize: 12 },
   ratingBackdrop: { flex: 1, backgroundColor: theme.colors.bg },
@@ -1390,7 +1394,7 @@ const styles = StyleSheet.create({
   detailsOutlinePill: { minHeight: 34, borderRadius: theme.radius.pill, borderWidth: 1, borderColor: "rgba(108,125,158,0.52)", paddingHorizontal: 14, justifyContent: "center" },
   acceptPill: { backgroundColor: "#16a34a", borderRadius: theme.radius.pill, paddingHorizontal: 16, paddingVertical: 10 },
   declinePill: { backgroundColor: "#dc2626", borderRadius: theme.radius.pill, paddingHorizontal: 16, paddingVertical: 10 },
-  requestActionText: { color: "#fff", fontWeight: "700" },
+  requestActionText: { color: "#fff", fontWeight: "700", textAlign: "center", alignSelf: "center" },
   roleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: theme.spacing.sm },
   roleBadge: { color: theme.colors.text, backgroundColor: "rgba(59,130,246,0.25)", borderRadius: theme.radius.pill, paddingHorizontal: 10, paddingVertical: 6, overflow: "hidden", fontWeight: "900", fontSize: 12 },
   requestBadge: { alignSelf: "flex-start", color: theme.colors.text, backgroundColor: "rgba(34,197,94,0.25)", borderRadius: theme.radius.pill, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden", fontWeight: "500", fontSize: 10 },

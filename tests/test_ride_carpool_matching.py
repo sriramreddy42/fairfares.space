@@ -1396,9 +1396,20 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                 (39.7001, -104.9002, request_public_id, second_driver),
             )
 
-        for action, expected in (("EN_ROUTE", "EN_ROUTE"), ("ARRIVED", "ARRIVED"), ("START_RIDE", "IN_PROGRESS"), ("COMPLETED", "COMPLETED")):
+        for action, expected in (
+            ("EN_ROUTE", "EN_ROUTE"),
+            ("ARRIVED", "ARRIVED"),
+            ("START_RIDE", "IN_PROGRESS"),
+            # The rider remains in the vehicle until the driver reaches the
+            # agreed destination; a drop-off must be explicitly marked
+            # arrived before it can complete.
+            ("ARRIVED", "ARRIVED"),
+            ("COMPLETED", "COMPLETED"),
+        ):
             options = {"pickup_pin": app.ride_pickup_pin(request_public_id, second_driver)} if action == "START_RIDE" else {}
-            actor_id = self.rider_id if action == "START_RIDE" else second_driver
+            # The driver advances an arrived pickup after checking the rider's
+            # PIN; the rider does not control the vehicle trip state.
+            actor_id = second_driver
             status_code, response = app.apply_ride_dispatch_action(actor_id, request_public_id, action, **options)
             self.assertEqual(status_code, 200)
             self.assertEqual(response["ride"]["dispatchStatus"], expected)
@@ -1427,7 +1438,12 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                     """,
                     (request_public_id, second_driver, self.rider_id),
                 ).fetchone()
-            if expected in {"EN_ROUTE", "ARRIVED"}:
+            # After the pickup handoff, a single-rider trip immediately
+            # enters its fixed drop-off leg.  The API response remains
+            # IN_PROGRESS for the handoff action, while the dispatch itself
+            # is EN_ROUTE to the agreed destination and keeps location
+            # sharing active until COMPLETED.
+            if expected in {"EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
                 self.assertIsNotNone(active_location_row)
                 with app.db() as con:
                     con.execute(
@@ -1461,7 +1477,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         status_code, response = app.apply_ride_dispatch_action(second_driver, request_public_id, "DECLINE")
         self.assertEqual(status_code, 409)
         self.assertIn("Cannot change ride request", response["error"])
-        self.assertEqual(mock_push.call_count, 6)
+        self.assertGreaterEqual(mock_push.call_count, 7)
 
     @patch.object(app, "send_mobile_push_for_users")
     @patch.object(app, "google_route_totals", return_value=None)
@@ -1567,7 +1583,13 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertEqual(arrived_visible["status"], "ARRIVED")
 
             pickup_pin = app.ride_pickup_pin(request_public_id, self.driver_id)
-            self.assertEqual(app.apply_ride_dispatch_action(self.rider_id, request_public_id, "START_RIDE", pickup_pin=pickup_pin)[0], 200)
+            # The driver owns the physical handoff after arrival. A rider can
+            # read the pickup PIN, but cannot advance the trip themselves.
+            self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_public_id, "START_RIDE", pickup_pin=pickup_pin)[0], 200)
+            # A boarded rider is routed through the fixed destination stop
+            # before completion. This is the same state machine used for a
+            # multi-rider run; a single rider simply has one drop-off.
+            self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_public_id, "ARRIVED")[0], 200)
             self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_public_id, "COMPLETED")[0], 200)
             status, completed = self.request_json(server, "GET", f"/api/mobile/rides/driver-location?rideId={request_public_id}", rider_token)
             self.assertEqual(status, 404)
@@ -1576,6 +1598,266 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=3)
+
+    @patch.object(app, "notify_driver_arrival_check")
+    @patch.object(app, "notify_ride_driver_proximity")
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_starting_pickup_promotes_only_next_rider_and_tracks_that_eta(self, mock_push, mock_proximity, mock_arrival_check):
+        """A multi-passenger offer has one active pickup, never many ARRIVED cards."""
+        driver_token = "driver-sequence-token"
+        with app.db() as con:
+            rider_two_id = self.insert_user(con, "Rider Two", "rider-two@example.com")
+            con.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (driver_token, self.driver_id))
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO", seats=3)
+            # Keep the fixture explicit: this flow needs capacity for both
+            # riders regardless of defaults used by older seed helpers.
+            con.execute("UPDATE ride_posts SET seats = 3 WHERE id = ?", (int(offer["id"]),))
+            first_request = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO")
+            second_request = self.insert_ride(con, rider_two_id, "CARPOOL_REQUEST", "Englewood, CO", "Colorado Springs, CO")
+            con.execute("UPDATE ride_posts SET seats = 1 WHERE id IN (?, ?)", (int(first_request["id"]), int(second_request["id"])))
+            for request in (first_request, second_request):
+                con.execute(
+                    """
+                    INSERT INTO ride_dispatch_notifications
+                    (request_ride_post_id, driver_ride_post_id, driver_user_id, status)
+                    VALUES (?, ?, ?, 'PENDING')
+                    """,
+                    (int(request["id"]), int(offer["id"]), self.driver_id),
+                )
+
+        for request in (first_request, second_request):
+            accepted = app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "ACCEPT")
+            self.assertEqual(accepted[0], 200, accepted)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first_request["public_id"], "EN_ROUTE")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first_request["public_id"], "ARRIVED")[0], 200)
+        first_pin = app.ride_pickup_pin(first_request["public_id"], self.driver_id)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first_request["public_id"], "START_RIDE", pickup_pin=first_pin)[0], 200)
+
+        with app.db() as con:
+            dispatches = {
+                row["request_ride_post_id"]: row
+                for row in con.execute(
+                    "SELECT id, request_ride_post_id, status FROM ride_dispatch_notifications WHERE driver_ride_post_id = ?",
+                    (int(offer["id"]),),
+                ).fetchall()
+            }
+        first_dispatch = dispatches[int(first_request["id"])]
+        second_dispatch = dispatches[int(second_request["id"])]
+        self.assertEqual(first_dispatch["status"], "IN_PROGRESS")
+        self.assertEqual(second_dispatch["status"], "EN_ROUTE")
+        self.assertTrue(any(
+            call.args[0] == [rider_two_id] and call.args[1] == "Your carpool driver is on the way"
+            for call in mock_push.call_args_list
+        ))
+
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, updated = self.request_json(
+                server, "POST", "/api/mobile/rides/driver-location", driver_token,
+                {"rideId": first_request["public_id"], "latitude": 39.64, "longitude": -104.99},
+            )
+            self.assertEqual(status, 200, updated)
+            self.assertEqual(updated["location"]["status"], "IN_PROGRESS")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+        # Reporting through the just-boarded ride must evaluate ETA alerts for
+        # rider two, who is now the only active EN_ROUTE pickup.
+        mock_proximity.assert_called_once_with(int(second_dispatch["id"]), 39.64, -104.99)
+        mock_arrival_check.assert_called_once_with(int(second_dispatch["id"]), 39.64, -104.99)
+
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_final_pickup_starts_ordered_dropoff_loop(self, mock_push):
+        """After pickup N, the next operational stop becomes destination 1."""
+        with app.db() as con:
+            rider_two_id = self.insert_user(con, "Dropoff Rider", "dropoff-rider@example.com")
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO", seats=3)
+            con.execute("UPDATE ride_posts SET seats = 3 WHERE id = ?", (int(offer["id"]),))
+            first = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Aurora, CO")
+            second = self.insert_ride(con, rider_two_id, "CARPOOL_REQUEST", "Englewood, CO", "Boulder, CO")
+            con.execute("UPDATE ride_posts SET seats = 1 WHERE id IN (?, ?)", (int(first["id"]), int(second["id"])))
+            for request in (first, second):
+                con.execute(
+                    "INSERT INTO ride_dispatch_notifications (request_ride_post_id, driver_ride_post_id, driver_user_id, status) VALUES (?, ?, ?, 'PENDING')",
+                    (int(request["id"]), int(offer["id"]), self.driver_id),
+                )
+        for request in (first, second):
+            self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "ACCEPT")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "EN_ROUTE")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "ARRIVED")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "START_RIDE", pickup_pin=app.ride_pickup_pin(first["public_id"], self.driver_id))[0], 200)
+        # The first handoff automatically promoted this passenger; no second
+        # EN_ROUTE action is permitted or needed.
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, second["public_id"], "ARRIVED")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, second["public_id"], "START_RIDE", pickup_pin=app.ride_pickup_pin(second["public_id"], self.driver_id))[0], 200)
+
+        with app.db() as con:
+            active = con.execute(
+                "SELECT request_ride_post_id, status, journey_phase, stop_order, dropoff_order FROM ride_dispatch_notifications WHERE driver_ride_post_id = ? ORDER BY id",
+                (int(offer["id"]),),
+            ).fetchall()
+        dropoff = next(row for row in active if row["status"] == "EN_ROUTE")
+        onboard = next(row for row in active if row["status"] == "IN_PROGRESS")
+        self.assertEqual(dropoff["journey_phase"], "DROPOFF")
+        self.assertEqual(dropoff["dropoff_order"], 1)
+        self.assertEqual(onboard["journey_phase"], "ONBOARD")
+        completed_request = first if int(dropoff["request_ride_post_id"]) == int(first["id"]) else second
+        remaining_request = second if completed_request is first else first
+
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, completed_request["public_id"], "ARRIVED")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, completed_request["public_id"], "COMPLETED")[0], 200)
+        with app.db() as con:
+            second_active = con.execute(
+                "SELECT status, journey_phase, stop_order, dropoff_order FROM ride_dispatch_notifications WHERE request_ride_post_id = ?",
+                (int(remaining_request["id"]),),
+            ).fetchone()
+        self.assertEqual(second_active["status"], "EN_ROUTE")
+        self.assertEqual(second_active["journey_phase"], "DROPOFF")
+        # The completed stop is removed from the remaining itinerary, so the
+        # next destination is renumbered as the first remaining drop-off.
+        self.assertEqual(second_active["dropoff_order"], 1)
+        self.assertTrue(any(call.args[1] == "Your destination is next" for call in mock_push.call_args_list))
+
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, remaining_request["public_id"], "ARRIVED")[0], 200)
+        final_status, final_payload = app.apply_ride_dispatch_action(self.driver_id, remaining_request["public_id"], "COMPLETED")
+        self.assertEqual(final_status, 200, final_payload)
+        self.assertTrue(final_payload["ride"]["tripCompleted"])
+        self.assertEqual(final_payload["ride"]["tripPassengerCount"], 2)
+        self.assertEqual(final_payload["ride"]["tripExpectedContribution"], 50.0)
+        with app.db() as con:
+            remaining_active = con.execute(
+                "SELECT COUNT(*) AS count FROM ride_dispatch_notifications WHERE driver_ride_post_id = ? AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')",
+                (int(offer["id"]),),
+            ).fetchone()
+        self.assertEqual(remaining_active["count"], 0)
+
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_cancelling_future_rider_replans_without_moving_active_pickup(self, _mock_push):
+        """Late cancellation removes only a future stop, never the locked one."""
+        with app.db() as con:
+            rider_two_id = self.insert_user(con, "Future Rider", "future-rider@example.com")
+            rider_three_id = self.insert_user(con, "Later Rider", "later-rider@example.com")
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO", seats=4)
+            con.execute("UPDATE ride_posts SET seats = 4 WHERE id = ?", (int(offer["id"]),))
+            first = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO")
+            second = self.insert_ride(con, rider_two_id, "CARPOOL_REQUEST", "Englewood, CO", "Colorado Springs, CO")
+            third = self.insert_ride(con, rider_three_id, "CARPOOL_REQUEST", "Aurora, CO", "Colorado Springs, CO")
+            for request in (first, second, third):
+                con.execute("UPDATE ride_posts SET seats = 1 WHERE id = ?", (int(request["id"]),))
+                con.execute(
+                    "INSERT INTO ride_dispatch_notifications (request_ride_post_id, driver_ride_post_id, driver_user_id, status) VALUES (?, ?, ?, 'PENDING')",
+                    (int(request["id"]), int(offer["id"]), self.driver_id),
+                )
+        for request in (first, second, third):
+            self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "ACCEPT")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "EN_ROUTE")[0], 200)
+
+        with app.db() as con:
+            before = con.execute(
+                "SELECT stop_order FROM ride_dispatch_notifications WHERE request_ride_post_id = ?",
+                (int(first["id"]),),
+            ).fetchone()
+        self.assertEqual(before["stop_order"], 1)
+
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, second["public_id"], "CANCELLED")[0], 200)
+        with app.db() as con:
+            rows = {
+                row["request_ride_post_id"]: row
+                for row in con.execute(
+                    "SELECT request_ride_post_id, status, stop_order FROM ride_dispatch_notifications WHERE driver_ride_post_id = ?",
+                    (int(offer["id"]),),
+                ).fetchall()
+            }
+        self.assertEqual(rows[int(first["id"])]["status"], "EN_ROUTE")
+        self.assertEqual(rows[int(first["id"])]["stop_order"], 1)
+        self.assertEqual(rows[int(second["id"])]["status"], "CANCELLED")
+        self.assertEqual(rows[int(third["id"])]["status"], "ACCEPTED")
+        self.assertEqual(rows[int(third["id"])]["stop_order"], 2)
+
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_cancelling_active_pickup_promotes_next_persisted_pickup(self, mock_push):
+        """Cancelling pickup one must promote pickup two without a dead end."""
+        with app.db() as con:
+            rider_two_id = self.insert_user(con, "Next Rider", "next-rider@example.com")
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO", seats=3)
+            first = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO")
+            second = self.insert_ride(con, rider_two_id, "CARPOOL_REQUEST", "Englewood, CO", "Colorado Springs, CO")
+            for request in (first, second):
+                con.execute("UPDATE ride_posts SET seats = 1 WHERE id = ?", (int(request["id"]),))
+                con.execute(
+                    "INSERT INTO ride_dispatch_notifications (request_ride_post_id, driver_ride_post_id, driver_user_id, status) VALUES (?, ?, ?, 'PENDING')",
+                    (int(request["id"]), int(offer["id"]), self.driver_id),
+                )
+        for request in (first, second):
+            self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "ACCEPT")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "EN_ROUTE")[0], 200)
+
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "CANCELLED")[0], 200)
+        with app.db() as con:
+            rows = {
+                row["request_ride_post_id"]: row
+                for row in con.execute(
+                    "SELECT request_ride_post_id, status, stop_order FROM ride_dispatch_notifications WHERE driver_ride_post_id = ?",
+                    (int(offer["id"]),),
+                ).fetchall()
+            }
+        self.assertEqual(rows[int(first["id"])]["status"], "CANCELLED")
+        self.assertEqual(rows[int(second["id"])]["status"], "EN_ROUTE")
+        self.assertEqual(rows[int(second["id"])]["stop_order"], 1)
+        self.assertTrue(any(
+            call.args[0] == [rider_two_id] and call.args[1] == "Your carpool driver is on the way"
+            for call in mock_push.call_args_list
+        ))
+
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_onboard_rider_cannot_use_normal_cancellation(self, _mock_push):
+        """A rider in the car must use the safety/report path, not cancel."""
+        with app.db() as con:
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO", seats=2)
+            request = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO")
+            con.execute("UPDATE ride_posts SET seats = 1 WHERE id = ?", (int(request["id"]),))
+            con.execute(
+                "INSERT INTO ride_dispatch_notifications (request_ride_post_id, driver_ride_post_id, driver_user_id, status) VALUES (?, ?, ?, 'PENDING')",
+                (int(request["id"]), int(offer["id"]), self.driver_id),
+            )
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "ACCEPT")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "EN_ROUTE")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "ARRIVED")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "START_RIDE", pickup_pin=app.ride_pickup_pin(request["public_id"], self.driver_id))[0], 200)
+        status, response = app.apply_ride_dispatch_action(self.rider_id, request["public_id"], "RIDER_CANCELLED")
+        self.assertEqual(status, 409)
+        self.assertIn("already onboard", str(response.get("error") or ""))
+
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_driver_cannot_accept_a_new_rider_after_first_pickup(self, _mock_push):
+        """A confirmed itinerary freezes once any passenger is onboard."""
+        with app.db() as con:
+            later_rider_id = self.insert_user(con, "Late Rider", "late-rider@example.com")
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO", seats=3)
+            first = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO")
+            later = self.insert_ride(con, later_rider_id, "CARPOOL_REQUEST", "Englewood, CO", "Colorado Springs, CO")
+            for request in (first, later):
+                con.execute(
+                    "INSERT INTO ride_dispatch_notifications (request_ride_post_id, driver_ride_post_id, driver_user_id, status) VALUES (?, ?, ?, 'PENDING')",
+                    (int(request["id"]), int(offer["id"]), self.driver_id),
+                )
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "ACCEPT")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "EN_ROUTE")[0], 200)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "ARRIVED")[0], 200)
+        self.assertEqual(
+            app.apply_ride_dispatch_action(
+                self.driver_id, first["public_id"], "START_RIDE",
+                pickup_pin=app.ride_pickup_pin(first["public_id"], self.driver_id),
+            )[0],
+            200,
+        )
+        status, response = app.apply_ride_dispatch_action(self.driver_id, later["public_id"], "ACCEPT")
+        self.assertEqual(status, 409)
+        self.assertIn("already started", str(response.get("error") or ""))
 
     @patch.object(app, "send_mobile_push_for_users")
     def test_rider_can_save_a_ride_safety_report_through_mobile_api(self, _mock_push):

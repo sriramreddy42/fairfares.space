@@ -988,6 +988,10 @@ export async function respondToRideDispatch(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rideId, action, reason: options.reason, pickupPin: options.pickupPin })
   });
+  // A dispatch action changes both the driver's and rider's active trip.
+  // Never let the short activity cache rehydrate a just-updated card with an
+  // earlier state after returning from Ask or Activity.
+  activityReadCache.delete("rides");
   return payload.ride;
 }
 
@@ -1015,6 +1019,31 @@ export async function getRideDriverLocation(rideId: string) {
     location?: { latitude: number; longitude: number; updatedAt: string; ageSeconds: number };
     trip?: { distanceMiles: number; etaMinutes: number | null; source: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE" } | null;
   }>(`/api/mobile/rides/driver-location?rideId=${encodeURIComponent(rideId)}`);
+}
+
+export type RidePickupSequenceItem = {
+  rideId: string;
+  order: number;
+  riderName: string;
+  pickupLabel: string;
+  pickupLatitude: number;
+  pickupLongitude: number;
+  status: "ACCEPTED" | "EN_ROUTE" | "ARRIVED";
+  seats: number;
+  distanceMiles: number | null;
+  etaMinutes: number | null;
+};
+
+export async function getRidePickupSequence(rideId: string) {
+  return request<{ ok: boolean; pickups: RidePickupSequenceItem[] }>(
+    `/api/mobile/rides/pickup-sequence?rideId=${encodeURIComponent(rideId)}`
+  );
+}
+
+export async function getRidePickupContact(rideId: string) {
+  return request<{ ok: boolean; phone: string }>(
+    `/api/mobile/rides/pickup-contact?rideId=${encodeURIComponent(rideId)}`
+  );
 }
 
 export async function rateCompletedRide(rideId: string, score: number, comment = "", tags: string[] = []) {
