@@ -969,11 +969,16 @@ export async function updateMobileRide(rideId: string, input: RideInput) {
 }
 
 export async function deleteMobileRide(rideId: string) {
-  return request<{ ok: boolean; deletedRideId?: string; alreadyDeleted?: boolean }>("/api/mobile/rides/delete", {
+  const payload = await request<{ ok: boolean; deletedRideId?: string; alreadyDeleted?: boolean }>("/api/mobile/rides/delete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rideId })
   });
+  // The activity screen is cached briefly to make navigation feel instant.
+  // A deletion is a terminal state change, so never allow a cached owner
+  // activity response to put the deleted route back on screen.
+  activityReadCache.delete("rides");
+  return payload;
 }
 
 export type RideDispatchAction = "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "START_RIDE" | "COMPLETED" | "CANCELLED" | "RIDER_CANCELLED" | "RIDER_NO_SHOW" | "DRIVER_NO_SHOW";

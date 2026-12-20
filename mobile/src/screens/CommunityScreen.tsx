@@ -3941,6 +3941,15 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const activeRideMapDestination = activeAskRideIsDriver
     ? activeRideRemainingStops[activeRideRemainingStops.length - 1] || activeRidePickup
     : activeRidePickup;
+  // A rider must never see a full static route card made from the driver's
+  // historical start point. Until the driver shares a real coordinate, show
+  // a compact waiting state instead. It prevents the feed from looking stuck
+  // on a blank map and accurately communicates what is missing.
+  const activeRideCanRenderMap = Boolean(
+    activeRideMapOrigin
+    && activeRideMapDestination
+    && (activeAskRideIsDriver || hasActiveRideDriverLocation)
+  );
   const activeRidePickupWaypoints = useMemo(() => {
     if (!activeAskRideIsDriver) return [];
     const stops = activeRideRemainingStops.slice(0, -1);
@@ -4292,8 +4301,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       <View style={styles.popularTopicsSection}><View style={styles.sectionRow}><Text style={[styles.sectionTitle, isLight && styles.textPrimaryLight]}>{t("popularTopics")}</Text><TouchableOpacity onPress={() => { setSelectedGroup(""); setCategory("ALL"); }}><Text style={styles.manageLink}>{t("viewAll")}  ›</Text></TouchableOpacity></View><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.topicGrid, styles.topicGridOffset]}>{popularTopics.map((item) => { const topicTitle = item.value === "HOUSING" ? t("housing") : item.value === "RIDES" ? t("carpool") : t("carRental"); const topicSubtitle = item.value === "HOUSING" ? t("askOrShare") : item.value === "RIDES" ? t("findOrOffer") : t("findCar"); return <TactilePressable accessibilityRole="button" accessibilityLabel={`${topicTitle}. ${topicSubtitle}`} key={item.value} pressScale={0.94} style={[styles.topicCard, styles.topicCardHorizontal, isLight && styles.topicCardLight, !isLight && styles.topicCardDark, category === item.value && styles.topicSelected]} onPress={() => { if (item.value === "HOUSING") { onOpenHousing(); return; } if (item.value === "RIDES") { onOpenRides(); return; } if (item.value === "RENTALS") { onOpenRentalCars(); return; } }}><View style={[styles.topicInlineLabel, styles.topicInlineLabelHorizontal]}><Text style={[styles.topicInlineIcon, styles.topicInlineIconHorizontal, { fontSize: topicIconSize, lineHeight: topicIconSize + 4 }]}>{item.value === "HOUSING" ? "🏠" : item.value === "RIDES" ? "🚙" : "🚕"}</Text><Text style={[styles.topicTitle, styles.topicTitleHorizontal, { fontSize: topicLabelSize }, category === item.value && styles.topicTitleSelected]} numberOfLines={1}>{topicTitle}</Text></View></TactilePressable>; })}</ScrollView></View>
       <View style={[styles.feedControls, styles.feedControlsCompact, isLight && styles.feedControlsLight]}><TouchableOpacity style={[styles.feedLocationButton, styles.feedLocationButtonCompact]} onPress={() => { setCityDraft(groupSuggestionCity); setCityPickerOpen(true); }} accessibilityRole="button" accessibilityLabel={groupSuggestionCity ? t("changeFeedCity", { city: groupSuggestionCity }) : t("useCurrentLocation")}><View><Text style={[styles.relevanceTitle, styles.relevanceTitleCompact, isLight && styles.textPrimaryLight]}>{groupSuggestionCity ? groupSuggestionCity.split(",", 1)[0] : t("chooseLocation")} <Text style={styles.cityChevron}>⌄</Text></Text><Text style={[styles.relevanceSubtitle, isLight && styles.textSecondaryLight]}>{category !== "ALL" ? categoryLabels[category] : locationResolving && !groupSuggestionCity ? t("findingCurrentCity") : groupSuggestionCity ? t("localPosts") : t("useCurrentLocation")}</Text></View></TouchableOpacity><TouchableOpacity style={[styles.languageQuickToggle, isLight && styles.languageQuickToggleLight]} onPress={() => setLanguage(language === "en" ? "te" : "en")} accessibilityRole="button" accessibilityLabel={language === "en" ? t("switchToTelugu") : t("switchToEnglish")}><Text style={styles.languageQuickToggleText}>{language === "en" ? "తె" : "EN"}</Text></TouchableOpacity></View>
       {activeAskRide ? <View style={styles.activeRideAskCompact} accessibilityLabel={`Active trip. ${activeRideStatusText}`}>
-        {activeRideMapOrigin && activeRideMapDestination ? <View style={styles.activeRideAskMapShell}><TouchableOpacity style={styles.activeRideAskMap} onPress={openActiveRideMap} activeOpacity={0.9} accessibilityRole="button" accessibilityLabel={activeAskRideIsDriver ? "Open pickup route in Maps" : "Open your pickup map in Maps"}>
-          <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={activeRideMapOrigin} destination={activeRideMapDestination} originLabel={activeAskRideIsDriver ? "Driver" : hasActiveRideDriverLocation ? "Driver" : "Driver start"} destinationLabel={activeAskRideIsDriver ? "Route destination" : "Your pickup"} waypoints={activeRidePickupWaypoints} tight interactive={false} />
+        {activeRideCanRenderMap ? <View style={styles.activeRideAskMapShell}><TouchableOpacity style={styles.activeRideAskMap} onPress={openActiveRideMap} activeOpacity={0.9} accessibilityRole="button" accessibilityLabel={activeAskRideIsDriver ? "Open pickup route in Maps" : "Open your pickup map in Maps"}>
+          <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={activeRideMapOrigin!} destination={activeRideMapDestination!} originLabel={activeAskRideIsDriver ? "Driver" : hasActiveRideDriverLocation ? "Driver" : "Driver start"} destinationLabel={activeAskRideIsDriver ? "Route destination" : "Your pickup"} waypoints={activeRidePickupWaypoints} tight interactive={false} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,.72)", "rgba(0,0,0,.20)", "rgba(0,0,0,0)"]} style={styles.activeRideAskMapTopFade} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,.18)", "rgba(0,0,0,.78)"]} style={styles.activeRideAskMapBottomFade} />
           <View pointerEvents="none" style={[styles.activeRideAskMapStatus, (activeRideShowingEta || activeRideCompleted) && styles.activeRideAskMapStatusEta, (activeRideStatus === "ARRIVED" || activeRideCompleted) && styles.activeRideAskMapStatusArrived]}><Text style={[styles.activeRideAskMapStatusText, (activeRideShowingEta || activeRideCompleted) && styles.activeRideAskMapStatusEtaText, (activeRideStatus === "ARRIVED" || activeRideCompleted) && styles.activeRideAskMapStatusArrivedText]}>{activeRideCompleted ? "Trip completed" : activeRideMapStatus}</Text></View>
@@ -4302,8 +4311,12 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           <View pointerEvents="none" style={styles.activeRideAskMapMetaRow}>
             <Text style={styles.activeRideAskDistance} numberOfLines={1}>{activeDriverPickupLabel || activeRideRouteLabel}</Text>
           </View>
-        </TouchableOpacity></View> : <TouchableOpacity style={styles.activeRideAskMapUnavailable} onPress={() => onOpenRides("activity", activeAskRide.id)} accessibilityRole="button">
-          <Text style={styles.activeRideAskMapUnavailableIcon}>⌖</Text><Text style={styles.activeRideAskMapUnavailableText}>Open your trip</Text>
+        </TouchableOpacity></View> : <TouchableOpacity style={styles.activeRideAskMapUnavailable} onPress={openActiveRideMap} accessibilityRole="button" accessibilityLabel="Open pickup directions">
+          <View style={styles.activeRideAskMapUnavailableCopy}>
+            <Text style={styles.activeRideAskMapUnavailableTitle}>Driver location unavailable</Text>
+            <Text style={styles.activeRideAskMapUnavailableText}>It will appear here once the driver starts sharing.</Text>
+          </View>
+          <Text style={styles.activeRideAskMapUnavailableAction}>Open pickup ↗</Text>
         </TouchableOpacity>}
         {activeRideCompleted ? <View style={styles.activeRideAskCompletedSummary}>
           <Text style={styles.activeRideAskCompletedTitle}>Trip completed</Text>
@@ -4936,9 +4949,11 @@ const styles = StyleSheet.create({
   activeRideAskPlateLabel: { color: "#183B76", fontSize: 6, lineHeight: 8, letterSpacing: 1.1, fontWeight: "900", textTransform: "uppercase" },
   activeRideAskPlateRule: { width: "72%", height: 1, borderRadius: 1, backgroundColor: "#F5A623", marginTop: 1, marginBottom: 1 },
   activeRideAskPlateText: { width: "100%", color: "#123A79", fontSize: 10, lineHeight: 12, letterSpacing: .8, textAlign: "center", fontWeight: "900" },
-  activeRideAskMapUnavailable: { minHeight: 64, marginTop: 12, borderRadius: 15, borderWidth: 1, borderColor: "#355a4a", backgroundColor: "#1d2824", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
-  activeRideAskMapUnavailableIcon: { color: "#75e0b3", fontSize: 24, lineHeight: 27 },
-  activeRideAskMapUnavailableText: { color: "#dff7eb", fontSize: 14, fontWeight: "800" },
+  activeRideAskMapUnavailable: { minHeight: 82, marginTop: 0, borderRadius: 18, borderWidth: 1, borderColor: "rgba(117,224,179,.28)", backgroundColor: "#17211e", flexDirection: "row", alignItems: "center", paddingHorizontal: 16, gap: 12 },
+  activeRideAskMapUnavailableCopy: { flex: 1, gap: 3 },
+  activeRideAskMapUnavailableTitle: { color: "#f1faf5", fontSize: 15, lineHeight: 19, fontWeight: "900" },
+  activeRideAskMapUnavailableText: { color: "#aebdb5", fontSize: 12, lineHeight: 16, fontWeight: "600" },
+  activeRideAskMapUnavailableAction: { color: "#75e0b3", fontSize: 12, lineHeight: 16, fontWeight: "900", textAlign: "right" },
   // The route arrow leads from the trip controls into the stop sequence.
   activeRideJourney: { marginTop: -24, zIndex: 4, overflow: "hidden", borderWidth: 1, borderColor: "rgba(123,158,146,.42)", borderRadius: 18, backgroundColor: "rgba(30,35,36,.98)", shadowColor: "#000", shadowOpacity: .3, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 4 },
   activeRideJourneyHeader: { minHeight: 37, flexDirection: "row", alignItems: "center", paddingHorizontal: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "rgba(230,246,238,.17)" },

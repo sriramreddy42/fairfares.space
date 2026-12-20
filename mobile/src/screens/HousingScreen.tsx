@@ -2377,8 +2377,11 @@ export function HousingScreen({
             setRideActivityBusy(true);
             try {
               await deleteMobileRide(ride.id);
-              await refreshRideActivity();
+              // Remove it immediately so the owner never sees the route
+              // linger while the fresh server activity response arrives.
+              setRideActivityRows((current) => current.filter((item) => item.id !== ride.id));
               setRideRows((current) => current.filter((item) => item.id !== ride.id));
+              await refreshRideActivity();
               Alert.alert("Listing deleted", "Your carpool route is no longer visible in search.");
             } catch (error) {
               Alert.alert("Could not delete listing", error instanceof Error ? error.message : "Please try again.");
