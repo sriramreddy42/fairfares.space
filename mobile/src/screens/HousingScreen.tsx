@@ -1,3 +1,4 @@
+import { listingError, type ListingStep } from "../utils/rideListing";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import "react-native-get-random-values";
@@ -722,7 +723,7 @@ export function HousingScreen({
   const [rideForm, setRideForm] = useState<RideInput>(initialRideForm);
   const [rideTimeFlexible, setRideTimeFlexible] = useState(true);
   const [rideListingSetupOpen, setRideListingSetupOpen] = useState(false);
-  const [rideListingDetailsStep, setRideListingDetailsStep] = useState<1 | 2 | 3 | 4>(1);
+  const [rideListingDetailsStep, setRideListingDetailsStep] = useState<ListingStep>(1);
   const [rideRepeatCalendarOpen, setRideRepeatCalendarOpen] = useState(false);
   const [rideDriverLicenseImage, setRideDriverLicenseImage] = useState("");
   const [rideDriverSelfieImage, setRideDriverSelfieImage] = useState("");
@@ -1980,7 +1981,7 @@ export function HousingScreen({
     prepareListing = false,
   ) {
     if (ridePlanSubmittingRef.current) return;
-    if (ridePickupIsInPast(formSnapshot.pickupDate, formSnapshot.pickupTime)) {
+    if (!prepareListing && ridePickupIsInPast(formSnapshot.pickupDate, formSnapshot.pickupTime)) {
       Alert.alert("Choose a future pickup", "Pickup date and time must be later than the current time.");
       return;
     }
@@ -2005,18 +2006,6 @@ export function HousingScreen({
     ) || Boolean(
       formSnapshot.destination.trim() && hasRideCoordinates(formSnapshot.destinationLat, formSnapshot.destinationLng)
     );
-    if (listingRide && destinationAlreadyPicked && !prepareListing) {
-      if (!String(formSnapshot.vehicleMakeModel || "").trim() || !String(formSnapshot.vehicleModel || "").trim()) {
-        ridePlanSubmittingRef.current = false;
-        Alert.alert("Vehicle needed", "Enter the car make and model for this ride.");
-        return;
-      }
-      if (!String(formSnapshot.licensePlate || "").trim()) {
-        ridePlanSubmittingRef.current = false;
-        Alert.alert("Plate needed", "Enter the number plate for this ride.");
-        return;
-      }
-    }
     if (!listingRide) {
       setSavedUnmatchedRideId("");
       setRideRequestStatus("");
@@ -2359,7 +2348,7 @@ export function HousingScreen({
       if (action === "ACCEPT") {
         Alert.alert(
           "Ride request accepted",
-          `Pickup PIN ${updated.pickupPin || "will appear after refresh"}. Chitthi is ready for pickup notes and ETA.`,
+          "Ask the rider for their PIN when you arrive. You can coordinate pickup in Chitthi.",
           [
             { text: "Stay here", style: "cancel" },
             { text: "Open Chitthi", onPress: () => onRideMessage(updated) }
@@ -2671,9 +2660,9 @@ export function HousingScreen({
                   const isRiderTrip = ride.activityRole === "MINE" && ride.role === "RIDER";
                   const driverLocation = isRiderTrip ? driverLocationByRideId[ride.id] : undefined;
                   const canAccept = isIncoming && ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN"].includes(status);
-                  const canAdvance = isIncoming && ["ACCEPTED", "EN_ROUTE", "IN_PROGRESS"].includes(status);
-                  const nextAction: RideDispatchAction | null = status === "ACCEPTED" ? "EN_ROUTE" : status === "EN_ROUTE" ? "ARRIVED" : status === "IN_PROGRESS" ? "COMPLETED" : null;
-                  const nextLabel = status === "ACCEPTED" ? "Start trip" : status === "EN_ROUTE" ? "I've arrived" : status === "IN_PROGRESS" ? "Complete ride" : "";
+                  const canAdvance = isIncoming && (["ACCEPTED", "EN_ROUTE"].includes(status) || (status === "ARRIVED" && ride.dispatchPhase === "DROPOFF"));
+                  const nextAction: RideDispatchAction | null = status === "ACCEPTED" ? "EN_ROUTE" : status === "EN_ROUTE" ? "ARRIVED" : status === "ARRIVED" ? "COMPLETED" : null;
+                  const nextLabel = status === "ACCEPTED" ? "Start trip" : status === "EN_ROUTE" ? "I've arrived" : status === "ARRIVED" ? "Complete drop-off" : "";
                   return (
                     <View key={ride.id} style={styles.rideOwnerRequestCard}>
                       <View style={styles.rideOwnerRequestTop}>
@@ -2698,7 +2687,7 @@ export function HousingScreen({
                       {isIncoming && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(status) ? (
                         <Text style={styles.rideOwnerPickupLabel}>Rider pickup: {cleanRideRoutePoint(ride.origin) || "Location being confirmed"}</Text>
                       ) : null}
-                      {ride.pickupPin ? (
+                      {isRiderTrip && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" && ride.pickupPin ? (
                         <View style={styles.rideOwnerPinBox}>
                           <Text style={styles.rideOwnerPinLabel}>Pickup PIN</Text>
                           <Text style={styles.rideOwnerPinValue}>{ride.pickupPin}</Text>
@@ -2744,7 +2733,7 @@ export function HousingScreen({
                             <Text style={styles.rideOwnerActionText}>{nextLabel}</Text>
                           </TouchableOpacity>
                         ) : null}
-                        {isRiderTrip && status === "ARRIVED" ? (
+                        {isIncoming && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? (
                           <>
                             <TouchableOpacity style={styles.rideOwnerAcceptButton} onPress={() => { setPickupPinEntry(""); setPickupPinRide(ride); }} disabled={rideActivityBusy}>
                               <Text style={styles.rideOwnerActionText}>Enter pickup PIN</Text>
@@ -2767,9 +2756,9 @@ export function HousingScreen({
                             <Text style={styles.rideOwnerActionText}>Driver did not arrive</Text>
                           </TouchableOpacity>
                         ) : null}
-                        {isIncoming && status === "ARRIVED" ? (
+                        {isIncoming && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? (
                           <>
-                            <Text style={styles.rideOwnerRequestMeta}>Waiting for the rider to confirm the pickup PIN before the trip starts.</Text>
+                            {pickupPinRide?.id === ride.id ? renderPickupPinForm() : null}
                             <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => updateRideDispatch(ride, "DRIVER_NO_SHOW", { reason: "Rider did not arrive" })} disabled={rideActivityBusy}>
                               <Text style={styles.rideOwnerActionText}>Rider did not arrive</Text>
                             </TouchableOpacity>
@@ -2813,7 +2802,7 @@ export function HousingScreen({
                             <Text style={styles.rideOwnerChatText}>↗ Share</Text>
                           </TouchableOpacity>
                         ) : null}
-                        {ownerTarget === "listings" && !ride.isExpired && status === "LISTED" ? (
+                        {ownerTarget === "listings" && !ride.isExpired && status === "LISTED" && !rideActivityRows.some(item => item.matchedRideId === ride.id && ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(item.dispatchStatus || "")) ? (
                           <View style={styles.rideOwnerRequestActionRow}>
                             <TouchableOpacity style={styles.rideOwnerChatButton} onPress={() => editListedRide(ride)} disabled={rideActivityBusy} accessibilityRole="button" accessibilityLabel={`Edit ride listing from ${ride.origin} to ${ride.destination}`}>
                               <Text style={styles.rideOwnerChatText}>Edit listing</Text>
@@ -2846,13 +2835,11 @@ export function HousingScreen({
     );
   }
 
-  function renderPickupPinModal() {
+  function renderPickupPinForm() {
     return (
-      <Modal visible={!!pickupPinRide} transparent animationType="fade" onRequestClose={() => setPickupPinRide(null)}>
-        <KeyboardAvoidingView style={styles.pickupPinBackdrop} behavior={Platform.OS === "ios" ? "padding" : undefined}>
           <View style={styles.pickupPinCard}>
             <Text style={styles.pickupPinTitle}>Confirm pickup</Text>
-            <Text style={styles.pickupPinCopy}>Ask the driver for the four-digit pickup PIN before you get in. This starts the ride for both of you.</Text>
+            <Text style={styles.pickupPinCopy}>Ask the rider for their four-digit pickup PIN. This starts the ride for both of you.</Text>
             <TextInput
               value={pickupPinEntry}
               onChangeText={(value) => setPickupPinEntry(value.replace(/\D/g, "").slice(0, 4))}
@@ -2868,7 +2855,7 @@ export function HousingScreen({
                 <Text style={styles.pickupPinCancelText}>Not now</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.pickupPinConfirm, pickupPinEntry.length !== 6 && styles.pickupPinConfirmDisabled]}
+                style={[styles.pickupPinConfirm, pickupPinEntry.length !== 4 && styles.pickupPinConfirmDisabled]}
                 disabled={pickupPinEntry.length !== 4 || rideActivityBusy}
                 onPress={() => {
                   const ride = pickupPinRide;
@@ -2880,8 +2867,6 @@ export function HousingScreen({
               </TouchableOpacity>
             </View>
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
     );
   }
 
@@ -3602,37 +3587,62 @@ export function HousingScreen({
       ? t("continue")
       : editingRideId ? t("saveChanges") : listingRide ? (rideDestinationPicked ? t("listRide") : t("continue")) : t("findRides");
     const showPlannerAction = listingRide || editingRideId || Boolean(rideForm.origin.trim() && rideForm.destination.trim());
+    const handlePlannerBack = () => {
+      if (!listingRide || !rideListingSetupOpen || ridePlannerStage !== "plan") {
+        closeRidePlanner();
+        return;
+      }
+      if (rideBusy || rideDriverVerificationBusy) return;
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      if (rideListingDetailsStep === 1) setRideListingSetupOpen(false);
+      else setRideListingDetailsStep(rideListingDetailsStep === 4 ? 3 : rideListingDetailsStep === 3 ? 2 : 1);
+    };
     const handlePlannerAction = () => {
+      if (rideBusy || rideDriverVerificationBusy) return;
       if (showingListingRoutePage) {
         void planRideRoute(undefined, "CARPOOL_OFFER", rideForm, true);
         return;
       }
-      if (advanceRideListingDetails) {
-        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-        setRideListingDetailsStep((current) => {
-          if (current === 1) {
-            setRideRepeatCalendarOpen(true);
-            return 2;
-          }
-          return current === 2 ? 3 : 4;
-        });
-        return;
-      }
       if (listingRide && rideDestinationPicked) {
+        // Recheck earlier steps before publishing in case pickup time has passed.
+        const steps: ListingStep[] = rideListingDetailsStep === 4 ? [1, 2, 3] : [rideListingDetailsStep];
+        for (const step of steps) {
+          const error = listingError(rideForm, step);
+          if (error) {
+            setRideListingDetailsStep(step);
+            Alert.alert(t("stepOf", { current: step, total: 4 }), error);
+            return;
+          }
+        }
+        if (advanceRideListingDetails) {
+          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+          if (rideListingDetailsStep === 1) setRideRepeatCalendarOpen(true);
+          setRideListingDetailsStep(rideListingDetailsStep === 1 ? 2 : rideListingDetailsStep === 2 ? 3 : 4);
+          return;
+        }
+        if (!rideDriverVerificationSubmitted && Boolean(rideDriverLicenseImage) !== Boolean(rideDriverSelfieImage)) {
+          Alert.alert(t("driverVerificationOptional"), rideDriverLicenseImage
+            ? "Take a selfie to complete verification, or continue without verification."
+            : "Add your license photo to complete verification, or continue without verification.", [
+            { text: "Go back", style: "cancel" },
+            { text: "Skip verification", onPress: () => void submitRideOffer() },
+          ]);
+          return;
+        }
         void submitRideOffer();
         return;
       }
       void planRideRoute();
     };
     return (
-      <Modal visible={ridePlannerOpen} animationType="slide" onRequestClose={closeRidePlanner}>
+      <Modal visible={ridePlannerOpen} animationType="slide" onRequestClose={handlePlannerBack}>
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.ridePlannerScreen}>
           {ridePlannerStage === "plan" ? (
             <View style={styles.ridePlannerPlanPage}>
             <ScrollView automaticallyAdjustKeyboardInsets keyboardDismissMode="interactive" keyboardShouldPersistTaps="always" contentContainerStyle={styles.ridePlannerContent}>
               <View style={styles.ridePlannerHandle} />
               <View style={styles.ridePlannerHeader}>
-                <TouchableOpacity style={styles.ridePlannerBack} onPress={closeRidePlanner}>
+                <TouchableOpacity style={styles.ridePlannerBack} onPress={handlePlannerBack} accessibilityRole="button" accessibilityLabel={t("back")}>
                   <Text style={styles.ridePlannerBackText}>‹</Text>
                 </TouchableOpacity>
                 {(!listingRide || showingListingRoutePage) ? <Text style={styles.ridePlannerTitle}>{editingRideId ? t("editYourRide") : listingRide ? t("listYourRide") : t("planRide")}</Text> : <View style={styles.ridePlannerHeaderSpacer} />}
@@ -3720,7 +3730,7 @@ export function HousingScreen({
                     value={rideForm.destination}
                     onFocus={() => setRideFocusedField("destination")}
                     onChangeText={(text) => handleRideLocationTextChange("destination", text)}
-                    onSubmitEditing={() => void planRideRoute()}
+                    onSubmitEditing={handlePlannerAction}
                     placeholder={listingRide ? t("whereGoing") : t("whereTo")}
                     placeholderTextColor="#9da1a8"
                     autoCorrect={false}
@@ -3800,6 +3810,7 @@ export function HousingScreen({
                         onChange={(value) => setRideForm((current) => ({
                           ...current,
                           pickupDate: value,
+                          returnDate: current.returnDate && current.returnDate >= value ? current.returnDate : value,
                           pickupTime: ridePickupIsInPast(value, current.pickupTime) ? firstAllowedPickupTime(value) : current.pickupTime
                         }))}
                       />
@@ -3881,6 +3892,11 @@ export function HousingScreen({
                     </View>
                     <Text style={styles.rideRepeatToggleArrow}>{rideRepeatCalendarOpen ? "⌃" : "⌄"}</Text>
                   </TouchableOpacity>
+                  {rideForm.recurrenceDates?.length ? (
+                    <TouchableOpacity onPress={() => updateRideForm("recurrenceDates", [])}>
+                      <Text style={styles.rideListingBackStepText}>Clear repeat dates</Text>
+                    </TouchableOpacity>
+                  ) : null}
                   {rideRepeatCalendarOpen ? <View style={styles.rideRepeatCalendar}>
                     {Array.from({ length: 20 }, (_, index) => {
                       const day = new Date(`${rideForm.pickupDate || todayIsoDate()}T12:00:00`);
@@ -3956,17 +3972,9 @@ export function HousingScreen({
                     </View> : null}
                   </View>
                   </>}
-                  {rideListingDetailsStep > 1 ? (
-                    <TouchableOpacity
-                      style={styles.rideListingBackStep}
-                      onPress={() => {
-                        LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                        setRideListingDetailsStep((current) => current === 4 ? 3 : current === 3 ? 2 : 1);
-                      }}
-                    >
-                      <Text style={styles.rideListingBackStepText}>‹ {t("back")}</Text>
-                    </TouchableOpacity>
-                  ) : null}
+                  <TouchableOpacity style={styles.rideListingBackStep} onPress={handlePlannerBack}>
+                    <Text style={styles.rideListingBackStepText}>‹ {t("back")}</Text>
+                  </TouchableOpacity>
                 </View>
               ) : null}
 
@@ -3996,7 +4004,7 @@ export function HousingScreen({
 
             </ScrollView>
             {showPlannerAction ? <View style={styles.ridePlannerActionDock}>
-              <Pressable style={styles.ridePlannerSearchButton} onPress={handlePlannerAction} disabled={rideBusy}>
+              <Pressable style={styles.ridePlannerSearchButton} onPress={handlePlannerAction} disabled={rideBusy || rideDriverVerificationBusy}>
                 <Text style={styles.ridePlannerSearchText}>{rideBusy ? (editingRideId ? t("saving") : t("listingRide")) : plannerActionText}</Text>
               </Pressable>
             </View> : null}
@@ -4542,7 +4550,7 @@ export function HousingScreen({
     </Modal>
     {renderRideListingSuccess()}
     {renderRideOwnerTracker()}
-    {renderPickupPinModal()}
+
     {renderRentalOwnerModal()}
     <ScrollView
       ref={scrollRef}

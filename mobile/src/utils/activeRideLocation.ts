@@ -1,7 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import type * as ExpoTaskManager from "expo-task-manager";
-import { hydrateAuthToken, updateRideDriverLocation } from "../api/client";
+import { Platform, AppState } from "react-native";
+import { getRideActivity, hydrateAuthToken, updateRideDriverLocation } from "../api/client";
 
 // Task Manager is a native dependency. A production build includes it, but an
 // already-installed development build may predate this addition. Loading it
@@ -39,6 +40,8 @@ async function clearActiveRideLocation(rideId?: string) {
   if (registered) await Location.stopLocationUpdatesAsync(ACTIVE_RIDE_LOCATION_TASK).catch(() => undefined);
 }
 
+let lastBackgroundStatus = 0;
+
 // This must be declared at module load time. Expo can launch this handler
 // without mounting React when the driver has explicitly allowed active-trip
 // background sharing.
@@ -52,16 +55,20 @@ if (TaskManager && !TaskManager.isTaskDefined(ACTIVE_RIDE_LOCATION_TASK)) {
     }
     const locations = (data as { locations?: Location.LocationObject[] } | undefined)?.locations || [];
     const latest = locations[locations.length - 1];
-    if (!latest) return;
+    if (!latest || Date.now() - latest.timestamp > 60_000) return;
     try {
       await hydrateAuthToken();
       await updateRideDriverLocation(active.rideId, latest.coords.latitude, latest.coords.longitude);
+      if (Platform.OS === "ios" && AppState.currentState !== "active" && Date.now() - lastBackgroundStatus >= 45000) {
+        lastBackgroundStatus = Date.now();
+        await getRideActivity({ force: true }).catch(() => undefined);
+      }
     } catch (caught) {
       const status = Number((caught as Error & { fairFaresHttpStatus?: number }).fairFaresHttpStatus || 0);
       // The server no longer recognizes this driver/ride relationship. Do not
       // keep collecting location after a ride was cancelled or completed on
       // another device.
-      if ([401, 403, 404, 409].includes(status)) await clearActiveRideLocation();
+      if ([401, 403, 404, 409].includes(status)) await clearActiveRideLocation(active.rideId);
       // A transient network failure must not stop the OS location task. The
       // next significant movement or timed update will retry safely.
     }

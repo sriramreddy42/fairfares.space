@@ -1,9 +1,9 @@
 // !$*UTF8*$!
 {
 	archiveVersion = 1;
+	objectVersion = 56;
 	classes = {
 	};
-	objectVersion = 56;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -14,8 +14,13 @@
 		DC4E8D98DC1071A0EDE0DF4F /* ExpoModulesProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B503D951C6F536F933A099AD /* ExpoModulesProvider.swift */; };
 		EFDB33E7CEA7046F5070467C /* libPods-FairFares.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 704E083CB654D1087C3CCAAD /* libPods-FairFares.a */; };
 		F11748422D0307B40044C1D9 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11748412D0307B40044C1D9 /* AppDelegate.swift */; };
+		XX12B55A1EDABF083C3B51XX /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = XX470101BAEB8E0BBC8B0DXX /* WidgetKit.framework */; };
 		XX165EC3DB097C9FB705F3XX /* FChatNotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = XXA7D22A28F32B9E1F9C2AXX /* FChatNotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		XX1A6800511A685AB346D2XX /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = XXA12889081EB894481655XX /* AppIntents.framework */; };
 		XX2EF27964D02A8065112AXX /* Intents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = XX8E5A6868B1260CB13F89XX /* Intents.framework */; };
+		XX3C562DEF346B45594832XX /* ActivityKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = XXCAF23C3FC41F82140FA1XX /* ActivityKit.framework */; };
+		XX6A44985675A04437B8C4XX /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = XX4DFF38D47332D6BF0183XX /* SwiftUI.framework */; };
+		XXC5168F7AEBC8496546E2XX /* FairFaresTrip.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = XX8D6F274ECA5AB6D7E34EXX /* FairFaresTrip.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		XXD492FB1555A651E8C029XX /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = XX99DB34EAB420F9CA31AFXX /* UserNotifications.framework */; };
 		XXDAA6E3B6F09EDDA60933XX /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = XXE11D11B6EDB3C4ED9E31XX /* UIKit.framework */; };
 /* End PBXBuildFile section */
@@ -28,6 +33,13 @@
 			remoteGlobalIDString = XX377DD44706CF763B443FXX;
 			remoteInfo = FChatNotificationService;
 		};
+		XXB13D558038F16FCB06F2XX /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 83CBB9F71A601CBA00E9B192 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = XXB2A9AD27A9292AC882DEXX;
+			remoteInfo = FairFaresTrip;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -38,6 +50,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				XX165EC3DB097C9FB705F3XX /* FChatNotificationService.appex in Embed Foundation Extensions */,
+				XXC5168F7AEBC8496546E2XX /* FairFaresTrip.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -58,14 +71,35 @@
 		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; fileEncoding = 4; includeInIndex = 1; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
 		F11748412D0307B40044C1D9 /* AppDelegate.swift */ = {isa = PBXFileReference; fileEncoding = 4; includeInIndex = 0; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = FairFares/AppDelegate.swift; sourceTree = "<group>"; };
 		F11748442D0722820044C1D9 /* FairFares-Bridging-Header.h */ = {isa = PBXFileReference; fileEncoding = 4; includeInIndex = 0; lastKnownFileType = sourcecode.c.h; name = "FairFares-Bridging-Header.h"; path = "FairFares/FairFares-Bridging-Header.h"; sourceTree = "<group>"; };
-		XX8E5A6868B1260CB13F89XX /* Intents.framework */ = {isa = PBXFileReference; fileEncoding = 4; includeInIndex = 1; lastKnownFileType = wrapper.framework; name = Intents.framework; path = System/Library/Frameworks/Intents.framework; sourceTree = SDKROOT; };
-		XX99DB34EAB420F9CA31AFXX /* UserNotifications.framework */ = {isa = PBXFileReference; fileEncoding = 4; includeInIndex = 1; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
+		XX470101BAEB8E0BBC8B0DXX /* WidgetKit.framework */ = {isa = PBXFileReference; path = System/Library/Frameworks/WidgetKit.framework; fileEncoding = 4; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; sourceTree = SDKROOT; };
+		XX4DFF38D47332D6BF0183XX /* SwiftUI.framework */ = {isa = PBXFileReference; path = System/Library/Frameworks/SwiftUI.framework; fileEncoding = 4; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; sourceTree = SDKROOT; };
+		XX8D6F274ECA5AB6D7E34EXX /* FairFaresTrip.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FairFaresTrip.appex; sourceTree = BUILT_PRODUCTS_DIR; fileEncoding = 4; };
+		XX8E5A6868B1260CB13F89XX /* Intents.framework */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = wrapper.framework; name = Intents.framework; path = System/Library/Frameworks/Intents.framework; sourceTree = SDKROOT; };
+		XX99DB34EAB420F9CA31AFXX /* UserNotifications.framework */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
+		XXA12889081EB894481655XX /* AppIntents.framework */ = {isa = PBXFileReference; path = System/Library/Frameworks/AppIntents.framework; fileEncoding = 4; lastKnownFileType = wrapper.framework; name = AppIntents.framework; sourceTree = SDKROOT; };
 		XXA7D22A28F32B9E1F9C2AXX /* FChatNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; fileEncoding = 4; includeInIndex = 0; path = FChatNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		XXE11D11B6EDB3C4ED9E31XX /* UIKit.framework */ = {isa = PBXFileReference; fileEncoding = 4; includeInIndex = 1; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		XXCAF23C3FC41F82140FA1XX /* ActivityKit.framework */ = {isa = PBXFileReference; path = System/Library/Frameworks/ActivityKit.framework; fileEncoding = 4; lastKnownFileType = wrapper.framework; name = ActivityKit.framework; sourceTree = SDKROOT; };
+		XXE11D11B6EDB3C4ED9E31XX /* UIKit.framework */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		XXD0F8A9A047DA516A9B59XX /* Exceptions for "notification-service" folder in "FChatNotificationService" target */ = {
+		XX15C0AB722E003AA7CB11XX /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			target = XXB2A9AD27A9292AC882DEXX /* FairFaresTrip */;
+			membershipExceptions = (
+				Info.plist,
+				"expo-target.config.js",
+			);
+		};
+		XX3C49F596644F1073CB7FXX /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			target = 13B07F861A680F5B00A75B9A /* FairFares */;
+			membershipExceptions = (
+				_shared/TripAttributes.swift,
+				_shared/TripBridge.m,
+			);
+		};
+		XXD0F8A9A047DA516A9B59XX /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				"expo-target.config.js",
@@ -76,13 +110,24 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		XX7380EB836A833CD7C5D6XX /* trip */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = trip;
+			exceptions = (
+				XX15C0AB722E003AA7CB11XX /* PBXFileSystemSynchronizedBuildFileExceptionSet */,
+				XX3C49F596644F1073CB7FXX /* PBXFileSystemSynchronizedBuildFileExceptionSet */,
+			);
+			explicitFileTypes = {};
+			explicitFolders = (
+			);
+			sourceTree = "<group>";
+		};
 		XXDB24E74E79037CDFBAFFXX /* notification-service */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				XXD0F8A9A047DA516A9B59XX /* Exceptions for "notification-service" folder in "FChatNotificationService" target */,
 			);
-			explicitFileTypes = {
-			};
+			explicitFileTypes = {};
 			explicitFolders = (
 			);
 			path = "notification-service";
@@ -108,6 +153,17 @@
 				XXD492FB1555A651E8C029XX /* UserNotifications.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
+		};
+		XXBA6CDF0021ABEEEDFCFBXX /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+			files = (
+				XX12B55A1EDABF083C3B51XX /* WidgetKit.framework in Frameworks */,
+				XX6A44985675A04437B8C4XX /* SwiftUI.framework in Frameworks */,
+				XX3C562DEF346B45594832XX /* ActivityKit.framework in Frameworks */,
+				XX1A6800511A685AB346D2XX /* AppIntents.framework in Frameworks */,
+			);
 		};
 /* End PBXFrameworksBuildPhase section */
 
@@ -142,6 +198,10 @@
 				XXE11D11B6EDB3C4ED9E31XX /* UIKit.framework */,
 				XX99DB34EAB420F9CA31AFXX /* UserNotifications.framework */,
 				704E083CB654D1087C3CCAAD /* libPods-FairFares.a */,
+				XX470101BAEB8E0BBC8B0DXX /* WidgetKit.framework */,
+				XX4DFF38D47332D6BF0183XX /* SwiftUI.framework */,
+				XXCAF23C3FC41F82140FA1XX /* ActivityKit.framework */,
+				XXA12889081EB894481655XX /* AppIntents.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -174,6 +234,7 @@
 			children = (
 				13B07F961A680F5B00A75B9A /* FairFares.app */,
 				XXA7D22A28F32B9E1F9C2AXX /* FChatNotificationService.appex */,
+				XX8D6F274ECA5AB6D7E34EXX /* FairFaresTrip.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -208,6 +269,7 @@
 			isa = PBXGroup;
 			children = (
 				XXDB24E74E79037CDFBAFFXX /* notification-service */,
+				XX7380EB836A833CD7C5D6XX /* trip */,
 			);
 			name = "expo:targets";
 			path = ../targets;
@@ -234,6 +296,7 @@
 			);
 			dependencies = (
 				XX239D9BE905908D52162EXX /* PBXTargetDependency */,
+				XX20B92F941E138B6830C6XX /* PBXTargetDependency */,
 			);
 			name = FairFares;
 			productName = FairFares;
@@ -260,6 +323,26 @@
 			productReference = XXA7D22A28F32B9E1F9C2AXX /* FChatNotificationService.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		XXB2A9AD27A9292AC882DEXX /* FairFaresTrip */ = {
+			isa = PBXNativeTarget;
+			buildPhases = (
+				XXBA6CDF0021ABEEEDFCFBXX /* Frameworks */,
+				XXDC105B0E28F884B8E02DXX /* Sources */,
+				XXC55EF014B50CBDECCD15XX /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			buildConfigurationList = XXDA0222D05253254DDA7BXX /* Build configuration list for PBXNativeTarget "FairFaresTrip" */;
+			name = FairFaresTrip;
+			productName = FairFaresTrip;
+			productReference = XX8D6F274ECA5AB6D7E34EXX /* FairFaresTrip.appex */;
+			productType = "com.apple.product-type.app-extension";
+			fileSystemSynchronizedGroups = (
+				XX7380EB836A833CD7C5D6XX /* trip */,
+			);
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -275,6 +358,11 @@
 						CreatedOnToolsVersion = 14.3;
 						DevelopmentTeam = 9RVTF77D2S;
 						ProvisioningStyle = Automatic;
+					};
+					XXB2A9AD27A9292AC882DEXX = {
+						CreatedOnToolsVersion = 14.3;
+						ProvisioningStyle = Automatic;
+						DevelopmentTeam = 9RVTF77D2S;
 					};
 				};
 			};
@@ -293,6 +381,7 @@
 			targets = (
 				13B07F861A680F5B00A75B9A /* FairFares */,
 				XX377DD44706CF763B443FXX /* FChatNotificationService */,
+				XXB2A9AD27A9292AC882DEXX /* FairFaresTrip */,
 			);
 		};
 /* End PBXProject section */
@@ -308,6 +397,13 @@
 				52AF5DB41B7B666DC3DA02A3 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
+		};
+		XXC55EF014B50CBDECCD15XX /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+			files = (
+			);
 		};
 		XXFA5A8CCDD805DF7AEF9CXX /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
@@ -419,6 +515,10 @@
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-FairFares/Pods-FairFares-resources.sh\"\n";
 			showEnvVarsInLog = 0;
+			outputFileListPaths = (
+			);
+			inputFileListPaths = (
+			);
 		};
 		88D41226B6D31E4274B348F1 /* [CP] Embed Pods Frameworks */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -441,6 +541,10 @@
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-FairFares/Pods-FairFares-frameworks.sh\"\n";
 			showEnvVarsInLog = 0;
+			outputFileListPaths = (
+			);
+			inputFileListPaths = (
+			);
 		};
 		DA9D2659D1EF6B83F4E8D8B7 /* [Expo] Configure project */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -478,6 +582,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		XXDC105B0E28F884B8E02DXX /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+			files = (
+			);
+		};
 		XXE45443DC38DCFE1DB622XX /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -488,6 +599,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		XX20B92F941E138B6830C6XX /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = XXB2A9AD27A9292AC882DEXX /* FairFaresTrip */;
+			targetProxy = XXB13D558038F16FCB06F2XX /* PBXContainerItemProxy */;
+		};
 		XX239D9BE905908D52162EXX /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = XX377DD44706CF763B443FXX /* FChatNotificationService */;
@@ -504,7 +620,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = FairFares/FairFares.entitlements;
-				CURRENT_PROJECT_VERSION = 89;
+				CURRENT_PROJECT_VERSION = 90;
 				DEVELOPMENT_TEAM = 9RVTF77D2S;
 				ENABLE_BITCODE = NO;
 				GCC_PREPROCESSOR_DEFINITIONS = (
@@ -543,7 +659,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = FairFares/FairFares.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 89;
+				CURRENT_PROJECT_VERSION = 90;
 				DEVELOPMENT_TEAM = 9RVTF77D2S;
 				INFOPLIST_FILE = FairFares/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
@@ -698,7 +814,7 @@
 				CODE_SIGN_ENTITLEMENTS = .targets/FChatNotificationService/generated.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 89;
+				CURRENT_PROJECT_VERSION = 90;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 9RVTF77D2S;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -741,7 +857,7 @@
 				CODE_SIGN_ENTITLEMENTS = .targets/FChatNotificationService/generated.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 89;
+				CURRENT_PROJECT_VERSION = 90;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 9RVTF77D2S;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -768,6 +884,84 @@
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
+		};
+		XXB94EE37EF858F4CB6682XX /* Release */ = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 90;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ../targets/trip/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "FairFares Trip";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.21;
+				MTL_FAST_MATH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fairfares.mobile.trip;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				DEVELOPMENT_TEAM = 9RVTF77D2S;
+			};
+		};
+		XXE78A39F1212A14D9CBB5XX /* Debug */ = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 90;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = ../targets/trip/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "FairFares Trip";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.21;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.fairfares.mobile.trip;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				DEVELOPMENT_TEAM = 9RVTF77D2S;
+			};
 		};
 /* End XCBuildConfiguration section */
 
@@ -797,6 +991,15 @@
 				XX7C981A6E146AF46B10A6XX /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		XXDA0222D05253254DDA7BXX /* Build configuration list for PBXNativeTarget "FairFaresTrip" */ = {
+			isa = XCConfigurationList;
+			defaultConfigurationIsVisible = 0;
+			buildConfigurations = (
+				XXE78A39F1212A14D9CBB5XX /* Debug */,
+				XXB94EE37EF858F4CB6682XX /* Release */,
+			);
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */

@@ -46,7 +46,16 @@ def fake_ride_point(query: str, city: str = "", **_kwargs):
 
 
 class RideCarpoolMatchingTest(unittest.TestCase):
+    @patch.object(app, "road_route_totals", side_effect=[(2, 5, "ROAD"), (20, 35, "ROAD")])
+    def test_live_eta_follows_next_stop(self, route):
+        with patch.object(app, "_RIDE_LIVE_ROUTE_CACHE", {}):
+            for _ in range(2):
+                self.assertEqual(app.live_ride_route_summary(7, 39, -105, 39.1, -105)["etaMinutes"], 5)
+            self.assertEqual(app.live_ride_route_summary(7, 39, -105, 39.3, -105)["etaMinutes"], 35)
+            self.assertEqual(route.call_count, 2)
+
     def setUp(self):
+        app.invalidate_mobile_search_cache("rides")
         self.temp_dir = tempfile.TemporaryDirectory()
         self.old_db_path = os.environ.get("FAIRFARES_DB_PATH")
         self.old_seed = os.environ.get("FAIRFARES_SEED_DEFAULTS")
@@ -1376,15 +1385,27 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             repeated = list(executor.map(lambda _: app.mobile_ride_posts(**query), range(36)))
         self.assertTrue(all([item["id"] for item in batch] == expected_first_ids for batch in repeated))
 
+    def test_vehicle_visibility_by_stage(self):
+        driver = {"driver_license_state": "N/A", "driver_license_plate": "ABC8078",
+                  "driver_make_model": "Honda Civic", "driver_color": "Blue"}
+        self.assertEqual(app.rider_vehicle_details(driver, "ACCEPTED")["acceptedVehicleNumber"], "•••8078")
+        self.assertEqual(app.rider_vehicle_details(driver, "EN_ROUTE")["acceptedVehicleNumber"], "ABC8078")
+        for status in ("PENDING", "CANCELLED", "DECLINED", "COMPLETED", "NO_SHOW"):
+            self.assertEqual(app.rider_vehicle_details(driver, status), {})
+        driver["driver_license_plate"] = "1234"
+        self.assertEqual(app.rider_vehicle_details(driver, "ACCEPTED")["acceptedVehicleNumber"], "•••")
+
     @patch.object(app, "send_mobile_push_for_users")
     def test_accept_decline_status_and_pickup_pin_flow(self, mock_push):
         with app.db() as con:
             second_driver_id = self.insert_user(con, "Driver Two", "driver-two@example.com")
+            driver_photo = f"r2://{app.R2_BUCKET_NAME}/avatars/driver-two.jpg"
+            con.execute("UPDATE users SET profile_photo_url = ? WHERE id = ?", (driver_photo, second_driver_id))
             self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "300 East 17th Ave, Denver, CO", "Colorado Springs, CO")
             accepted_driver_offer = self.insert_ride(
                 con, second_driver_id, "CARPOOL_OFFER",
                 "300 East 17th Ave, Denver, CO", "Colorado Springs, CO",
-                license_plate="LOAD02", license_state="CO",
+                license_plate="LOAD02", license_state="CO", vehicle_make_model="Honda Civic", vehicle_color="Blue",
             )
             request = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO")
             with patch.object(app, "google_route_totals", return_value=None):
@@ -1409,7 +1430,32 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         status_code, accepted = app.apply_ride_dispatch_action(second_driver, request_public_id, "ACCEPT")
         self.assertEqual(status_code, 200)
         self.assertEqual(accepted["ride"]["dispatchStatus"], "ACCEPTED")
-        self.assertRegex(accepted["ride"]["pickupPin"], r"^\d{4}$")
+        self.assertNotIn("pickupPin", accepted["ride"])
+        with app.db() as con:
+            con.executemany("INSERT INTO sessions (token, user_id) VALUES (?, ?)",
+                            [("privacy-rider", self.rider_id), ("privacy-driver", second_driver)])
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def activity(token):
+            code, result = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
+            self.assertEqual(code, 200, result)
+            return next(item for item in result["rides"] if item["id"] == request_public_id)
+
+        initial = activity("privacy-rider")
+        self.assertEqual(initial["ownerPhotoUrl"], app.avatar_delivery_path(driver_photo, second_driver_id))
+        self.assertTrue(initial["ownerPhotoUrl"].startswith(f"/api/chat/notification-avatar?user={second_driver_id}&v="))
+        self.assertNotIn(driver_photo, json.dumps(initial))
+        self.assertEqual(initial["acceptedVehicleNumber"], "•••AD02")
+        self.assertEqual(initial["acceptedVehicleMakeModel"], "Honda Civic")
+        self.assertEqual(initial["acceptedVehicleColor"], "Blue")
+        self.assertNotIn("LOAD02", json.dumps(initial))
+        self.assertNotIn("acceptedVehiclePlate", initial)
+        self.assertNotIn("pickupPin", initial)
+        self.assertNotIn("pickupPin", activity("privacy-driver"))
         self.assertGreaterEqual(accepted["ride"]["routeDeviationMinutes"], 0)
         self.assertEqual(accepted["ride"]["origin"], "Littleton, CO")
         self.assertEqual(accepted["ride"]["destination"], "Colorado Springs, CO")
@@ -1447,6 +1493,16 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                 (39.7001, -104.9002, request_public_id, second_driver),
             )
 
+        code, result = self.request_json(server, "POST", "/api/mobile/rides", "privacy-driver", {
+            "rideId": accepted_driver_offer["public_id"], "rideType": "CARPOOL_OFFER",
+            "origin": "Denver, CO", "originLat": 39.7392, "originLng": -104.9903,
+            "destination": "Boulder, CO", "destinationLat": 40.015, "destinationLng": -105.2705,
+            "pickupDate": "2099-08-02", "pickupTime": "8:00 AM", "vehicleMakeModel": "Toyota Camry",
+            "licensePlate": "TEST123", "licenseState": "CO", "seats": 4,
+        })
+        self.assertEqual(code, 409, result)
+        self.assertIn("confirmed", result["error"])
+        pickup_pin = ""
         for action, expected in (
             ("EN_ROUTE", "EN_ROUTE"),
             ("ARRIVED", "ARRIVED"),
@@ -1457,14 +1513,30 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             ("ARRIVED", "ARRIVED"),
             ("COMPLETED", "COMPLETED"),
         ):
-            options = {"pickup_pin": app.ride_pickup_pin(request_public_id, second_driver)} if action == "START_RIDE" else {}
-            # The driver advances an arrived pickup after checking the rider's
-            # PIN; the rider does not control the vehicle trip state.
-            actor_id = second_driver
-            status_code, response = app.apply_ride_dispatch_action(actor_id, request_public_id, action, **options)
+            status_code, response = self.request_json(
+                server, "POST", "/api/mobile/rides/dispatch", "privacy-driver",
+                {"rideId": request_public_id, "action": action,
+                 "pickupPin": pickup_pin if action == "START_RIDE" else ""},
+            )
             self.assertEqual(status_code, 200)
             self.assertEqual(response["ride"]["dispatchStatus"], expected)
-            self.assertRegex(response["ride"]["pickupPin"], r"^\d{4}$")
+            rider = activity("privacy-rider")
+            driver = activity("privacy-driver")
+            if expected == "ARRIVED" and rider["dispatchPhase"] == "PICKUP":
+                pickup_pin = rider["pickupPin"]
+                self.assertEqual(pickup_pin, app.ride_pickup_pin(request_public_id, second_driver))
+                wrong_pin = "0000" if pickup_pin != "0000" else "1111"
+                code, _ = self.request_json(server, "POST", "/api/mobile/rides/dispatch", "privacy-driver",
+                    {"rideId": request_public_id, "action": "START_RIDE", "pickupPin": wrong_pin})
+                self.assertEqual(code, 400)
+            else:
+                self.assertNotIn("pickupPin", rider)
+            self.assertNotIn("pickupPin", response["ride"])
+            self.assertNotIn("pickupPin", driver)
+            if expected == "COMPLETED":
+                self.assertFalse(any(key.startswith("acceptedVehicle") for key in rider))
+            else:
+                self.assertEqual(rider["acceptedVehicleNumber"], "CO LOAD02")
             self.assertEqual(response["ride"]["origin"], "Littleton, CO")
             self.assertEqual(response["ride"]["destination"], "Colorado Springs, CO")
             self.assertEqual(mock_push.call_args.args[3]["status"], expected)
@@ -1606,6 +1678,26 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             )
             self.assertEqual(status, 200)
             self.assertEqual(updated["location"]["status"], "EN_ROUTE")
+            with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/follow-trip") as page:
+                self.assertIn(b"/api/trip-status", page.read())
+                self.assertEqual(page.headers["Referrer-Policy"], "no-referrer")
+            share_path = "/api/mobile/rides/share"
+            def share(token, stop=False):
+                return self.request_json(server, "POST", share_path, token, {"rideId": request_public_id, "stop": stop})
+            def follow(token):
+                return self.request_json(server, "POST", "/api/trip-status", "", {"token": token})
+            self.assertEqual(share(outsider_token)[0], 404)
+            self.assertEqual(follow("invalid")[0], 404)
+            rider_link = share(rider_token)[1]["token"]
+            self.assertEqual(follow(rider_link)[1], {"ok": True, "status": "Heading to pickup"})
+            driver_link = share(driver_token)[1]["token"]
+            self.assertEqual(follow(driver_link)[1]["point"], [39.7, -104.9])
+            new_link = share(driver_token)[1]["token"]
+            self.assertEqual(follow(driver_link)[0], 404)
+            self.assertEqual(share(driver_token, True)[0], 200)
+            self.assertEqual(follow(new_link)[0], 404)
+            self.assertEqual(follow(rider_link)[0], 200)
+
 
             status, visible = self.request_json(server, "GET", f"/api/mobile/rides/driver-location?rideId={request_public_id}", rider_token)
             self.assertEqual(status, 200)
@@ -1623,6 +1715,17 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             else:
                 self.assertGreaterEqual(int(visible["trip"]["etaMinutes"]), 1)
 
+            with app.db() as con:
+                con.execute("UPDATE ride_dispatch_notifications SET driver_location_updated_at = datetime('now', '-5 minutes')")
+            status, stale = self.request_json(server, "GET", f"/api/mobile/rides/driver-location?rideId={request_public_id}", rider_token)
+            self.assertTrue(stale["stale"])
+            self.assertIsNone(stale["trip"])
+            expired_link = share(driver_token)[1]["token"]
+            self.assertNotIn("point", follow(expired_link)[1])
+            with app.db() as con:
+                con.execute("UPDATE trip_shares SET expires_at=0 WHERE owner_id=?", (self.driver_id,))
+            self.assertEqual(follow(expired_link)[0], 404)
+
             status, blocked = self.request_json(server, "GET", f"/api/mobile/rides/driver-location?rideId={request_public_id}", outsider_token)
             self.assertEqual(status, 404)
             self.assertFalse(blocked["ok"])
@@ -1637,11 +1740,28 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             # The driver owns the physical handoff after arrival. A rider can
             # read the pickup PIN, but cannot advance the trip themselves.
             self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_public_id, "START_RIDE", pickup_pin=pickup_pin)[0], 200)
+            with app.db() as con:
+                con.execute("UPDATE ride_dispatch_notifications SET driver_location_updated_at=datetime('now')")
+            shared = follow(rider_link)[1]
+            self.assertEqual(shared["status"], "Heading to destination")
+            self.assertEqual(set(shared), {"ok", "status", "point", "age"})
+            # Simulate a long drive, including a refresh after the pickup grace period.
+            with app.db() as con:
+                con.execute("UPDATE ride_posts SET pickup_date='2020-01-01', start_date='2020-01-01'")
+                self.assertEqual(app.expire_stale_ride_dispatches(con), 0)
+            for token in (driver_token, rider_token):
+                status, result = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
+                self.assertIn(request_public_id, [item["id"] for item in result["rides"]])
+                item = next(item for item in result["rides"] if item["id"] == request_public_id)
+                self.assertEqual(item["dispatchPhase"], "DROPOFF")
+                self.assertFalse(item["isExpired"])
+                self.assertNotIn("pickupPin", item)
             # A boarded rider is routed through the fixed destination stop
             # before completion. This is the same state machine used for a
             # multi-rider run; a single rider simply has one drop-off.
             self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_public_id, "ARRIVED")[0], 200)
             self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_public_id, "COMPLETED")[0], 200)
+            self.assertEqual(follow(rider_link)[0], 404)
             status, completed = self.request_json(server, "GET", f"/api/mobile/rides/driver-location?rideId={request_public_id}", rider_token)
             self.assertEqual(status, 404)
             self.assertFalse(completed["ok"])

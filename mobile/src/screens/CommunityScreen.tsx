@@ -1,3 +1,4 @@
+import { TripSafety } from "../components/TripSafety";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -151,6 +152,7 @@ function shortRideLocation(value: string) {
 }
 
 function rideMapPoint(latitude: unknown, longitude: unknown) {
+  if (latitude == null || longitude == null || latitude === "" || longitude === "") return null;
   const lat = Number(latitude);
   const lng = Number(longitude);
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
@@ -1016,6 +1018,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const [driverPickupSequence, setDriverPickupSequence] = useState<RidePickupSequenceItem[]>([]);
   const [activeRideDriverLocation, setActiveRideDriverLocation] = useState<{
     rideId: string;
+    phase?: string;
     latitude?: number;
     longitude?: number;
     ageSeconds?: number;
@@ -1026,15 +1029,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const [activeRideMapStatusIndex, setActiveRideMapStatusIndex] = useState(0);
   const activeRideJourneyRef = useRef<ScrollView>(null);
   const [activeRideJourneyFocusIndex, setActiveRideJourneyFocusIndex] = useState(0);
-  // The compact ride map is a route snapshot, not a live-tracking surface.
-  // Keep its starting pin stable while the driver shares location. It is reset
-  // only when the agreed stop plan advances (pickup/drop-off completed).
-  const [activeRideStaticMapOrigin, setActiveRideStaticMapOrigin] = useState<{
-    latitude: number;
-    longitude: number;
-  } | null>(null);
-  const [activeRideStaticMapPlanKey, setActiveRideStaticMapPlanKey] = useState("");
-  const [driverArrivalContactOpen, setDriverArrivalContactOpen] = useState(false);
+  const [driverPinEntry, setDriverPinEntry] = useState("");
   const [driverTripActionBusy, setDriverTripActionBusy] = useState(false);
   const [rideRouteIndex, setRideRouteIndex] = useState(0);
   const [contactSuggestions, setContactSuggestions] = useState<FairFaresContact[]>([]);
@@ -1250,9 +1245,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   }, []);
   const lastFeedScrollOffset = useRef(0);
   const pullReveal = useRef(new Animated.Value(0)).current;
-  const askLogoPull = useRef(new Animated.Value(0)).current;
-  const askLogoReturnTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const askLogoIsPulled = useRef(false);
+  const askPullAnimation = useRef<Animated.CompositeAnimation | null>(null);
+
   const heroEntrance = useRef(new Animated.Value(0)).current;
   const gasIconScale = useRef(new Animated.Value(1)).current;
   const gasIconShake = useRef(new Animated.Value(0)).current;
@@ -1580,7 +1574,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     void rideRead.then((rides) => {
       if (!cancelled) setRideActivityRows(rides);
     }).catch(() => {
-      if (!cancelled) setRideActivityRows([]);
+      // Keep the current trip visible while connectivity recovers.
     });
 
     const timer = setTimeout(() => {
@@ -1715,7 +1709,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     // The server promotes the next fixed pickup to EN_ROUTE when the rider at
     // the current stop boards. Prefer that operational state over an earlier
     // IN_PROGRESS rider so the driver is always shown pickup 2, then 3, etc.
-    const priority = ["ARRIVED", "EN_ROUTE", "ACCEPTED", "IN_PROGRESS"];
+    const priority = ["ARRIVED", "EN_ROUTE", "IN_PROGRESS", "ACCEPTED"];
     const sequenceOrdered = driverPickupSequence
       .map((pickup) => driverRides.find((ride) => ride.id === pickup.rideId))
       .filter((ride): ride is RidePost => Boolean(ride));
@@ -1723,9 +1717,65 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       .map((status) => sequenceOrdered.find((ride) => String(ride.dispatchStatus || ride.status || "").toUpperCase() === status)
         || driverRides.find((ride) => String(ride.dispatchStatus || ride.status || "").toUpperCase() === status))
       .find((ride): ride is RidePost => Boolean(ride));
-    return driverActive || activeRideActivity.find((ride) => ride.activityRole !== "DRIVER_NOTIFICATION" && isActive(ride)) || null;
+    const riderActive = priority.map(status => activeRideActivity.find(ride =>
+      ride.activityRole !== "DRIVER_NOTIFICATION" && isActive(ride) && (ride.dispatchStatus || ride.status) === status
+    )).find(Boolean);
+    if (riderActive && (riderActive.dispatchStatus || riderActive.status) !== "ACCEPTED"
+      && (driverActive?.dispatchStatus || driverActive?.status) === "ACCEPTED") return riderActive;
+    return driverActive || riderActive || null;
   }, [activeRideActivity, driverPickupSequence]);
   const activeAskRideIsDriver = activeAskRide?.activityRole === "DRIVER_NOTIFICATION";
+  const [permissionVersion, refreshPermission] = useState(0);
+  const trackingRideId = activeAskRideIsDriver && ["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(activeAskRide?.dispatchStatus || "")
+    ? activeAskRide?.id : undefined;
+  useEffect(() => {
+    setDriverPinEntry("");
+  }, [activeAskRide?.id, activeAskRide?.dispatchStatus, activeAskRide?.dispatchPhase]);
+
+  // A location update alone cannot tell us about a cancellation, a new PIN
+  // or the next stop. Sync the assigned trip separately, including on resume.
+  useEffect(() => {
+    if (!user?.id || driverTripActionBusy) return;
+    let cancelled = false;
+    let reading = false;
+    const refresh = async () => {
+      if (reading || AppState.currentState !== "active") return;
+      reading = true;
+      try {
+        const rows = await getRideActivity({ force: true });
+        if (!cancelled) setRideActivityRows(rows);
+      } catch {
+        // A failed read is not a cancellation.
+      } finally {
+        reading = false;
+      }
+    };
+    const timer = setInterval(() => void refresh(), activeAskRide ? 10_000 : 45_000);
+    const subscription = AppState.addEventListener("change", state => { if (state === "active") void refresh(); });
+    return () => { cancelled = true; clearInterval(timer); subscription.remove(); };
+  }, [user?.id, activeAskRide?.id, driverTripActionBusy]);
+
+  useEffect(() => {
+    if (!trackingRideId) return;
+    let cancelled = false;
+    let watch: Location.LocationSubscription | undefined;
+    const begin = async () => {
+      const permission = await Location.getForegroundPermissionsAsync();
+      if (cancelled || !permission.granted) return;
+      const subscription = await Location.watchPositionAsync(
+        { accuracy: Location.Accuracy.High, timeInterval: 10000, distanceInterval: 15 },
+        position => {
+          if (cancelled || Date.now() - position.timestamp > 60000) return;
+          void updateRideDriverLocation(trackingRideId, position.coords.latitude, position.coords.longitude).catch(() => undefined);
+        },
+      );
+      if (cancelled) subscription.remove();
+      else watch = subscription;
+    };
+    void begin().catch(() => undefined);
+    return () => { cancelled = true; watch?.remove(); };
+  }, [trackingRideId, permissionVersion]);
+
   const activeDriverPickup = useMemo(() => driverPickupSequence.find((pickup) => pickup.rideId === activeAskRide?.id), [driverPickupSequence, activeAskRide?.id]);
   useEffect(() => {
     const driverRide = activeRideActivity.find((ride) => {
@@ -1758,6 +1808,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     let cancelled = false;
     const refresh = async () => {
       try {
+        if (AppState.currentState !== "active") return;
         const response = await getRideDriverLocation(activeAskRide.id);
         if (cancelled) return;
         if (!response.available || !response.location) {
@@ -1766,6 +1817,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         }
         const nextLocation = {
           rideId: activeAskRide.id,
+          phase: response.phase || activeAskRide.dispatchPhase,
           latitude: response.location.latitude,
           longitude: response.location.longitude,
           ageSeconds: response.location.ageSeconds,
@@ -1776,7 +1828,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         // The endpoint is polled for live trips. Ignore an identical location
         // payload so an unchanged response cannot redraw the native map.
         setActiveRideDriverLocation((current) => {
-          if (current?.rideId !== nextLocation.rideId) return nextLocation;
+          if (current?.rideId !== nextLocation.rideId || current.phase !== nextLocation.phase) return nextLocation;
           const unchangedPosition = Math.abs(Number(current.latitude) - nextLocation.latitude) < 0.00001
             && Math.abs(Number(current.longitude) - nextLocation.longitude) < 0.00001;
           const unchangedTripState = current.distanceMiles === nextLocation.distanceMiles
@@ -1791,8 +1843,14 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 15_000);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [activeAskRide?.id, activeAskRide?.dispatchStatus, activeAskRide?.status]);
+    const listener = AppState.addEventListener("change", state => {
+      if (state === "active") {
+        refreshPermission(version => version + 1);
+        void refresh();
+      } else setActiveRideDriverLocation(null);
+    });
+    return () => { cancelled = true; clearInterval(timer); listener.remove(); };
+  }, [activeAskRide?.id, activeAskRide?.dispatchStatus, activeAskRide?.dispatchPhase, activeAskRide?.status]);
 
   // The saved-matches pill is independent from the dark action notification.
   // A ride or rental can be the most urgent notice, but it must never prevent
@@ -1889,48 +1947,56 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   }, [actionNotice?.id, housingMatches.length, housingMatchesOpen]);
 
   const finishAskPull = useCallback(() => {
-    if (!askLogoIsPulled.current) return;
-    askLogoIsPulled.current = false;
-    askLogoReturnTimer.current = setTimeout(() => {
-      askLogoReturnTimer.current = null;
-      Animated.parallel([
-        Animated.timing(askLogoPull, {
-          toValue: 0,
-          duration: 720,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pullReveal, {
-          toValue: 0,
-          duration: 480,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ]).start();
-    }, 3000);
-  }, [askLogoPull, pullReveal]);
+    // Hold only at full reveal, regardless of where the finger lifted.
+    askPullAnimation.current?.stop();
+    const animation = Animated.sequence([
+      Animated.timing(pullReveal, {
+        toValue: 1,
+        duration: 160,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.delay(3000),
+      Animated.timing(pullReveal, {
+        toValue: 0,
+        duration: 240,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
+    askPullAnimation.current = animation;
+    animation.start(() => {
+      if (askPullAnimation.current === animation) askPullAnimation.current = null;
+    });
+  }, [pullReveal]);
 
   const askPullResponder = useMemo(() => PanResponder.create({
-    // Do not use the scroll view's native rubber band: it moves every card.
-    // Capture a downward gesture only at the top and animate the Ask mark.
     onMoveShouldSetPanResponderCapture: (_event, gesture) => lastFeedScrollOffset.current <= 0
       && gesture.dy > 9 && Math.abs(gesture.dy) > Math.abs(gesture.dx) * 1.25,
-    onPanResponderMove: (_event, gesture) => {
-      if (gesture.dy <= 0) return;
-      if (askLogoReturnTimer.current) {
-        clearTimeout(askLogoReturnTimer.current);
-        askLogoReturnTimer.current = null;
-      }
-      askLogoIsPulled.current = true;
+    onPanResponderGrant: () => {
+      askPullAnimation.current?.stop();
       pullReveal.stopAnimation();
-      askLogoPull.stopAnimation();
-      pullReveal.setValue(Math.min(138, gesture.dy));
-      askLogoPull.setValue(Math.min(46, gesture.dy * 0.42));
+    },
+    onPanResponderMove: (_event, gesture) => {
+      pullReveal.setValue(Math.max(0, Math.min(1, gesture.dy / 110)));
     },
     onPanResponderRelease: finishAskPull,
     onPanResponderTerminate: finishAskPull,
     onPanResponderTerminationRequest: () => true,
-  }), [askLogoPull, finishAskPull, pullReveal]);
+  }), [finishAskPull, pullReveal]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", state => {
+      if (state !== "active") {
+        askPullAnimation.current?.stop();
+        pullReveal.setValue(0);
+      }
+    });
+    return () => {
+      subscription.remove();
+      askPullAnimation.current?.stop();
+    };
+  }, [pullReveal]);
 
   const handleFeedScroll = useCallback((offset: number) => {
     const currentOffset = Math.max(0, offset);
@@ -1945,10 +2011,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       lastFeedScrollOffset.current = currentOffset;
     }
   }, [actionNotice?.action, onBottomTabsCompactChange, setActionNoticeVisibility]);
-
-  useEffect(() => () => {
-    if (askLogoReturnTimer.current) clearTimeout(askLogoReturnTimer.current);
-  }, []);
 
   const openMemberProfile = useCallback((author: MemberProfileTarget) => {
     if (!author.id) return;
@@ -3786,13 +3848,13 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     : "";
   const activeRideStatus = String(activeAskRide?.dispatchStatus || activeAskRide?.status || "").toUpperCase();
   const activeRidePhase = String(activeAskRide?.dispatchPhase || "PICKUP").toUpperCase();
-  const activeRideIsDropoff = activeRidePhase === "DROPOFF";
+  const activeRideIsDropoff = activeRidePhase === "DROPOFF" || activeRidePhase === "ONBOARD";
   // Keep the arrival handoff open across navigation. Opening Chitthi can
   // unmount this screen, so a transient local boolean alone would wrongly
   // dismiss the prompt when the driver returns. The server-backed ARRIVED
   // status is the source of truth; only Start trip or Cancel ride clears it.
   const driverArrivalDecisionRequired = activeAskRideIsDriver && activeRideStatus === "ARRIVED" && !activeRideIsDropoff;
-  const activeRideMapDriverLocation = activeRideDriverLocation?.rideId === activeAskRide?.id && activeRideStatus !== "ACCEPTED" ? activeRideDriverLocation : null;
+  const activeRideMapDriverLocation = activeRideDriverLocation?.rideId === activeAskRide?.id && activeRideDriverLocation?.phase === activeAskRide?.dispatchPhase && activeRideStatus !== "ACCEPTED" ? activeRideDriverLocation : null;
   // Each active card has exactly one operational target: its fixed pickup or
   // (after all pickups) its fixed destination. Never use a rider's live
   // position for sequencing.
@@ -3811,9 +3873,9 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   // compact pickup map into a world map. A real on-trip driver may be away
   // from the rider, but never thousands of miles from their confirmed route.
   const activeRideLiveDriverIsRelevant = Boolean(activeRideLiveDriverPoint && activeRideDriverStart
-    && rideMapDistanceMiles(activeRideLiveDriverPoint, activeRideDriverStart) <= 250);
+    && rideMapDistanceMiles(activeRideLiveDriverPoint, activeRideDriverStart) <= Math.max(250, activeRidePickup ? rideMapDistanceMiles(activeRidePickup, activeRideDriverStart) + 50 : 0));
   const hasActiveRideDriverLocation = Boolean(activeRideLiveDriverPoint && activeRideLiveDriverIsRelevant);
-  const activeDriverLocationFresh = hasActiveRideDriverLocation && Number(activeRideMapDriverLocation?.ageSeconds || 0) <= 5 * 60;
+  const activeDriverLocationFresh = hasActiveRideDriverLocation && Number(activeRideMapDriverLocation?.ageSeconds ?? Infinity) <= 90;
   // A rider's point is always their agreed pickup point — never their moving
   // phone location. That keeps the handoff predictable while the compact map
   // follows the driver's shared position.
@@ -3932,30 +3994,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     const frame = requestAnimationFrame(() => activeRideJourneyRef.current?.scrollTo({ x: 0, animated: true }));
     return () => cancelAnimationFrame(frame);
   }, [activeRideJourneyKey]);
-  // A completed stop is deliberately removed from this key. That gives the
-  // next static map a new starting snapshot and leaves only future stops in
-  // view; location polling alone must never make the compact map jump.
-  const activeRideStopPlanKey = [
-    activeAskRide?.id || "",
-    ...activeRideRemainingStops.map((stop) => `${stop.rideId}:${stop.label}:${stop.latitude.toFixed(5)}:${stop.longitude.toFixed(5)}`),
-  ].join("|");
-  useEffect(() => {
-    if (activeRideStaticMapPlanKey === activeRideStopPlanKey) return;
-    setActiveRideStaticMapPlanKey(activeRideStopPlanKey);
-    setActiveRideStaticMapOrigin(null);
-  }, [activeRideStaticMapPlanKey, activeRideStopPlanKey]);
-  const activeRideLatestMapOrigin = hasActiveRideDriverLocation
-    ? activeRideLiveDriverPoint
-    : activeRideDriverStart || activeRidePickup;
-  useEffect(() => {
-    // Only the driver uses a fixed route snapshot. Riders follow shared GPS.
-    if (activeAskRideIsDriver && !activeRideStaticMapOrigin && activeRideLatestMapOrigin) {
-      setActiveRideStaticMapOrigin(activeRideLatestMapOrigin);
-    }
-  }, [activeAskRideIsDriver, activeRideLatestMapOrigin, activeRideStaticMapOrigin]);
-  const activeRideMapOrigin = activeAskRideIsDriver
-    ? activeRideStaticMapOrigin || activeRideLatestMapOrigin
-    : activeRideLiveDriverPoint;
+  const activeRideMapOrigin = hasActiveRideDriverLocation ? activeRideLiveDriverPoint
+    : activeAskRideIsDriver ? activeRideDriverStart : null;
   // Driver view: current driver position → each agreed pickup → offered trip
   // destination. Rider view: driver position → that rider's fixed pickup.
   const activeRideMapDestination = activeAskRideIsDriver
@@ -3977,8 +4017,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       ? "Ride in progress"
       : activeRideStatus === "EN_ROUTE"
         ? activeDriverLocationFresh && activeRideMapDriverLocation?.etaMinutes != null && activeRideMapDriverLocation.source !== "STRAIGHT_LINE"
-          ? `${activeRideMapDriverLocation.etaMinutes} min away · ${activeAskRideIsDriver ? "Rider pickup" : "Driver on the way"}`
-          : activeAskRideIsDriver ? (activeRideIsDropoff ? "On the way to destination" : "On the way to pickup") : "Driver on the way"
+          ? `${activeRideMapDriverLocation.etaMinutes} min ${activeRideIsDropoff ? "to destination" : "to pickup"}`
+          : activeRideIsDropoff ? "On the way to destination" : activeAskRideIsDriver ? "On the way to pickup" : "Driver on the way"
         : "Ride confirmed";
   const activeRideEtaLabel = activeDriverLocationFresh && activeRideMapDriverLocation?.etaMinutes != null && activeRideMapDriverLocation.source !== "STRAIGHT_LINE"
     ? `${activeRideMapDriverLocation.etaMinutes} min`
@@ -3990,11 +4030,12 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     ? ["Ride cancelled"]
     : activeRideStatus === "ARRIVED"
     ? [activeAskRideIsDriver ? (activeRideIsDropoff ? "You reached the destination" : "You have arrived") : (activeRideIsDropoff ? "You reached your destination" : "Driver has arrived")]
+    : activeRideStatus === "IN_PROGRESS" ? ["Ride in progress"]
     : activeDriverLocationFresh
-      ? [activeRideEtaLabel ? `${activeRideEtaLabel}${activeAskRideIsDriver ? (activeRideIsDropoff ? " to destination" : " to pickup") : " away"}` : activeAskRideIsDriver ? (activeRideIsDropoff ? "On the way to destination" : "On the way to pickup") : "Driver on the way", ...(activeRideDistanceText ? [activeRideDistanceText] : [])]
+      ? [activeRideEtaLabel ? `${activeRideEtaLabel}${activeRideIsDropoff ? " to destination" : " to pickup"}` : activeRideIsDropoff ? "On the way to destination" : activeAskRideIsDriver ? "On the way to pickup" : "Driver on the way", ...(activeRideDistanceText ? [activeRideDistanceText] : [])]
       : hasActiveRideDriverLocation
         ? [`Last shared ${Math.max(1, Math.round(Number(activeRideMapDriverLocation?.ageSeconds || 0) / 60))} min ago`]
-        : [activeAskRideIsDriver ? (activeRideIsDropoff ? "Ready for drop-off" : "Ready to start pickup") : activeRideStatusText];
+        : [activeRideStatusText];
   const activeRideMapStatusKey = activeRideMapStatusItems.join("|");
   useEffect(() => {
     setActiveRideMapStatusIndex(0);
@@ -4116,12 +4157,14 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         text: "Cancel ride", style: "destructive", onPress: () => {
           void (async () => {
             try {
+              setDriverTripActionBusy(true);
               const updated = await respondToRideDispatch(activeAskRide.id, activeAskRideIsDriver ? "CANCELLED" : "RIDER_CANCELLED");
               if (activeAskRideIsDriver) await stopActiveRideLocationSharing(activeAskRide.id);
               setRideActivityRows((current) => current.map((ride) => ride.id === activeAskRide.id ? { ...ride, ...updated } : ride));
-              setDriverArrivalContactOpen(false);
             } catch (error) {
               Alert.alert("Could not cancel ride", error instanceof Error ? error.message : "Please try again.");
+            } finally {
+              setDriverTripActionBusy(false);
             }
           })();
         }
@@ -4138,11 +4181,12 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       return;
     }
 
+    refreshPermission(version => version + 1);
     // A last-known position makes the rider's map useful immediately. A fresh
     // GPS reading is deliberately requested afterwards, so acquiring a precise
     // fix never makes "Start to pickup" feel stuck.
     try {
-      const lastKnown = await Location.getLastKnownPositionAsync();
+      const lastKnown = await Location.getLastKnownPositionAsync({ maxAge: 30000, requiredAccuracy: 100 });
       if (lastKnown) {
         await updateRideDriverLocation(rideId, lastKnown.coords.latitude, lastKnown.coords.longitude);
       }
@@ -4151,10 +4195,12 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     }
 
     try {
-      await startActiveRideLocationSharing(rideId);
+      const sharing = permission.background && await startActiveRideLocationSharing(rideId);
+      if (!sharing || !sharing.backgroundAvailable) {
+        Alert.alert("Foreground tracking only", "Keep FairFares open to share location. Background tracking is unavailable on this device.");
+      }
     } catch {
-      // Foreground location is still useful even if this installed build does
-      // not include the native background-task dependency yet.
+      Alert.alert("Foreground tracking only", "Keep FairFares open to share your location.");
     }
 
     void Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
@@ -4174,7 +4220,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       if (action === "EN_ROUTE") {
         // Do not block the status transition on iOS/Android GPS startup.
         // Riders are informed right away; sharing continues to initialize.
-        void beginActiveRideLocationSharing(updated.id);
+        void beginActiveRideLocationSharing(updated.id).catch(() => Alert.alert("Location sharing paused", "Check your location permissions."));
       }
       setRideActivityRows((current) => current.map((ride) => ride.id === activeAskRide.id ? { ...ride, ...updated } : ride));
       if (action === "EN_ROUTE" && options?.openRouteMap) {
@@ -4183,13 +4229,11 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       // The arrival sheet is a pickup handoff (PIN/call/message). A drop-off
       // is confirmed in the compact card instead; it must not show a pickup
       // PIN or obscure the destination flow.
-      if (action === "ARRIVED" && String(updated.dispatchPhase || "PICKUP").toUpperCase() !== "DROPOFF") setDriverArrivalContactOpen(true);
       if (action === "START_RIDE") {
-        setDriverArrivalContactOpen(false);
         // START_RIDE may atomically promote the next confirmed passenger to
         // EN_ROUTE. Read through the invalidated activity cache now so pickup
         // 2 is visible immediately instead of waiting for a screen refresh.
-        const refreshedRides = await getRideActivity();
+        const refreshedRides = await getRideActivity({ force: true });
         setRideActivityRows(refreshedRides);
         return refreshedRides;
       }
@@ -4203,7 +4247,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   };
 
   const startArrivalHandoff = async () => {
-    const started = await updateDriverAskTrip("START_RIDE", activeAskRide?.pickupPin || "");
+    if (!driverArrivalDecisionRequired || driverTripActionBusy || driverPinEntry.length !== 4) return;
+    const started = await updateDriverAskTrip("START_RIDE", driverPinEntry);
     if (started) {
       const nextActive = Array.isArray(started)
         ? started.find((ride) => ride.activityRole === "DRIVER_NOTIFICATION" && String(ride.dispatchStatus || ride.status || "").toUpperCase() === "EN_ROUTE")
@@ -4218,10 +4263,11 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     const completed = await updateDriverAskTrip("COMPLETED");
     if (!completed) return;
     try {
-      const refreshedRides = await getRideActivity();
+      const refreshedRides = await getRideActivity({ force: true });
       setRideActivityRows(refreshedRides);
-      const nextActive = refreshedRides.find((ride) => ride.activityRole === "DRIVER_NOTIFICATION" && String(ride.dispatchStatus || ride.status || "").toUpperCase() === "EN_ROUTE");
+      const nextActive = refreshedRides.find((ride) => activeAskRide?.matchedRideId && ride.matchedRideId === activeAskRide.matchedRideId && ride.activityRole === "DRIVER_NOTIFICATION" && String(ride.dispatchStatus || ride.status || "").toUpperCase() === "EN_ROUTE");
       if (nextActive) {
+        void beginActiveRideLocationSharing(nextActive.id).catch(() => Alert.alert("Location sharing paused", "Check location permissions."));
         openNextPickupRoute(nextActive);
       } else {
         await stopActiveRideLocationSharing();
@@ -4246,25 +4292,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
 
   return <View style={styles.screen}>
     {expandedReactionTarget && !detail ? <Pressable style={styles.reactionDismissLayer} onPress={() => { reactionLongPressTarget.current = ""; setExpandedReactionTarget(""); }} accessibilityLabel="Close reactions" /> : null}
-    <Animated.View
-      pointerEvents="none"
-      style={[
-        styles.pullRentalPromo,
-        {
-          top: Math.max(0, safeAreaInsets.top - 12),
-          opacity: pullReveal.interpolate({ inputRange: [0, 46, 130], outputRange: [0, 0.82, 1], extrapolate: "clamp" }),
-          transform: [{ translateY: pullReveal.interpolate({ inputRange: [0, 46, 130], outputRange: [22, 10, 0], extrapolate: "clamp" }) }, { scale: pullReveal.interpolate({ inputRange: [0, 46, 130], outputRange: [0.94, 0.97, 1], extrapolate: "clamp" }) }],
-        },
-      ]}
-      accessibilityElementsHidden
-    >
-      <View style={styles.pullRentalPromoTitleRow}>
-        <Text style={styles.pullRentalPromoScript}>Rent a</Text>
-        <Text style={styles.pullRentalPromoScript}> car</Text>
-      </View>
-      <Text style={styles.pullRentalPromoOffer}>from $25/day</Text>
-      <Text style={styles.pullRentalPromoTerms}>Taxes & fees may apply</Text>
-    </Animated.View>
     <Animated.FlatList
       data={loading ? [] : feedRows}
       keyExtractor={(item) => item.key}
@@ -4285,19 +4312,22 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       onScroll={(event) => handleFeedScroll(event.nativeEvent.contentOffset.y)}
       refreshControl={<RefreshControl refreshing={refreshing} tintColor={theme.colors.brand} progressViewOffset={Platform.OS === "android" ? safeAreaInsets.top + 92 : 0} onRefresh={() => { setRefreshing(true); setActionNoticeRefreshKey((current) => current + 1); void load(true); }} />}
       ListHeaderComponent={<>
-      <Animated.View
-        style={[styles.heroPosterFrame, {
-          opacity: heroEntrance.interpolate({ inputRange: [0, 0.45, 1], outputRange: [0.25, 0.9, 1] }),
-          transform: [{
-            translateY: askLogoPull
-          }, {
-            translateY: heroEntrance.interpolate({ inputRange: [0, 1], outputRange: [64, 0] })
-          }]
-        }]}
-        accessibilityLabel="Ask Community"
-      >
-        <Image source={communityHeroPoster} style={styles.heroPoster} resizeMode="contain" />
-      </Animated.View>
+      <View style={styles.heroPosterFrame} accessibilityLabel="Ask Community">
+        <Animated.View style={[styles.askPullTrack, {
+          transform: [{ translateY: pullReveal.interpolate({ inputRange: [0, 1], outputRange: [-78, 0] }) }],
+        }]}>
+          <View style={styles.pullRentalPromo} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <Text style={[styles.pullRentalPromoScript, language === "te" && styles.rentalPromoTeluguLead]} numberOfLines={1} adjustsFontSizeToFit>{t("rentalPromoLead")}</Text>
+            <Text style={[styles.pullRentalPromoOffer, language === "te" && styles.rentalPromoTeluguEnd]} numberOfLines={1} adjustsFontSizeToFit>{t("rentalPromoEnd")}</Text>
+          </View>
+          <Animated.View style={[styles.askLogoSlot, {
+            opacity: heroEntrance.interpolate({ inputRange: [0, 0.45, 1], outputRange: [0.25, 0.9, 1] }),
+            transform: [{ translateY: heroEntrance.interpolate({ inputRange: [0, 1], outputRange: [64, 0] }) }],
+          }]}>
+            <Image source={communityHeroPoster} style={styles.heroPoster} resizeMode="contain" />
+          </Animated.View>
+        </Animated.View>
+      </View>
       <View style={[styles.quickComposer, isLight && styles.quickComposerLight]}>
         <UserAvatar photoUrl={user?.profilePhotoUrl} style={styles.composerAvatar} imageStyle={styles.composerAvatarImage} fallback={<Text style={styles.avatarInitials}>{initials(user?.name || "FairFares")}</Text>} />
         <TactilePressable style={[styles.composerPrompt, isLight && styles.composerPromptLight]} onPress={openComposer} accessibilityRole="button" accessibilityLabel={t("writeSomething")}><Text style={[styles.composerPromptText, isLight && styles.textSecondaryLight]}>{t("writeSomething")}</Text></TactilePressable>
@@ -4307,11 +4337,11 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       <View style={[styles.feedControls, styles.feedControlsCompact, isLight && styles.feedControlsLight]}><TouchableOpacity style={[styles.feedLocationButton, styles.feedLocationButtonCompact]} onPress={() => { setCityDraft(groupSuggestionCity); setCityPickerOpen(true); }} accessibilityRole="button" accessibilityLabel={groupSuggestionCity ? t("changeFeedCity", { city: groupSuggestionCity }) : t("useCurrentLocation")}><View><Text style={[styles.relevanceTitle, styles.relevanceTitleCompact, isLight && styles.textPrimaryLight]}>{groupSuggestionCity ? groupSuggestionCity.split(",", 1)[0] : t("chooseLocation")} <Text style={styles.cityChevron}>⌄</Text></Text><Text style={[styles.relevanceSubtitle, isLight && styles.textSecondaryLight]}>{category !== "ALL" ? categoryLabels[category] : locationResolving && !groupSuggestionCity ? t("findingCurrentCity") : groupSuggestionCity ? t("localPosts") : t("useCurrentLocation")}</Text></View></TouchableOpacity><TouchableOpacity style={[styles.languageQuickToggle, isLight && styles.languageQuickToggleLight]} onPress={() => setLanguage(language === "en" ? "te" : "en")} accessibilityRole="button" accessibilityLabel={language === "en" ? t("switchToTelugu") : t("switchToEnglish")}><Text style={styles.languageQuickToggleText}>{language === "en" ? "తె" : "EN"}</Text></TouchableOpacity></View>
       {activeAskRide ? <View style={styles.activeRideAskCompact} accessibilityLabel={`Active trip. ${activeRideStatusText}`}>
         {activeRideCanRenderMap ? <View style={styles.activeRideAskMapShell}><TouchableOpacity style={styles.activeRideAskMap} onPress={openActiveRideMap} activeOpacity={0.9} accessibilityRole="button" accessibilityLabel={activeAskRideIsDriver ? "Open pickup route in Maps" : "Open your pickup map in Maps"}>
-          <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={activeRideMapOrigin!} destination={activeRideMapDestination!} originLabel={activeAskRideIsDriver ? "Driver" : hasActiveRideDriverLocation ? "Driver" : "Driver start"} destinationLabel={activeAskRideIsDriver ? "Route destination" : "Your pickup"} waypoints={activeRidePickupWaypoints} tight interactive={false} />
+          <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${activeAskRide.dispatchPhase}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={activeRideMapOrigin!} destination={activeRideMapDestination!} originLabel={activeAskRideIsDriver ? "Driver" : hasActiveRideDriverLocation ? "Driver" : "Driver start"} destinationLabel={activeAskRideIsDriver ? "Route destination" : activeRideIsDropoff ? "Your destination" : "Your pickup"} waypoints={activeRidePickupWaypoints} tight interactive={false} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,.72)", "rgba(0,0,0,.20)", "rgba(0,0,0,0)"]} style={styles.activeRideAskMapTopFade} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,.18)", "rgba(0,0,0,.78)"]} style={styles.activeRideAskMapBottomFade} />
           <View pointerEvents="none" style={[styles.activeRideAskMapStatus, activeRideShowingEta && styles.activeRideAskMapStatusEta, activeRideStatus === "ARRIVED" && styles.activeRideAskMapStatusArrived]}><Text style={[styles.activeRideAskMapStatusText, activeRideShowingEta && styles.activeRideAskMapStatusEtaText, activeRideStatus === "ARRIVED" && styles.activeRideAskMapStatusArrivedText]}>{activeRideMapStatus}</Text></View>
-          {activeRideStatus === "ARRIVED" && activeAskRide.pickupPin ? <View pointerEvents="none" style={styles.activeRideAskPickupPin}><Text style={styles.activeRideAskPickupPinLabel}>{activeAskRideIsDriver ? "RIDER PICKUP PIN" : "SHARE PICKUP PIN"}</Text><Text style={styles.activeRideAskPickupPinValue}>{activeAskRide.pickupPin}</Text></View> : null}
+          {activeRideStatus === "ARRIVED" && !activeAskRideIsDriver && activeRidePhase === "PICKUP" && activeAskRide.pickupPin ? <View pointerEvents="none" style={styles.activeRideAskPickupPin}><Text style={styles.activeRideAskPickupPinLabel}>PICKUP PIN</Text><Text style={styles.activeRideAskPickupPinValue}>{activeAskRide.pickupPin}</Text></View> : null}
           <View pointerEvents="none" style={styles.activeRideAskMapOpen}><Text style={styles.activeRideAskOpenMaps}>Open route map ↗</Text></View>
           <View pointerEvents="none" style={styles.activeRideAskMapMetaRow}>
             <Text style={styles.activeRideAskDistance} numberOfLines={1}>{activeDriverPickupLabel || activeRideRouteLabel}</Text>
@@ -4320,9 +4350,12 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           <View style={styles.activeRideSummaryCopy}>
             <Text style={styles.activeRideSummaryTitle}>{activeRideStatusText}</Text>
             <Text style={styles.activeRideSummaryText}>{activeRideRouteLabel}</Text>
+            {!activeAskRideIsDriver && activeRideStatus === "ARRIVED" && !activeRideIsDropoff && activeAskRide.pickupPin
+              ? <Text style={styles.activeRideSummaryTitle}>Pickup PIN · {activeAskRide.pickupPin}</Text> : null}
           </View>
-          <Text style={styles.activeRideSummaryAction}>Open pickup ↗</Text>
+          <Text style={styles.activeRideSummaryAction}>{activeRideIsDropoff ? "Open destination ↗" : "Open pickup ↗"}</Text>
         </TouchableOpacity>}
+        {["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(activeRideStatus) && <TripSafety rideId={activeAskRide.id} />}
         {!(activeAskRideIsDriver && activeRideJourneyStops.length) ? <View style={styles.activeRideAskActions}>
           {activeAskRideIsDriver && activeRideStatus === "ACCEPTED" ? <TouchableOpacity style={styles.activeRideAskAction} onPress={confirmStartPickup} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideAskActionText}>{driverTripActionBusy ? "Starting…" : "Start to pickup"}</Text></TouchableOpacity> : null}
           {activeAskRideIsDriver && activeRideStatus === "EN_ROUTE" ? <TouchableOpacity style={styles.activeRideAskAction} onPress={() => void updateDriverAskTrip("ARRIVED")} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideAskActionText}>{driverTripActionBusy ? "Updating…" : "I've arrived"}</Text></TouchableOpacity> : null}
@@ -4428,16 +4461,17 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       ListEmptyComponent={loading ? <ActivityIndicator style={styles.loader} color={theme.colors.brand} size="large" /> : null}
       ListFooterComponent={selectedGroup && localHasMore ? renderLocalMore() : null}
     />
-    <Modal visible={driverArrivalContactOpen || driverArrivalDecisionRequired} transparent animationType="fade" onRequestClose={() => { /* Arrival acknowledgement requires an explicit trip decision. */ }}>
-      <View style={styles.driverPinModalBackdrop}>
+    <Modal visible={driverArrivalDecisionRequired} transparent animationType="fade" onRequestClose={() => { /* Arrival acknowledgement requires an explicit trip decision. */ }}>
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.driverPinModalBackdrop}>
         <View style={styles.driverPinModalCard}>
           <Text style={styles.driverPinModalEyebrow}>PICKUP {activeDriverPickup?.order || 1} OF {driverPickupSequence.length || 1}</Text>
           <Text style={styles.driverPinModalTitle}>You’ve arrived</Text>
+          {activeAskRide && <TripSafety rideId={activeAskRide.id} />}
           <View style={styles.driverArrivalRiderIdentity}>
             <UserAvatar photoUrl={activeAskRide?.ownerPhotoUrl} style={styles.driverArrivalRiderAvatar} imageStyle={styles.driverArrivalRiderAvatarImage} fallback={<Text style={styles.driverArrivalRiderInitials}>{avatarInitials(activeAskRide?.ownerName || "Rider", "R")}</Text>} />
             <View style={styles.driverArrivalRiderCopy}>
               <Text style={styles.driverArrivalRiderName} numberOfLines={1}>{activeAskRide?.ownerName || "Your rider"}</Text>
-              <Text style={styles.driverPinModalCopy}>Pickup PIN · {activeAskRide?.pickupPin || "—"}</Text>
+              <Text style={styles.driverPinModalCopy}>Ask the rider for their pickup PIN.</Text>
             </View>
           </View>
           <View style={styles.driverArrivalContactActions}>
@@ -4448,10 +4482,13 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
               <ArrivalContactIcon type="message" /><Text style={styles.driverArrivalContactText}>Message</Text>
             </TouchableOpacity>
           </View>
-          <TouchableOpacity style={styles.driverPinConfirm} onPress={() => void startArrivalHandoff()} disabled={driverTripActionBusy}><Text style={styles.driverPinConfirmText}>{driverTripActionBusy ? "Starting…" : startFromArrivalLabel}</Text></TouchableOpacity>
+          <TextInput style={styles.driverPinModalInput} value={driverPinEntry} keyboardType="number-pad" maxLength={4}
+            placeholder="4-digit PIN" accessibilityLabel="Rider pickup PIN" placeholderTextColor="#9ea8ad"
+            onChangeText={value => setDriverPinEntry(value.replace(/\D/g, "").slice(0, 4))} />
+          <TouchableOpacity style={[styles.driverPinConfirm, driverPinEntry.length !== 4 && styles.driverPinConfirmDisabled]} onPress={() => void startArrivalHandoff()} disabled={driverTripActionBusy || driverPinEntry.length !== 4}><Text style={styles.driverPinConfirmText}>{driverTripActionBusy ? "Starting…" : startFromArrivalLabel}</Text></TouchableOpacity>
           <TouchableOpacity style={styles.driverArrivalCancelRide} onPress={cancelActiveAskRide}><Text style={styles.driverArrivalCancelRideText}>Cancel ride</Text></TouchableOpacity>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
     {actionNotice && (!housingMatches.length || housingMatchesOpen || deferHousingMatchPill) ? <Animated.View pointerEvents="box-none" style={[styles.actionNoticeOverlay, { bottom: notificationDockBottom }]}>
       <Animated.View style={[styles.actionNotice, isLight ? styles.actionNoticeLight : styles.actionNoticeDark, {
@@ -5425,8 +5462,13 @@ const styles = StyleSheet.create({
   currentLocationCard: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 11, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 15, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel }, currentLocationPin: { width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.panel2 }, currentLocationPinText: { color: theme.colors.brand, fontSize: 25, lineHeight: 28, fontWeight: "800" }, currentLocationCopy: { flex: 1 }, currentLocationEyebrow: { color: theme.colors.brand, fontSize: 8, fontWeight: "900", letterSpacing: .8 }, currentLocationCity: { color: theme.colors.text, fontSize: 15, fontWeight: "900", marginTop: 2 }, currentLocationArea: { color: theme.colors.muted, fontSize: 10, lineHeight: 14, marginTop: 2 }, currentLocationArrow: { color: theme.colors.brand, fontSize: 28, lineHeight: 30, fontWeight: "300" },
   inlineCommunities: { marginVertical: 10, paddingVertical: 16, gap: 9, borderRadius: 19, borderWidth: 1, borderColor: "rgba(255,255,255,.09)", backgroundColor: "#181818", shadowColor: "#000", shadowOpacity: .28, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 5, overflow: "hidden" }, inlineCommunityHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16 }, inlineCommunityEyebrow: { color: theme.colors.brand, fontSize: 9, fontWeight: "900", letterSpacing: .8 }, inlineCommunityTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "900", marginTop: 2 }, inlineCommunitySwipe: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, minHeight: 31, borderRadius: 999, backgroundColor: "#242424" }, inlineCommunitySwipeText: { color: theme.colors.muted, fontSize: 10, fontWeight: "800" }, inlineCommunitySwipeArrow: { color: theme.colors.brand, fontSize: 20, fontWeight: "900", marginTop: -1 }, inlineCommunityBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, paddingHorizontal: 16 }, inlineCommunityRail: { paddingHorizontal: 16, gap: 10 }, inlineCommunityCard: { width: 140, minHeight: 170, padding: 11, borderRadius: 15, borderWidth: 1, borderColor: "rgba(255,255,255,.07)", backgroundColor: "#242424", alignItems: "center", shadowColor: "#000", shadowOpacity: .24, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 3 }, inlineCommunityPhoto: { width: 54, height: 54, borderRadius: 27, marginBottom: 7, backgroundColor: "#171717" }, inlineCommunityPhotoImage: { borderRadius: 27 }, inlineCommunityPhotoGlyph: { fontSize: 25 }, inlineCommunityName: { color: theme.colors.text, fontSize: 12, lineHeight: 14, fontWeight: "900", minHeight: 28, textAlign: "center" }, inlineCommunityMeta: { color: theme.colors.muted, fontSize: 9, marginTop: 2, maxWidth: "100%" }, inlineCommunityMembers: { color: theme.colors.muted, fontSize: 9, fontWeight: "700", marginTop: 2, marginBottom: 7 }, inlineJoinButton: { width: "100%", minHeight: 31, alignItems: "center", justifyContent: "center", borderRadius: 999, backgroundColor: theme.colors.brand, paddingHorizontal: 11 }, inlineJoinedButton: { borderWidth: 1, borderColor: "rgba(255,255,255,.10)", backgroundColor: "#181818" }, inlineJoinText: { color: "#06291e", fontSize: 11, fontWeight: "900" }, inlineJoinedText: { color: theme.colors.text },
   hero: { minHeight: 136, gap: 11, padding: 16, paddingTop: 23, backgroundColor: "#071e1b", borderWidth: 1, borderColor: "#17604e", borderRadius: 28, overflow: "hidden" }, heroTop: { width: "100%", flexDirection: "row", alignItems: "center", gap: 12 }, heroMark: { width: 92, height: 70, justifyContent: "center" }, askBadge: { width: 82, height: 55, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: "#ef3e42", transform: [{ rotate: "-5deg" }], shadowColor: "#000", shadowOpacity: .25, shadowRadius: 5, shadowOffset: { width: 0, height: 3 } }, askBadgeText: { color: "#fff", fontSize: 29, fontStyle: "italic", fontWeight: "900" }, chatBubbles: { position: "absolute", right: 0, top: -5 }, chatBubbleBlue: { color: "#e8fff7", backgroundColor: "#16a878", borderRadius: 14, overflow: "hidden", paddingHorizontal: 8, paddingVertical: 3, fontSize: 9 }, chatBubbleGold: { alignSelf: "flex-end", marginTop: -1, color: "#fff7d1", backgroundColor: "#f0a800", borderRadius: 9, overflow: "hidden", paddingHorizontal: 5, fontSize: 7 }, heroCopy: { flex: 1 }, communityTag: { alignSelf: "flex-start", minWidth: 150, height: 43, flexDirection: "row", alignItems: "center", justifyContent: "center", paddingHorizontal: 13, backgroundColor: "#fff5cf", borderWidth: 2, borderColor: "#e9aa20", borderRadius: 10, transform: [{ rotate: "-2deg" }], shadowColor: "#000", shadowOpacity: .22, shadowRadius: 4, shadowOffset: { width: 0, height: 2 } }, communityTagTail: { position: "absolute", left: -5, bottom: -4, width: 12, height: 12, backgroundColor: "#fff5cf", borderLeftWidth: 2, borderBottomWidth: 2, borderColor: "#e9aa20", transform: [{ rotate: "-20deg" }] }, communityTagDot: { position: "absolute", right: 6, color: "#e9aa20", fontSize: 7 }, heroCommunity: { color: "#082b62", fontSize: 24, lineHeight: 30, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -0.4 }, eyebrow: { ...theme.typography.eyebrow, color: "#72d9ae" }, title: { color: "#fff", fontSize: 31, lineHeight: 36, fontWeight: "800" }, subtitle: { width: "100%", color: "#f2faf7", fontSize: 14, lineHeight: 20, marginTop: 2, paddingHorizontal: 4 }, askButton: { backgroundColor: theme.colors.brand, borderRadius: 999, paddingHorizontal: 14, minHeight: 38, justifyContent: "center" }, askButtonText: { color: "#06291e", fontWeight: "800", fontSize: 14 },
-  heroPosterFrame: { width: "100%", height: 78, alignItems: "center", justifyContent: "center" }, heroPoster: { width: "58%", height: 68 },
-  pullRentalPromo: { position: "absolute", left: 22, right: 22, zIndex: 40, elevation: 40, overflow: "visible", alignItems: "center", justifyContent: "center", paddingTop: 3 }, pullRentalPromoTitleRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", overflow: "visible" }, pullRentalPromoScript: { color: "rgba(247,255,252,.88)", fontSize: 38, lineHeight: 46, includeFontPadding: false, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -1.1, textShadowColor: "rgba(255,255,255,.42)", textShadowRadius: 7, textShadowOffset: { width: 0, height: 1 } }, pullRentalPromoOffer: { color: "rgba(222,255,241,.88)", fontSize: 14, lineHeight: 18, includeFontPadding: false, fontWeight: "900", letterSpacing: .35, marginTop: -4, textShadowColor: "rgba(19,187,132,.70)", textShadowRadius: 9, textShadowOffset: { width: 0, height: 2 } }, pullRentalPromoTerms: { color: "rgba(220,235,228,.62)", fontSize: 9, lineHeight: 12, includeFontPadding: false, fontWeight: "700", marginTop: 1, letterSpacing: .15 },
+  heroPosterFrame: { width: "100%", height: 78, overflow: "hidden" },
+  askPullTrack: { width: "100%", height: 156 },
+  askLogoSlot: { height: 78, alignItems: "center", justifyContent: "center" }, heroPoster: { width: "58%", height: 68 },
+  pullRentalPromo: { height: 78, alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  rentalPromoTeluguLead: { fontFamily: Platform.OS === "ios" ? "System" : "sans-serif", fontSize: 26, lineHeight: 38, letterSpacing: 0 },
+  rentalPromoTeluguEnd: { fontSize: 17, lineHeight: 26, marginTop: 0, letterSpacing: 0 },
+  pullRentalPromoScript: { color: "rgba(247,255,252,.88)", fontSize: 38, lineHeight: 46, includeFontPadding: false, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -1.1, textShadowColor: "rgba(255,255,255,.42)", textShadowRadius: 7, textShadowOffset: { width: 0, height: 1 } }, pullRentalPromoOffer: { color: "rgba(222,255,241,.88)", fontSize: 14, lineHeight: 18, includeFontPadding: false, fontWeight: "900", letterSpacing: .35, marginTop: -4, textShadowColor: "rgba(19,187,132,.70)", textShadowRadius: 9, textShadowOffset: { width: 0, height: 2 } },
   actionNoticeOverlay: { position: "absolute", left: 0, right: 0, zIndex: 20, alignItems: "center" }, actionNotice: { width: "78%", maxWidth: 310, flexDirection: "row", alignItems: "center", borderRadius: 13, borderWidth: 1, borderColor: "#484c4a", backgroundColor: "#1b1d1c", paddingLeft: 7, paddingRight: 4, overflow: "hidden", shadowColor: "#000", shadowOpacity: .46, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 11 }, actionNoticeLight: { backgroundColor: "#ffffff", borderColor: "#d5e6df" }, actionNoticeDark: { backgroundColor: "#1b1d1c", borderColor: "#484c4a", shadowColor: "#000000" }, actionNoticeTap: { flex: 1, minWidth: 0, height: 40, flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 5 }, actionNoticeIcon: { width: 27, height: 27, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#d9fae9" }, actionNoticeIconText: { color: "#087052", fontSize: 13, lineHeight: 16, fontWeight: "800" }, actionNoticeTitle: { flex: 1, minWidth: 0, color: "#10211c", fontSize: 13, lineHeight: 17, fontWeight: "800" }, actionNoticeClose: { width: 30, height: 38, alignItems: "center", justifyContent: "center" }, actionNoticeCloseText: { color: "#c4cbc7", fontSize: 27, lineHeight: 28, fontWeight: "300" },
   actionNoticeTitleDark: { color: "#edf8f2" }, actionNoticeBodyDark: { color: "#a9bcb4" },
   topicGrid: { flexDirection: "row", alignItems: "stretch", paddingTop: 9, paddingHorizontal: 4, paddingRight: 24, borderBottomWidth: 1, borderBottomColor: theme.colors.line }, topicCard: { minWidth: 94, minHeight: 86, paddingHorizontal: 8, alignItems: "center", justifyContent: "center", backgroundColor: "transparent", borderBottomWidth: 3, borderBottomColor: "transparent" }, topicSelected: { borderBottomColor: theme.colors.soft, transform: [{ scale: 0.98 }] }, topicInlineLabel: { alignItems: "center", justifyContent: "center", gap: 4 }, topicInlineIcon: { fontSize: 34, lineHeight: 38, flexShrink: 0 }, topicImage: { width: 0, height: 0, marginBottom: 0 }, topicTitle: { color: theme.colors.muted, fontWeight: "600", textAlign: "center", letterSpacing: -0.14 }, topicSubtitle: { display: "none" }, tipCard: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 13, borderRadius: 18, paddingHorizontal: 17, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line }, tipIcon: { fontSize: 25 }, tipTitle: { color: theme.colors.text, fontWeight: "700", fontSize: 16 }, tipBody: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, marginTop: 3 }, tipArrow: { color: theme.colors.soft, fontSize: 38, fontWeight: "300" },

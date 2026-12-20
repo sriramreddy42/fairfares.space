@@ -3,7 +3,7 @@ import { BootstrapPayload, Car, ChatConversation, ChatGroupMember, ChatMessage, 
 import Constants from "expo-constants";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
-import { Platform } from "react-native";
+import { NativeModules, Platform } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImageManipulator from "expo-image-manipulator";
 import { Directory, File, Paths } from "expo-file-system";
@@ -198,6 +198,7 @@ function currentApiBase() {
 export async function setAuthToken(token: string) {
   if (authToken !== token) {
     authTokenGeneration += 1;
+    syncLockScreen([]);
     encryptedUploadSessionControllers.forEach((controller) => controller.abort());
     activityReadCache.clear();
     chatDeviceRegistrationCache.clear();
@@ -862,13 +863,46 @@ export async function getRideListing(rideId: string) {
   return payload.rides[0] || null;
 }
 
+let lockTrip: { id: string; phase?: string; status?: string; label: string; eta?: number; expires: number } | undefined;
+
+function publishLockTrip() {
+  if (!lockTrip) return;
+  const eta = lockTrip.expires > Date.now() ? lockTrip.eta : undefined;
+  NativeModules.FairFaresTripBridge?.sync(lockTrip.id, lockTrip.label + (eta ? " · " + eta + " min" : ""));
+}
+
+function syncLockScreen(rows: RidePost[]) {
+  if (Platform.OS !== "ios") return;
+  const active = ["ARRIVED", "EN_ROUTE", "IN_PROGRESS"]
+    .map(status => rows.find(ride => ride.dispatchStatus === status && !ride.tripCompleted))
+    .find(Boolean);
+  const dropoff = active?.dispatchPhase === "DROPOFF";
+  const stage = active?.dispatchStatus === "IN_PROGRESS" ? "Ride in progress"
+    : active?.dispatchStatus === "ARRIVED" ? (dropoff ? "Arrived at destination" : "Arrived at pickup")
+    : dropoff ? "Heading to destination" : "Heading to pickup";
+  if (!active) {
+    lockTrip = undefined;
+    NativeModules.FairFaresTripBridge?.sync("", "");
+    return;
+  }
+  if (lockTrip?.id !== active.id || lockTrip.phase !== active.dispatchPhase || lockTrip.status !== active.dispatchStatus) {
+    lockTrip = { id: active.id, phase: active.dispatchPhase, status: active.dispatchStatus, label: stage, expires: 0 };
+  }
+  publishLockTrip();
+}
+
 export async function getRideActivity(options: { force?: boolean } = {}) {
   // Mutations such as delete/edit must never be followed by the short-lived
   // activity cache. Callers performing a reconciliation can opt into a fresh
   // read while ordinary navigation remains fast.
   if (options.force) invalidateActivityRead("rides");
   return cachedActivityRead("rides", async () => {
+    const session = authTokenGeneration;
+    const generation = activityReadCacheGenerations.get("rides");
     const payload = await request<{ ok: boolean; rides: RidePost[] }>("/api/mobile/rides/activity");
+    if (session === authTokenGeneration && generation === activityReadCacheGenerations.get("rides")) {
+      syncLockScreen(payload.rides || []);
+    }
     return payload.rides || [];
   });
 }
@@ -1068,14 +1102,32 @@ export async function updateRideDriverLocation(rideId: string, latitude: number,
   });
 }
 
+export function manageTripShare(rideId: string, stop: boolean) {
+  return request<{ ok: boolean; token?: string }>("/api/mobile/rides/share", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rideId, stop })
+  });
+}
+
 export async function getRideDriverLocation(rideId: string) {
-  return request<{
+  const current = lockTrip;
+  const result = await request<{
     ok: boolean;
     available: boolean;
     status: string;
+    phase?: string;
+    stale?: boolean;
     location?: { latitude: number; longitude: number; updatedAt: string; ageSeconds: number };
     trip?: { distanceMiles: number; etaMinutes: number | null; source: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE" } | null;
   }>(`/api/mobile/rides/driver-location?rideId=${encodeURIComponent(rideId)}`);
+  if (current && current === lockTrip && current.id === rideId && current.status === "EN_ROUTE") {
+    const age = result.location?.ageSeconds ?? Infinity;
+    current.eta = result.status === current.status && result.phase === current.phase && age < 90
+      ? result.trip?.etaMinutes || undefined : undefined;
+    current.expires = Date.now() + Math.min(30, 90 - age) * 1000;
+    publishLockTrip();
+  }
+  return result;
 }
 
 export type RidePickupSequenceItem = {

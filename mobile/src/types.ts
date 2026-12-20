@@ -447,6 +447,8 @@ export type RidePost = {
   dispatchRespondedAt?: string;
   acceptedDriverName?: string;
   acceptedDriverRideId?: string;
+  acceptedVehicleMakeModel?: string;
+  acceptedVehicleColor?: string;
   acceptedVehicleNumber?: string;
   acceptedVehiclePlate?: string;
   acceptedVehicleState?: string;

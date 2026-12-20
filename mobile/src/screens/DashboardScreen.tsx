@@ -1,9 +1,10 @@
+import { TripSafety } from "../components/TripSafety";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Location from "expo-location";
-import { ActivityIndicator, Alert, Image, Linking, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
-import { absoluteAssetUrl, getRidePickupContact, completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivity, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
-import { appAssets } from "../assets";
+import { ActivityIndicator, AppState, Alert, Linking, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
+import { getRidePickupContact, completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivity, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
+import { UserAvatar } from "../components/UserAvatar";
 import { EmbeddedRideMap } from "../components/RideMap";
 import { isLightAppearance, theme } from "../theme";
 import { useResponsiveLayout } from "../utils/layout";
@@ -37,6 +38,7 @@ type RiderDriverLocation = {
   available: boolean;
   latitude?: number;
   longitude?: number;
+  phase?: string;
   ageSeconds?: number;
   etaMinutes?: number | null;
   distanceMiles?: number | null;
@@ -88,6 +90,17 @@ function departureTimestamp(ride: RidePost) {
   if (!time) return date.getTime();
   const period = time[3]?.toUpperCase();
   return date.setHours(period ? Number(time[1]) % 12 + (period === "PM" ? 12 : 0) : Number(time[1]), Number(time[2]));
+}
+
+function riderVehicleLabel(ride: RidePost) {
+  const status = (ride.dispatchStatus || ride.status || "").toUpperCase();
+  if (!CONFIRMED_TRIP_STATUSES.has(status) || ride.tripCompleted) return "";
+  const raw = status === "ACCEPTED" ? ride.acceptedVehiclePlate || ride.acceptedVehicleNumber : ride.acceptedVehicleNumber;
+  const number = (raw || "").replace(/^N\/?A(?:\s+|$)/i, "").trim();
+  const plate = status === "ACCEPTED" && number && !number.startsWith("•••")
+    ? "•••" + (number.length > 4 ? number.slice(-4) : "")
+    : number;
+  return [[ride.acceptedVehicleColor, ride.acceptedVehicleMakeModel].filter(Boolean).join(" "), plate].filter(Boolean).join(" · ");
 }
 
 function isConfirmedUpcomingTrip(ride: RidePost) {
@@ -419,6 +432,36 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   const activeHousing = useMemo(() => housingActivity.filter((post) => post.status === "ACTIVE" && post.expiryLabel !== "Expired"), [housingActivity]);
   const pastHousing = useMemo(() => housingActivity.filter((post) => post.status !== "ACTIVE" || post.expiryLabel === "Expired"), [housingActivity]);
 
+  // GPS polling does not update arrival, boarding or cancellation.
+  const hasCurrentTrips = upcomingRides.length > 0 || pendingRiderRequests.length > 0;
+  useEffect(() => {
+    const userId = Number(data?.user?.id);
+    if (!userId || rideActionBusyId) return;
+    let cancelled = false;
+    let reading = false;
+    const refresh = async () => {
+      if (reading || AppState.currentState !== "active") return;
+      reading = true;
+      try {
+        const rows = await getRideActivity({ force: true });
+        if (cancelled) return;
+        setRides(rows);
+        const snapshot = activitySnapshots.get(userId);
+        if (snapshot) activitySnapshots.set(userId, { ...snapshot, rides: rows });
+      } catch {
+        // Preserve the last confirmed trip through temporary connectivity loss.
+      } finally {
+        reading = false;
+      }
+    };
+    const timer = setInterval(() => void refresh(), hasCurrentTrips ? 10_000 : 45_000);
+    const listener = AppState.addEventListener("change", state => {
+      if (state === "active") void refresh();
+      else setRiderDriverLocations({});
+    });
+    return () => { cancelled = true; clearInterval(timer); listener.remove(); };
+  }, [data?.user?.id, hasCurrentTrips, rideActionBusyId]);
+
   const liveDriverRide = useMemo(
     () => incomingRiderRequests.find((ride) => ["EN_ROUTE", "ARRIVED"].includes((ride.dispatchStatus || "").toUpperCase())) || null,
     [incomingRiderRequests]
@@ -435,11 +478,13 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     }
     let cancelled = false;
     const refresh = async () => {
+      if (AppState.currentState !== "active") return;
       const rows = await Promise.all(riderTripsWithLiveDriver.map(async (ride) => {
         try {
           const response = await getRideDriverLocation(ride.id);
           return [ride.id, {
             available: response.available,
+            phase: response.phase || ride.dispatchPhase,
             latitude: response.location?.latitude,
             longitude: response.location?.longitude,
             ageSeconds: response.location?.ageSeconds,
@@ -472,12 +517,17 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       if (cancelled || permission.status !== "granted") return;
       driverLocationSubscription.current?.remove();
       sharingDriverRideId.current = liveDriverRide.id;
-      driverLocationSubscription.current = await Location.watchPositionAsync(
+      const subscription = await Location.watchPositionAsync(
         { accuracy: Location.Accuracy.High, timeInterval: 10000, distanceInterval: 20 },
-        (position) => void updateRideDriverLocation(liveDriverRide.id, position.coords.latitude, position.coords.longitude).catch(() => undefined)
+        (position) => {
+          if (cancelled || Date.now() - position.timestamp > 60000) return;
+          void updateRideDriverLocation(liveDriverRide.id, position.coords.latitude, position.coords.longitude).catch(() => undefined);
+        }
       );
+      if (cancelled) subscription.remove();
+      else driverLocationSubscription.current = subscription;
     }
-    void maintainDriverLocation();
+    void maintainDriverLocation().catch(() => setRefreshError("Could not start live location. Check location permissions."));
     return () => { cancelled = true; };
   }, [liveDriverRide?.id]);
 
@@ -549,7 +599,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
         await stopActiveRideLocationSharing();
       }
       if (action === "ACCEPT") {
-        Alert.alert("Request accepted", `The seat is confirmed.${updated.pickupPin ? ` Pickup PIN: ${updated.pickupPin}.` : ""} You can continue in Chitthi.`);
+        Alert.alert("Request accepted", `The seat is confirmed. You can continue in Chitthi.`);
       } else if (action === "DECLINE") {
         Alert.alert("Request declined", "The rider request has been declined.");
       } else if (action === "EN_ROUTE") {
@@ -689,8 +739,9 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
         Alert.alert("Driver location pending", "The driver's live location will appear after the driver starts the trip.");
         return;
       }
-      if (response.location.ageSeconds > 120) {
-        Alert.alert("Location may be outdated", "The driver has not sent a fresh location in the last two minutes. You can try again shortly.");
+      if (response.location.ageSeconds > 90) {
+        Alert.alert("Location may be outdated", "The driver has not sent a fresh location in the last 90 seconds. You can try again shortly.");
+        return;
       }
       const { latitude, longitude } = response.location;
       const url = Platform.OS === "ios"
@@ -753,9 +804,10 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     // A driver coordinate is only a live position for a short period. Once
     // the driver has stopped sharing (for example after switching accounts on
     // one simulator), never continue to show the old route ETA as current.
-    const locationIsFresh = Boolean(location?.ageSeconds !== undefined && location.ageSeconds <= 5 * 60);
+    const locationIsFresh = Boolean(location?.ageSeconds !== undefined && location.ageSeconds <= 90);
+    if (location?.phase && location.phase !== ride.dispatchPhase) return null;
     const eta = locationIsFresh && location?.etaMinutes
-      ? `Driver is ${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} mins`} away`
+      ? ride.dispatchPhase === "DROPOFF" ? `${location.etaMinutes} min to destination` : `Driver is ${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} mins`} away`
       : locationIsFresh && location?.distanceMiles !== null && location?.distanceMiles !== undefined
         ? `${formatRideDistance(location.distanceMiles, ride)} away`
         : locationIsFresh ? "Live location shared" : "Last shared location";
@@ -770,7 +822,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
             <Text style={styles.driverLiveMeta}>{hasDriverPosition ? eta : updated}</Text>
           </View>
           <TouchableOpacity onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel={hasDriverPosition ? "Open driver's location in Maps" : "Refresh driver location"}>
-            <Text style={styles.driverLiveOpen}>{hasDriverPosition ? (locationIsFresh ? "Open map ↗" : "Last map ↗") : "Refresh"}</Text>
+            <Text style={styles.driverLiveOpen}>{hasDriverPosition ? (locationIsFresh ? "Open map ↗" : "Refresh") : "Refresh"}</Text>
           </TouchableOpacity>
         </View>
         {hasDriverPosition && !locationIsFresh ? <Text style={styles.driverLiveStaleCopy}>The driver has not shared an update recently. We’ll refresh this card when sharing resumes.</Text> : null}
@@ -781,10 +833,10 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   function riderTripStatusLabel(ride: RidePost) {
     if (isIncomingRiderRequest(ride) || (ride.dispatchStatus || "").toUpperCase() !== "EN_ROUTE") return statusCopy(ride);
     const location = riderDriverLocations[ride.id];
-    if (location?.ageSeconds !== undefined && location.ageSeconds > 5 * 60) return "Driver update paused";
+    if (location?.ageSeconds !== undefined && location.ageSeconds > 90) return "Driver update paused";
     // Never turn the original match/detour distance into a live ETA. Only a
     // fresh road-provider response is allowed to say how many minutes away.
-    if (location?.ageSeconds !== undefined && location.ageSeconds <= 5 * 60
+    if (location?.ageSeconds !== undefined && location.ageSeconds <= 90
       && location.etaMinutes && location.source !== "STRAIGHT_LINE") {
       return `${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} min`} away · Driver on the way`;
     }
@@ -801,7 +853,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     // A stale coordinate is useful as context, but must never look like an
     // ETA or an actively moving driver. Keep the full map for a recent share
     // and collapse older positions into a clear, compact action.
-    const locationIsFresh = Boolean(location?.ageSeconds !== undefined && location.ageSeconds <= 5 * 60);
+    const locationIsFresh = Boolean(location?.ageSeconds !== undefined && location.ageSeconds <= 90);
     return (
       <TouchableOpacity style={styles.arrivedDriverMapFallback} onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel="Open driver's last shared location in Maps">
         <View>
@@ -822,7 +874,6 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
           {!grouped && matchedListingLabel(ride) ? <Text style={styles.matchedListingText} numberOfLines={2}>{matchedListingLabel(ride)}</Text> : null}
           <Text style={styles.carpoolMiniMeta}>{detourCopy(ride)} · {pickupDropCopy(ride)}</Text>
           <View style={styles.metricRow}>
-            {ride.pickupPin ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
             <View style={styles.iconMetricPill}><ActivityIcon kind="person" color="#d5dbea" /><Text style={styles.iconMetricText}>{ride.seats || 1} passenger{ride.seats === 1 ? "" : "s"}</Text></View>
           </View>
         </View>
@@ -844,26 +895,36 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     const status = (ride.dispatchStatus || ride.status).toUpperCase();
     const name = driver ? ride.ownerName || t("tripRider") : ride.acceptedDriverName || t("tripDriver");
     const photo = driver || ride.acceptedDriverName ? ride.ownerPhotoUrl : undefined;
+    // Older Activity responses can contain the private object reference.
+    const photoUrl = photo?.startsWith("r2://")
+      ? ride.ownerUserId ? `/api/chat/notification-avatar?user=${ride.ownerUserId}` : undefined
+      : photo;
+    const vehicle = driver ? "" : riderVehicleLabel(ride);
     const canCall = driver && (status === "ARRIVED" || status === "IN_PROGRESS");
     const contribution = ride.matchedContributionPerSeat ?? ride.contributionPerSeat;
     return (
       <View key={`upcoming-${ride.activityRole}-${ride.id}`} style={grouped ? styles.rideMember : styles.carpoolRequestRow}>
         <View style={styles.upcomingContent}>
           <View style={styles.upcomingPerson}>
-            {photo ? <Image source={{ uri: absoluteAssetUrl(photo) }} style={styles.upcomingAvatar} /> :
-              <View style={styles.upcomingAvatar}><Text style={styles.requestRouteTitle}>{avatarInitials(name, "FF")}</Text></View>}
+            <UserAvatar
+              photoUrl={photoUrl}
+              style={styles.upcomingAvatar}
+              fallback={<Text style={styles.requestRouteTitle}>{avatarInitials(name, "FF")}</Text>}
+            />
             <View style={styles.upcomingName}>
               <Text style={styles.carpoolMiniMeta}>{driver ? t("tripRider") : t("tripDriver")}</Text>
               <Text style={styles.requestRouteTitle}>{name}</Text>
             </View>
-            <Text style={styles.requestBadge}>{status === "ACCEPTED" ? t("tripConfirmed") : titleCase(status)}</Text>
+            <Text style={styles.requestBadge}>{status === "ACCEPTED" ? t("tripConfirmed") : ride.dispatchPhase === "DROPOFF" ? (status === "ARRIVED" ? "At destination" : "In transit") : titleCase(status)}</Text>
           </View>
           <Text style={styles.upcomingDate}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text>
           <Text style={styles.requestRouteTitle}>{routeLabel(ride)}</Text>
           {driver && !grouped && matchedListingLabel(ride) ? <Text style={styles.matchedListingText}>{matchedListingLabel(ride)}</Text> : null}
           <Text style={styles.carpoolMiniMeta}>{t("passengers")} · {ride.seats || 1}{contribution ? `   ·   ${money(contribution, ride.currencySymbol || "")} ${t("tripPerSeat")}` : ""}</Text>
-          {!driver && ride.acceptedVehicleNumber ? <Text style={styles.requestRouteTitle}>{t("tripVehicle")} · {ride.acceptedVehicleNumber}</Text> : null}
-          {!driver && ride.pickupPin && status !== "IN_PROGRESS" ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
+          {vehicle ? <Text style={styles.requestRouteTitle}>{t("tripVehicle")} · {vehicle}</Text> : null}
+          {renderLiveDriverPreview(ride)}
+          {["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status) && <TripSafety rideId={ride.id} />}
+          {!driver && ride.pickupPin && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
           <View style={styles.actionRow}>
             <TouchableOpacity accessibilityRole="button" style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.primarySmallPillText}>{t("message")}</Text></TouchableOpacity>
             {canCall ? <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void callRider(ride)}><Text style={styles.secondaryPillText}>{t("tripCall")}</Text></TouchableOpacity> : null}

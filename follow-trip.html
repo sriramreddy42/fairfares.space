@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Follow a trip · FairFares</title>
+<style>
+body{background:#091410;color:#f6fff9;font:17px system-ui;margin:0;padding:12vh 6vw}
+main{max-width:420px;margin:auto;background:#15251e;border:1px solid #315949;border-radius:24px;padding:28px}
+strong,a{color:#77e4b9} h1{font-size:30px;margin:32px 0 8px}p{color:#c2ceca;line-height:1.5}
+a{display:block;padding:16px 0;font-weight:bold}a[hidden]{display:none}
+</style>
+<main><strong>FairFares · Shared trip</strong><h1 aria-live="polite">Checking trip…</h1>
+<p></p><a hidden target="_blank" rel="noopener noreferrer">Open approximate location ↗</a></main>
+<script>
+const token=location.hash.slice(1), title=document.querySelector('h1'), info=document.querySelector('p'), map=document.querySelector('a');
+async function refresh(){
+  try {
+    const response=await fetch('/api/trip-status',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({token}),signal:AbortSignal.timeout(10000)});
+    map.hidden=true;
+    if(response.status===404){title.textContent='Sharing has ended';info.textContent='This trip link is no longer active.';return}
+    if(!response.ok)throw Error();
+    const trip=await response.json();
+    title.textContent=trip.status;
+    info.textContent=trip.point?'Approximate position · '+trip.age+' seconds old at last check.':'No recent location shared.';
+    info.textContent+=' Checking every 15 seconds.';
+    if(trip.point){map.href='https://maps.google.com/?q='+trip.point.join(',');map.hidden=false}
+  }catch{map.hidden=true;title.textContent='Reconnecting…';info.textContent='Checking for an update shortly.'}
+  setTimeout(refresh,15000);
+}
+refresh();
+</script></html>

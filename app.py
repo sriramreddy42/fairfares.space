@@ -11,6 +11,7 @@ import secrets
 import shutil
 import smtplib
 import sqlite3
+from contextlib import nullcontext
 import threading
 import time
 import base64
@@ -285,7 +286,7 @@ _MOBILE_SEARCH_KEY_LOCKS: dict[tuple[object, ...], threading.Lock] = {}
 _POPULAR_CITY_CACHE: dict[str, tuple[float, list[dict[str, object]]]] = {}
 _POPULAR_CITY_CACHE_LOCK = threading.Lock()
 _POPULAR_CITY_KEY_LOCKS: dict[str, threading.Lock] = {}
-_RIDE_LIVE_ROUTE_CACHE: dict[int, tuple[float, float, float, dict[str, object]]] = {}
+_RIDE_LIVE_ROUTE_CACHE: dict[tuple[int, float, float], tuple[float, float, float, dict[str, object]]] = {}
 _RIDE_LIVE_ROUTE_CACHE_LOCK = threading.Lock()
 _RIDE_ROUTE_PROVIDER_CACHE: OrderedDict[tuple[tuple[float, float], ...], tuple[float, tuple[float, int, str] | None]] = OrderedDict()
 _RIDE_ROUTE_PROVIDER_CACHE_LOCK = threading.Lock()
@@ -4141,6 +4142,7 @@ for _rate_limited_community_path in (
 
 # Active trips can legitimately publish location more often than other
 # marketplace mutations, so they must not share the smaller creation bucket.
+API_WRITE_RATE_LIMITS["/api/mobile/rides/share"] = ("ride-share", 30, 60)
 API_WRITE_RATE_LIMITS["/api/mobile/rides/driver-location"] = ("ride-location", 180, 60)
 
 for _rate_limited_commerce_path in (
@@ -7425,6 +7427,11 @@ def init_db() -> None:
                 UNIQUE(ride_post_id, instance_date, pickup_time),
                 FOREIGN KEY(ride_post_id) REFERENCES ride_posts(id),
                 FOREIGN KEY(assigned_driver_user_id) REFERENCES users(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS trip_shares (
+                owner_id INTEGER NOT NULL, ride TEXT NOT NULL, dispatch_id INTEGER NOT NULL,
+                digest TEXT NOT NULL UNIQUE, expires_at INTEGER NOT NULL, PRIMARY KEY(owner_id,ride)
             );
 
             CREATE TABLE IF NOT EXISTS ride_dispatch_notifications (
@@ -14631,7 +14638,7 @@ def driver_trust_summary(user_id: int) -> dict[str, object]:
     return {"completedRides": completed, "cancelledRides": cancelled, "missedPickups": missed, "labels": labels}
 
 
-def rider_trust_summary(user_id: int) -> dict[str, object]:
+def rider_trust_summary(user_id: int, connection=None) -> dict[str, object]:
     """Return only evidence-based reliability labels for a carpool rider.
 
     A driver's safety feedback must never be shown for a rider.  Rider labels
@@ -14643,7 +14650,7 @@ def rider_trust_summary(user_id: int) -> dict[str, object]:
     if user_id <= 0:
         return empty
     try:
-        with db() as con:
+        with (nullcontext(connection) if connection is not None else db()) as con:
             rows = con.execute(
                 """
                 SELECT notifications.status, notifications.cancelled_by_user_id
@@ -19633,8 +19640,9 @@ def live_ride_route_summary(
 ) -> dict[str, object]:
     """Keep the live map responsive without routing identical positions repeatedly."""
     now = time.monotonic()
+    cache_key = (dispatch_id, rider_latitude, rider_longitude)
     with _RIDE_LIVE_ROUTE_CACHE_LOCK:
-        cached = _RIDE_LIVE_ROUTE_CACHE.get(dispatch_id)
+        cached = _RIDE_LIVE_ROUTE_CACHE.get(cache_key)
         if cached and cached[0] > now:
             # The marker itself still uses the latest driver coordinate every
             # poll. Keeping the road ETA for one short interval avoids a paid
@@ -19661,7 +19669,7 @@ def live_ride_route_summary(
             "source": "STRAIGHT_LINE",
         }
     with _RIDE_LIVE_ROUTE_CACHE_LOCK:
-        _RIDE_LIVE_ROUTE_CACHE[dispatch_id] = (
+        _RIDE_LIVE_ROUTE_CACHE[cache_key] = (
             now + RIDE_LIVE_ROUTE_CACHE_SECONDS,
             driver_latitude,
             driver_longitude,
@@ -22700,6 +22708,7 @@ def expire_stale_ride_dispatches(con: sqlite3.Connection, now: datetime | None =
         JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
         JOIN ride_posts driver_posts ON driver_posts.id = notifications.driver_ride_post_id
         WHERE notifications.status IN ('PENDING', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+          AND COALESCE(notifications.journey_phase, 'PICKUP') = 'PICKUP'
         """
     ).fetchall()
     expired_ids: list[int] = []
@@ -22745,7 +22754,7 @@ def queued_carpool_status_is_stale(con: sqlite3.Connection, notification_data: d
     ride = con.execute("SELECT * FROM ride_posts WHERE public_id = ? LIMIT 1", (ride_public_id,)).fetchone()
     if not ride:
         return True
-    if ride_post_expired(ride) or ride_effective_status(ride) in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"}:
+    if str(row_value(ride, "status") or "").upper() in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"}:
         return True
     active_dispatch = con.execute(
         """SELECT 1 FROM ride_dispatch_notifications
@@ -22813,7 +22822,7 @@ def mobile_ride_payload(
         "driverVerified": driver_verified,
         "driverVerificationStatus": driver_verification_status,
         "driverTrust": driver_trust_summary(owner_user_id) if row_value(row, "ride_type") == "CARPOOL_OFFER" else {"completedRides": 0, "cancelledRides": 0, "missedPickups": 0, "labels": []},
-        "riderTrust": rider_trust_summary(owner_user_id) if row_value(row, "ride_type") == "CARPOOL_REQUEST" else {"completedRides": 0, "cancelledRides": 0, "missedPickups": 0, "labels": []},
+        "riderTrust": rider_trust_summary(owner_user_id) if not owner_profile_loaded and row_value(row, "ride_type") == "CARPOOL_REQUEST" else {"completedRides": 0, "cancelledRides": 0, "missedPickups": 0, "labels": []},
         "ownerRatingSummary": owner_rating_summary if owner_rating_summary is not None else user_rating_summary(owner_user_id),
         "title": row_value(row, "title"),
         "origin": row_value(row, "origin_label"),
@@ -22873,6 +22882,36 @@ def mobile_ride_payload(
         payload["licensePlate"] = row_value(row, "license_plate")
         payload["licenseState"] = row_value(row, "license_state")
     return payload
+
+
+def rider_vehicle_details(driver: sqlite3.Row, status: str) -> dict[str, str]:
+    """Limit the matched vehicle information sent to a rider by trip stage."""
+    if status not in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
+        return {}
+
+    def field(key: str, limit: int) -> str:
+        value = clean_text_value(row_value(driver, key), limit)
+        return "" if value.upper() in {"N/A", "NA", "NONE", "UNKNOWN", "-"} else value
+
+    details = {
+        "acceptedVehicleMakeModel": field("driver_make_model", 100),
+        "acceptedVehicleColor": field("driver_color", 50),
+    }
+    plate = field("driver_license_plate", 24)
+    if not plate:
+        return details
+    if status == "ACCEPTED":
+        details["acceptedVehicleNumber"] = "•••" + (plate[-4:] if len(plate) > 4 else "")
+    else:
+        state = field("driver_license_state", 12)
+        details.update(acceptedVehicleState=state, acceptedVehiclePlate=plate,
+                       acceptedVehicleNumber=f"{state} {plate}".strip())
+    return details
+
+
+def add_arrival_pin(payload: dict[str, object], driver_id: int) -> None:
+    if payload.get("dispatchStatus") == "ARRIVED" and payload.get("dispatchPhase") == "PICKUP":
+        payload["pickupPin"] = ride_pickup_pin(str(payload["id"]), driver_id)
 
 
 def ride_pickup_pin(request_public_id: str, driver_user_id: int) -> str:
@@ -23585,8 +23624,6 @@ def apply_ride_dispatch_action(
         request_row = con.execute("SELECT * FROM ride_posts WHERE public_id = ? LIMIT 1", (ride_public_id,)).fetchone()
         if not request_row:
             return 404, {"ok": False, "error": "Ride request was not found."}
-        if ride_post_expired(request_row):
-            return 409, {"ok": False, "error": "This ride date has passed."}
         # Starting a trip is a driver-only transition. Treating START_RIDE as
         # a rider action made the query look for the request owner instead of
         # the accepting driver, which rejected a legitimate arrival handoff
@@ -23609,6 +23646,11 @@ def apply_ride_dispatch_action(
             return 403, {"ok": False, "error": "You cannot update this ride."}
         current_status = str(row_value(notification, "status") or "PENDING").upper()
         current_phase = str(row_value(notification, "journey_phase") or "PICKUP").upper()
+        # The pickup deadline cannot end an onboard passenger's journey.
+        if current_phase == "PICKUP" and current_status != "IN_PROGRESS" and ride_post_expired(request_row):
+            return 409, {"ok": False, "error": "This ride date has passed."}
+        if current_phase != "PICKUP" and action in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW", "START_RIDE"}:
+            return 409, {"ok": False, "error": "This rider has already boarded."}
         if action == "RIDER_NO_SHOW" and not ride_pickup_no_show_eligible(request_row):
             return 409, {
                 "ok": False,
@@ -24041,15 +24083,10 @@ def apply_ride_dispatch_action(
         # Vehicle details belong to the actual listed ride. Drivers no longer
         # need a separate profile, and they may use a different car per trip.
         driver_ride = con.execute(
-            "SELECT license_plate, license_state FROM ride_posts WHERE id = ? AND user_id = ? LIMIT 1",
+            "SELECT license_plate AS driver_license_plate, license_state AS driver_license_state FROM ride_posts WHERE id = ? AND user_id = ? LIMIT 1",
             (int(row_value(notification, "driver_ride_post_id") or 0), user_id),
         ).fetchone()
-        vehicle_number = " ".join(
-            value for value in (
-                clean_text_value(row_value(driver_ride, "license_state"), 12) if driver_ride else "",
-                clean_text_value(row_value(driver_ride, "license_plate"), 24) if driver_ride else "",
-            ) if value
-        )
+        vehicle_number = rider_vehicle_details(driver_ride, next_status).get("acceptedVehicleNumber") if driver_ride and next_status == "ARRIVED" else ""
         driver_lat = float(row_value(updated, "dispatch_driver_lat") or 0) if updated else 0.0
         driver_lng = float(row_value(updated, "dispatch_driver_lng") or 0) if updated else 0.0
         request_origin_lat = float(row_value(request_row, "origin_lat") or 0)
@@ -24132,14 +24169,6 @@ def apply_ride_dispatch_action(
     response["matchedRouteDestinationLat"] = float(row_value(updated, "matched_route_destination_lat") or 0) or None if updated else None
     response["matchedRouteDestinationLng"] = float(row_value(updated, "matched_route_destination_lng") or 0) or None if updated else None
     response["matchedContributionPerSeat"] = float(row_value(updated, "matched_contribution_per_seat") or 0) if updated else 0
-    if next_status in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS", "COMPLETED"}:
-        # The PIN always belongs to the accepted driver's ride.  When the rider
-        # starts a ride, `user_id` is the rider, so deriving it from that value
-        # would return a different PIN in the response.
-        response["pickupPin"] = ride_pickup_pin(
-            ride_public_id,
-            int(row_value(notification, "driver_user_id") or 0),
-        )
     return 200, {"ok": True, "ride": response}
 
 
@@ -32079,6 +32108,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/carpool/open":
             self.carpool_open_landing(parsed)
             return
+        if parsed.path == "/follow-trip":
+            self.send_html(Path(__file__).with_name("follow-trip.html").read_bytes(), headers={
+                "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"})
+            return
         if parsed.path == "/api/mobile/rides/driver-location":
             self.api_mobile_ride_driver_location(parsed)
             return
@@ -32513,6 +32547,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "/api/mobile/rides/dispatch": self.api_mobile_ride_dispatch_action,
             "/api/mobile/rides/report": self.api_mobile_report_ride_issue,
             "/api/mobile/rides/delete": self.api_mobile_delete_ride,
+            "/api/mobile/rides/share": self.manage_trip_share,
+            "/api/trip-status": self.read_trip_share,
             "/api/mobile/rides/driver-location": self.api_mobile_update_ride_driver_location,
             "/api/mobile/rides/rating": self.api_mobile_ride_rating,
             "/api/mobile/user-rating": self.api_mobile_user_rating,
@@ -47502,6 +47538,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                            driver_posts.destination_label AS driver_route_destination,
                            driver_posts.destination_lat AS driver_route_destination_lat,
                            driver_posts.destination_lng AS driver_route_destination_lng,
+                           driver_posts.vehicle_make_model AS driver_make_model,
+                           driver_posts.vehicle_color AS driver_color,
                            driver_posts.license_plate AS driver_license_plate,
                            driver_posts.license_state AS driver_license_state
                     FROM latest_dispatch notifications
@@ -47582,29 +47620,19 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         payload["matchedRouteDestination"] = row_value(accepted, "driver_route_destination") or ""
                         payload["matchedRouteDestinationLat"] = float(row_value(accepted, "driver_route_destination_lat") or 0) or None
                         payload["matchedRouteDestinationLng"] = float(row_value(accepted, "driver_route_destination_lng") or 0) or None
-                        # Once a driver accepts, the rider needs the listed
-                        # plate to identify the vehicle at pickup. It is not
-                        # deferred until arrival.
-                        if str(payload["dispatchStatus"]).upper() in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
-                            payload["acceptedVehicleState"] = clean_text_value(row_value(accepted, "driver_license_state"), 12)
-                            payload["acceptedVehiclePlate"] = clean_text_value(row_value(accepted, "driver_license_plate"), 24)
-                            payload["acceptedVehicleNumber"] = " ".join(
-                                value for value in (
-                                    clean_text_value(row_value(accepted, "driver_license_state"), 12),
-                                    clean_text_value(row_value(accepted, "driver_license_plate"), 24),
-                                ) if value
-                            )
+                        payload.update(rider_vehicle_details(accepted, str(payload["dispatchStatus"]).upper()))
+                        add_arrival_pin(payload, driver_user_id)
                         payload["ownerUserId"] = driver_user_id
                         payload["ownerName"] = row_value(accepted, "driver_name") or "Driver"
-                        payload["ownerPhotoUrl"] = row_value(accepted, "driver_photo") or ""
+                        payload["ownerPhotoUrl"] = avatar_delivery_path(row_value(accepted, "driver_photo"), driver_user_id)
                         payload["ownerRatingSummary"] = owner_ratings.get(driver_user_id, {"average": 0, "count": 0, "label": "New member"})
                         if str(payload["dispatchStatus"]).upper() in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "COMPLETED"}:
-                            payload["pickupPin"] = ride_pickup_pin(str(payload.get("id") or ""), driver_user_id)
                             payload["myRating"] = ratings_by_notification.get(int(row_value(accepted, "dispatch_notification_id") or 0), 0)
                 public_id = str(payload.get("id") or "")
                 if public_id:
                     seen.add(public_id)
                 rides.append(payload)
+            trust_by_rider = {}
             for row in incoming_rows:
                 payload = mobile_ride_payload(
                     row,
@@ -47640,6 +47668,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     continue
                 if public_id:
                     seen.add(public_id)
+                rider_id = int(row_value(row, "user_id") or 0)
+                if rider_id not in trust_by_rider:
+                    trust_by_rider[rider_id] = rider_trust_summary(rider_id, con)
+                payload["riderTrust"] = trust_by_rider[rider_id]
                 payload["activityRole"] = "DRIVER_NOTIFICATION"
                 payload["dispatchStatus"] = dispatch_status
                 payload["dispatchPhase"] = str(row_value(row, "dispatch_phase") or "PICKUP").upper()
@@ -47662,10 +47694,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 payload["matchedRouteDestinationLat"] = float(row_value(row, "matched_route_destination_lat") or 0) or None
                 payload["matchedRouteDestinationLng"] = float(row_value(row, "matched_route_destination_lng") or 0) or None
                 payload["matchedContributionPerSeat"] = float(row_value(row, "matched_contribution_per_seat") or 0)
-                if str(payload["dispatchStatus"]) in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "COMPLETED"}:
-                    payload["pickupPin"] = ride_pickup_pin(public_id, user_id)
                 payload["myRating"] = ratings_by_notification.get(int(row_value(row, "dispatch_notification_id") or 0), 0)
                 rides.append(payload)
+        for item in rides:
+            if item.get("dispatchStatus") == "IN_PROGRESS" or (
+                item.get("dispatchPhase") == "DROPOFF" and item.get("dispatchStatus") in {"EN_ROUTE", "ARRIVED"}
+            ):
+                item["isExpired"] = False
         rides.sort(key=lambda item: str(item.get("createdAt") or item.get("dispatchNotifiedAt") or ""), reverse=True)
         response = {"ok": True, "rides": rides[:100]}
         cache_mobile_value(cache_key, response)
@@ -48265,6 +48300,60 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         phone = canonical_e164_phone(row_value(row, "rider_phone"))
         self.send_json({"ok": True, "phone": phone})
 
+    def manage_trip_share(self) -> None:
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "error": "Sign in to share a trip."}, 401)
+            return
+        uid = int(user["id"])
+        data = self.read_json_body()
+        ride = clean_text_value(data.get("rideId"), 48)
+        with db() as con:
+            con.execute("DELETE FROM trip_shares WHERE expires_at <= ?", (int(time.time()),))
+            if data.get("stop") is True:
+                con.execute("DELETE FROM trip_shares WHERE owner_id=? AND ride=?", (uid, ride))
+                self.send_json({"ok": True})
+                return
+            row = con.execute("""
+                SELECT d.id FROM ride_dispatch_notifications d JOIN ride_posts r ON r.id=d.request_ride_post_id
+                WHERE r.public_id=? AND ? IN (r.user_id,d.driver_user_id)
+                AND d.status IN ('EN_ROUTE','ARRIVED','IN_PROGRESS')""", (ride, uid)).fetchone()
+            if not row:
+                self.send_json({"ok": False, "error": "Only active trips can be shared."}, 404)
+                return
+            token = secrets.token_urlsafe(32)
+            con.execute("INSERT OR REPLACE INTO trip_shares(owner_id,ride,dispatch_id,digest,expires_at) VALUES(?,?,?,?,?)",
+                        (uid, ride, row["id"], hashlib.sha256(token.encode()).hexdigest(), int(time.time()) + 43200))
+        self.send_json({"ok": True, "token": token}, headers={"Cache-Control": "no-store"})
+
+    def read_trip_share(self) -> None:
+        token = clean_text_value(self.read_json_body().get("token"), 64)
+        headers = {"Cache-Control": "no-store"}
+        with db() as con:
+            row = con.execute("""
+                SELECT d.status,d.journey_phase,d.driver_lat,d.driver_lng,d.driver_location_updated_at,
+                       d.driver_user_id=s.owner_id AS driver,
+                       strftime('%s','now') - strftime('%s',d.driver_location_updated_at) AS age
+                FROM trip_shares s JOIN ride_dispatch_notifications d ON s.dispatch_id=d.id
+                JOIN ride_posts r ON r.id=d.request_ride_post_id AND r.public_id=s.ride
+                WHERE s.digest=? AND s.expires_at>? AND s.owner_id IN (d.driver_user_id,r.user_id)
+                AND d.status IN ('EN_ROUTE','ARRIVED','IN_PROGRESS')""",
+                (hashlib.sha256(token.encode()).hexdigest(), int(time.time()))).fetchone()
+        if not row:
+            self.send_json({"ok": False}, 404, headers=headers)
+            return
+        phase = row["journey_phase"] or "PICKUP"
+        status = row["status"]
+        label = "Ride in progress"
+        if status != "IN_PROGRESS" and phase != "ONBOARD":
+            label = ("Arrived at " if status == "ARRIVED" else "Heading to ") + ("destination" if phase == "DROPOFF" else "pickup")
+        result = {"ok": True, "status": label}
+        if (row["driver"] or phase in ("DROPOFF", "ONBOARD")) and row["age"] is not None and 0 <= row["age"] <= 90:
+            if row["driver_lat"] is not None and row["driver_lng"] is not None:
+                result["point"] = [round(float(row[key]), 3) for key in ("driver_lat", "driver_lng")]
+                result["age"] = row["age"]
+        self.send_json(result, headers=headers)
+
     def api_mobile_ride_driver_location(self, parsed: urllib.parse.ParseResult) -> None:
         user = self.current_user()
         if not user:
@@ -48294,6 +48383,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if not dispatch:
             self.send_json({"ok": False, "error": "Driver location is available only to the matched rider and driver."}, 404)
             return
+        if row_value(dispatch, "status") == "ACCEPTED":
+            self.send_json({"ok": True, "available": False, "status": "ACCEPTED"})
+            return
         latitude = row_value(dispatch, "driver_lat")
         longitude = row_value(dispatch, "driver_lng")
         updated_at = str(row_value(dispatch, "driver_location_updated_at") or "")
@@ -48306,12 +48398,14 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 updated = updated.replace(tzinfo=timezone.utc)
             age_seconds = max(0, int((datetime.now(timezone.utc) - updated).total_seconds()))
         except ValueError:
-            age_seconds = 0
-        is_dropoff = str(row_value(dispatch, "journey_phase") or "PICKUP").upper() == "DROPOFF"
+            self.send_json({"ok": True, "available": False, "status": row_value(dispatch, "status")})
+            return
+        phase = str(row_value(dispatch, "journey_phase") or "PICKUP").upper()
+        is_dropoff = phase in {"DROPOFF", "ONBOARD"}
         rider_latitude = float(row_value(dispatch, "rider_destination_lat" if is_dropoff else "rider_origin_lat") or 0)
         rider_longitude = float(row_value(dispatch, "rider_destination_lng" if is_dropoff else "rider_origin_lng") or 0)
         trip: dict[str, object] | None = None
-        if valid_ride_coordinate_pair(rider_latitude, rider_longitude):
+        if age_seconds <= 90 and phase != "ONBOARD" and valid_ride_coordinate_pair(rider_latitude, rider_longitude):
             trip = live_ride_route_summary(
                 int(row_value(dispatch, "id") or 0),
                 float(latitude),
@@ -48322,6 +48416,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.send_json({
             "ok": True,
             "available": True,
+            "phase": phase,
+            "stale": age_seconds > 90,
             "location": {"latitude": float(latitude), "longitude": float(longitude), "updatedAt": updated_at, "ageSeconds": age_seconds},
             "status": row_value(dispatch, "status") or "ACCEPTED",
             "trip": trip,
@@ -49465,6 +49561,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if edit_ride_id:
             now = datetime.utcnow().isoformat(timespec="seconds")
             with db() as con:
+                con.execute("BEGIN IMMEDIATE")
                 existing = con.execute(
                     "SELECT * FROM ride_posts WHERE public_id = ? AND user_id = ? LIMIT 1",
                     (edit_ride_id, int(row_value(user, "id") or 0)),
@@ -49474,6 +49571,15 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     return
                 if str(row_value(existing, "status") or "").upper() != "ACTIVE":
                     self.send_json({"ok": False, "error": "Only current rides can be edited."}, 409)
+                    return
+                booked = con.execute(
+                    """SELECT 1 FROM ride_dispatch_notifications
+                       WHERE (driver_ride_post_id = ? OR request_ride_post_id = ?)
+                         AND status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS') LIMIT 1""",
+                    (existing["id"], existing["id"]),
+                ).fetchone()
+                if booked:
+                    self.send_json({"ok": False, "error": "This ride has confirmed passengers. Its details are locked until the booking is resolved."}, 409)
                     return
                 con.execute(
                     """

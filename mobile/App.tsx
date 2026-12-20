@@ -314,7 +314,7 @@ export default function App() {
 }
 
 function FairFaresApp() {
-  const { t } = useLanguage();
+  const { t, language, ready: languageReady } = useLanguage();
   const { width: viewportWidth, height: viewportHeight } = useWindowDimensions();
   const safeAreaInsets = useSafeAreaInsets();
   const systemColorScheme = useColorScheme();
@@ -3938,11 +3938,10 @@ function FairFaresApp() {
               ]}
             />
           </View>
-          <View style={[styles.launchRoadOffer, wideLaunchLayout && styles.launchRoadOfferWide]}>
-            <Text style={styles.launchRoadOfferLead}>Rent a car</Text>
-            <Text style={styles.launchRoadOfferPrice}>from $25/day</Text>
-            <Text style={styles.launchRoadOfferTerms}>Taxes &amp; fees may apply</Text>
-          </View>
+          {languageReady ? <View style={[styles.launchRoadOffer, wideLaunchLayout && styles.launchRoadOfferWide]}>
+            <Text style={[styles.launchRoadOfferLead, language === "te" && styles.rentalPromoTeluguLead]} numberOfLines={1} adjustsFontSizeToFit>{t("rentalPromoLead")}</Text>
+            <Text style={[styles.launchRoadOfferEarn, language === "te" && styles.rentalPromoTeluguEnd]} numberOfLines={1} adjustsFontSizeToFit>{t("rentalPromoEnd")}</Text>
+          </View> : null}
           <ActivityIndicator style={styles.launchSpinner} color={theme.colors.blue} size="small" />
         </Animated.View>
       ) : null}
@@ -5138,9 +5137,10 @@ const styles = StyleSheet.create({
   launchCar: { width: "100%", height: "100%" },
   launchRoadOffer: { position: "absolute", top: "71%", left: "12.5%", width: "75%", zIndex: 2, transform: [{ rotate: "-7deg" }], alignItems: "center" },
   launchRoadOfferWide: { top: "74%", left: "16%" },
+  rentalPromoTeluguLead: { fontFamily: Platform.OS === "ios" ? "System" : "sans-serif", fontSize: 26, lineHeight: 38, letterSpacing: 0 },
+  rentalPromoTeluguEnd: { fontSize: 17, lineHeight: 26, marginTop: 0, letterSpacing: 0 },
   launchRoadOfferLead: { color: "#f7fffb", fontSize: 34, lineHeight: 39, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -0.85, textShadowColor: "rgba(255,255,255,.48)", textShadowRadius: 7, textShadowOffset: { width: 0, height: 1 } },
-  launchRoadOfferPrice: { color: "#a6ecd5", fontSize: 18, lineHeight: 23, fontWeight: "900", letterSpacing: .45, marginTop: -3, textShadowColor: "rgba(51,220,173,.38)", textShadowRadius: 6, textShadowOffset: { width: 0, height: 1 } },
-  launchRoadOfferTerms: { color: "rgba(218,229,224,.72)", fontSize: 10, lineHeight: 13, fontWeight: "700", letterSpacing: .2, marginTop: -1 },
+  launchRoadOfferEarn: { color: "#a6ecd5", fontSize: 18, lineHeight: 23, fontWeight: "900", letterSpacing: .45, marginTop: -3, textShadowColor: "rgba(51,220,173,.38)", textShadowRadius: 6, textShadowOffset: { width: 0, height: 1 } },
   launchSpinner: { position: "absolute", bottom: "4%", zIndex: 3 },
   launchTaglineGroup: { width: "75%", alignItems: "center", gap: 7 },
   launchTagline: { color: "#e8eef8", fontSize: 15, fontWeight: "900", letterSpacing: 0.7 },

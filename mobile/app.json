@@ -16,7 +16,7 @@
     "ios": {
       "usesAppleSignIn": true,
       "appleTeamId": "9RVTF77D2S",
-      "buildNumber": "89",
+      "buildNumber": "90",
       "bundleIdentifier": "com.fairfares.mobile",
       "icon": "./assets/app-icon.png",
       "supportsTablet": true,
@@ -34,6 +34,7 @@
         ]
       },
       "infoPlist": {
+        "NSSupportsLiveActivities": true,
         "NSUserActivityTypes": [
           "INSendMessageIntent"
         ],
@@ -215,6 +216,10 @@
           "experimental": {
             "ios": {
               "appExtensions": [
+                {
+                  "bundleIdentifier": "com.fairfares.mobile.trip",
+                  "targetName": "FairFaresTrip"
+                },
                 {
                   "bundleIdentifier": "com.fairfares.mobile.fchat-notification-service",
                   "targetName": "FChatNotificationService"

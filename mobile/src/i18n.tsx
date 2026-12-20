@@ -8,6 +8,8 @@ const LANGUAGE_STORAGE_KEY = "fairfares.mobile.language.v1";
 const copy = {
   en: {
     language: "Language",
+    rentalPromoLead: "Earn by renting out",
+    rentalPromoEnd: "your car or bike.",
     languageHint: "Choose the language used in FairFares",
     english: "English",
     telugu: "తెలుగు",
@@ -358,6 +360,8 @@ const copy = {
   },
   te: {
     language: "భాష",
+    rentalPromoLead: "మీ కారు లేదా బైక్‌ను",
+    rentalPromoEnd: "అద్దెకు ఇచ్చి సంపాదించండి.",
     languageHint: "FairFaresలో కనిపించే భాషను ఎంచుకోండి",
     english: "English",
     telugu: "తెలుగు",
