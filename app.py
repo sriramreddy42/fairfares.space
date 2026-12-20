@@ -22769,6 +22769,7 @@ def mobile_ride_payload(
     destination_point = destination_point or {}
     route_metrics = ride_route_match_metrics(row, origin_point, destination_point, allow_google=allow_google_routes)
     expired = ride_post_expired(row)
+    pickup_at = ride_post_pickup_at(row)
     status = ride_effective_status(row)
     owner_user_id = int(row_value(row, "user_id") or 0)
     owner_name = row_value(row, "owner_name")
@@ -22851,6 +22852,7 @@ def mobile_ride_payload(
         "dispatchStopOrder": int(row_value(row, "dispatch_stop_order") or row_value(row, "stop_order") or 0),
         "dispatchDropoffOrder": int(row_value(row, "dispatch_dropoff_order") or row_value(row, "dropoff_order") or 0),
         "isExpired": expired,
+        "pickupAt": pickup_at.isoformat() if pickup_at else None,
         "distanceMiles": route_metrics.get("pickupDistanceMiles"),
         "pickupDistanceMiles": route_metrics.get("pickupDistanceMiles"),
         "dropoffDistanceMiles": route_metrics.get("dropoffDistanceMiles"),

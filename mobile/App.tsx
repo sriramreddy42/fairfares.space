@@ -3476,15 +3476,15 @@ function FairFaresApp() {
             setActiveTab("activity");
             return;
           }
-          const opensFocusedActivity = target === "requests";
+          const opensFocusedActivity = target === "requests" || target === "listings";
           setRentalFocusKey(0);
-          setRideOwnerOpenTarget(opensFocusedActivity ? "requests" : "workspace");
+          setRideOwnerOpenTarget(target === "listings" ? "listings" : opensFocusedActivity ? "requests" : "workspace");
           setRideOwnerEditId("");
           setRideOwnerFocusId(rideId);
           // Carpool is opened from Ask. Its modal back action must restore the
           // same Ask context instead of leaving the member on the marketplace.
           setRideOwnerReturnTab("community");
-          setSelectedNeed(target === "requests" ? "ride_offer" : "ride_need");
+          setSelectedNeed(opensFocusedActivity ? "ride_offer" : "ride_need");
           if (opensFocusedActivity) setRideOwnerOpenToken((value) => value + 1);
           else setCarpoolFocusKey((value) => value + 1);
           setActiveTab("housing");

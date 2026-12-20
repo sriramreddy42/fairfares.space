@@ -1,7 +1,8 @@
+import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Location from "expo-location";
 import { ActivityIndicator, Alert, Image, Linking, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
-import { completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivity, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
+import { absoluteAssetUrl, getRidePickupContact, completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivity, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
 import { appAssets } from "../assets";
 import { EmbeddedRideMap } from "../components/RideMap";
 import { isLightAppearance, theme } from "../theme";
@@ -80,9 +81,18 @@ function isUpcomingRide(ride: RidePost) {
   return date ? date.getTime() >= Date.now() - 24 * 60 * 60 * 1000 : true;
 }
 
+function departureTimestamp(ride: RidePost) {
+  const date = parseRideDate(ride);
+  if (!date) return Number.MAX_SAFE_INTEGER;
+  const time = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i.exec(ride.pickupTime?.trim() || "");
+  if (!time) return date.getTime();
+  const period = time[3]?.toUpperCase();
+  return date.setHours(period ? Number(time[1]) % 12 + (period === "PM" ? 12 : 0) : Number(time[1]), Number(time[2]));
+}
+
 function isConfirmedUpcomingTrip(ride: RidePost) {
   const status = (ride.dispatchStatus || ride.status || "").toUpperCase();
-  return CONFIRMED_TRIP_STATUSES.has(status) && isUpcomingRide(ride);
+  return !ride.tripCompleted && CONFIRMED_TRIP_STATUSES.has(status) && (status !== "ACCEPTED" || !ride.isExpired);
 }
 
 function isPendingRiderRequest(ride: RidePost) {
@@ -157,16 +167,6 @@ function driverTripStatusCopy(ride: RidePost) {
   if (status === "EN_ROUTE") return "Trip active · Location sharing";
   if (status === "ARRIVED") return "Arrival sent to rider";
   if (status === "IN_PROGRESS") return "Ride in progress";
-  return statusCopy(ride);
-}
-
-function riderRequestStatusCopy(ride: RidePost) {
-  if (ride.isExpired) return "Expired";
-  const dispatch = (ride.dispatchStatus || "").toUpperCase();
-  const status = (dispatch || ride.status || "ACTIVE").toUpperCase();
-  if (["MATCHING", "REQUESTED", "ACTIVE", "OPEN", "PENDING"].includes(status)) {
-    return ride.dispatchNearestRadius ? `Drivers within ${formatRideRadius(ride.dispatchNearestRadius, ride)}` : "Finding drivers";
-  }
   return statusCopy(ride);
 }
 
@@ -249,17 +249,6 @@ function ratingTargetName(ride: RidePost) {
   // System-owned seed/listing records should not masquerade as a person in
   // activity, detail, or rating surfaces.
   return /fairfares/i.test(name.trim()) ? "FairFares member" : name;
-}
-
-function CarOutlineIcon() {
-  return (
-    <View style={styles.carIconCanvas}>
-      <View style={styles.carIconRoof} />
-      <View style={styles.carIconBody} />
-      <View style={[styles.carIconWheel, styles.carIconWheelLeft]} />
-      <View style={[styles.carIconWheel, styles.carIconWheelRight]} />
-    </View>
-  );
 }
 
 function ActivityIcon({ kind, color }: { kind: "route" | "items" | "riders" | "listings" | "calendar" | "person"; color: string }) {
@@ -389,17 +378,32 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   const driverListedRides = useMemo(() => cleanRides.filter(isDriverListedRide), [cleanRides]);
   const incomingRiderRequests = useMemo(() => cleanRides.filter(isIncomingRiderRequest), [cleanRides]);
   const pendingRiderRequests = useMemo(() => incomingRiderRequests.filter(isPendingRiderRequest), [incomingRiderRequests]);
-  const travelerRides = useMemo(() => cleanRides.filter((ride) => !isDriverListedRide(ride) && !isIncomingRiderRequest(ride)), [cleanRides]);
   const upcomingRides = useMemo(() => {
-    const confirmed = [...travelerRides, ...incomingRiderRequests].filter(isConfirmedUpcomingTrip);
+    const confirmed = displayableRides.filter(ride => !isDriverListedRide(ride) && isConfirmedUpcomingTrip(ride));
     const seen = new Set<string>();
     return confirmed.filter((ride) => {
       const key = `${ride.activityRole || ""}:${ride.id}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
-    });
-  }, [travelerRides, incomingRiderRequests]);
+    }).sort((a, b) => departureTimestamp(a) - departureTimestamp(b));
+  }, [displayableRides]);
+  const upcomingEntries = useMemo(() => {
+    const listings = driverListedRides.filter(ride => ride.type === "CARPOOL_OFFER" && ride.status === "ACTIVE");
+    const byListing = new Map(listings.map(ride => [ride.id, { ride, confirmed: [] as RidePost[], pending: [] as RidePost[] }]));
+    const entries = Array.from(byListing.values());
+    for (const ride of [...upcomingRides, ...pendingRiderRequests]) {
+      const parent = isIncomingRiderRequest(ride) && ride.matchedRideId ? byListing.get(ride.matchedRideId) : undefined;
+      const pending = isIncomingRiderRequest(ride) && isPendingRiderRequest(ride);
+      if (parent) {
+        (pending ? parent.pending : parent.confirmed).push(ride);
+      } else {
+        // Keep rider bookings and requests without a visible offer accessible.
+        entries.push({ ride, confirmed: pending ? [] : [ride], pending: pending ? [ride] : [] });
+      }
+    }
+    return entries.sort((a, b) => departureTimestamp(a.ride) - departureTimestamp(b.ride));
+  }, [driverListedRides, upcomingRides, pendingRiderRequests]);
   const pastRides = useMemo(() => {
     const seen = new Set<string>();
     return displayableRides.filter((ride) => {
@@ -410,7 +414,6 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       return true;
     });
   }, [displayableRides]);
-  const carpoolActivityCount = driverListedRides.length + pendingRiderRequests.length;
   const upcomingBookings = useMemo(() => bookings.filter(isUpcomingBooking), [bookings]);
   const pastBookings = useMemo(() => bookings.filter((booking) => !isUpcomingBooking(booking)), [bookings]);
   const activeHousing = useMemo(() => housingActivity.filter((post) => post.status === "ACTIVE" && post.expiryLabel !== "Expired"), [housingActivity]);
@@ -508,7 +511,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   }
 
   async function handleRequestDecision(ride: RidePost, action: "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "COMPLETED" | "CANCELLED" | "RIDER_CANCELLED" | "RIDER_NO_SHOW" | "DRIVER_NO_SHOW") {
-    if (ride.isExpired) {
+    if (ride.isExpired && action === "ACCEPT") {
       Alert.alert("Request expired", "This ride date has passed, so the request can no longer be accepted.");
       return;
     }
@@ -540,7 +543,9 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
           Alert.alert("Location sharing is on", "Your rider can see your location while FairFares is open. Enable Always Allow in Settings to keep sharing when the app is in the background.");
         }
       }
-      if (["COMPLETED", "CANCELLED", "RIDER_CANCELLED", "RIDER_NO_SHOW", "DRIVER_NO_SHOW"].includes(action)) {
+      if (action === "CANCELLED") {
+        await stopActiveRideLocationSharing(ride.id);
+      } else if (["COMPLETED", "RIDER_NO_SHOW", "DRIVER_NO_SHOW"].includes(action)) {
         await stopActiveRideLocationSharing();
       }
       if (action === "ACCEPT") {
@@ -583,11 +588,11 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
 
   function confirmRideCancellation(ride: RidePost, isRider: boolean) {
     Alert.alert(
-      isRider ? "Cancel your ride request?" : "Cancel this ride?",
-      "The other person will be notified immediately.",
+      "Cancel this ride?",
+      cancellationWarning(ride),
       [
         { text: "Keep ride", style: "cancel" },
-        { text: "Plans changed", style: "destructive", onPress: () => void handleRequestDecision(ride, isRider ? "RIDER_CANCELLED" : "CANCELLED") },
+        { text: "Cancel ride", style: "destructive", onPress: () => void handleRequestDecision(ride, isRider ? "RIDER_CANCELLED" : "CANCELLED") },
       ],
     );
   }
@@ -597,6 +602,16 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     if (!conversation?.lastMessage) return "";
     if (/end-to-end encrypted message/i.test(conversation.lastMessage)) return "New secure Chitthi message";
     return conversation.lastMessage;
+  }
+
+  async function callRider(ride: RidePost) {
+    try {
+      const { phone } = await getRidePickupContact(ride.id);
+      if (!phone) throw new Error("No phone number is available. Please message the rider.");
+      await Linking.openURL(`tel:${phone}`);
+    } catch (error) {
+      Alert.alert("Could not call rider", error instanceof Error ? error.message : "Please message the rider.");
+    }
   }
 
   async function openRideRoute(ride: RidePost) {
@@ -798,6 +813,72 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     );
   }
 
+  function renderPendingRequest(ride: RidePost, grouped: boolean) {
+    return (
+      <View key={`request-${ride.id}`} style={grouped ? styles.rideMember : styles.carpoolRequestRow}>
+        <View style={styles.upcomingContent}>
+          <Text style={styles.requestBadge}>{ride.ownerName || t("tripRider")}</Text>
+          <Text style={styles.requestRouteTitle} numberOfLines={2}>{riderRequestRouteLabel(ride)}</Text>
+          {!grouped && matchedListingLabel(ride) ? <Text style={styles.matchedListingText} numberOfLines={2}>{matchedListingLabel(ride)}</Text> : null}
+          <Text style={styles.carpoolMiniMeta}>{detourCopy(ride)} · {pickupDropCopy(ride)}</Text>
+          <View style={styles.metricRow}>
+            {ride.pickupPin ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
+            <View style={styles.iconMetricPill}><ActivityIcon kind="person" color="#d5dbea" /><Text style={styles.iconMetricText}>{ride.seats || 1} passenger{ride.seats === 1 ? "" : "s"}</Text></View>
+          </View>
+        </View>
+        <View style={styles.requestSide}>
+          <View style={styles.requestDateRow}><ActivityIcon kind="calendar" color="#c2cada" /><Text style={styles.requestDateText}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text></View>
+          <View style={styles.actionRow}>
+            {!ride.isExpired && isPendingRiderRequest(ride) ? (
+              <><TouchableOpacity style={styles.acceptPill} onPress={() => handleRequestDecision(ride, "ACCEPT")} disabled={rideActionBusyId === ride.id}><Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Accept"}</Text></TouchableOpacity><TouchableOpacity style={styles.declinePill} onPress={() => handleRequestDecision(ride, "DECLINE")} disabled={rideActionBusyId === ride.id}><Text style={styles.requestActionText}>Decline</Text></TouchableOpacity></>
+            ) : null}
+            <TouchableOpacity style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.primarySmallPillText}>{t("message")}</Text></TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  function renderConfirmedTrip(ride: RidePost, grouped: boolean) {
+    const driver = isIncomingRiderRequest(ride);
+    const status = (ride.dispatchStatus || ride.status).toUpperCase();
+    const name = driver ? ride.ownerName || t("tripRider") : ride.acceptedDriverName || t("tripDriver");
+    const photo = driver || ride.acceptedDriverName ? ride.ownerPhotoUrl : undefined;
+    const canCall = driver && (status === "ARRIVED" || status === "IN_PROGRESS");
+    const contribution = ride.matchedContributionPerSeat ?? ride.contributionPerSeat;
+    return (
+      <View key={`upcoming-${ride.activityRole}-${ride.id}`} style={grouped ? styles.rideMember : styles.carpoolRequestRow}>
+        <View style={styles.upcomingContent}>
+          <View style={styles.upcomingPerson}>
+            {photo ? <Image source={{ uri: absoluteAssetUrl(photo) }} style={styles.upcomingAvatar} /> :
+              <View style={styles.upcomingAvatar}><Text style={styles.requestRouteTitle}>{avatarInitials(name, "FF")}</Text></View>}
+            <View style={styles.upcomingName}>
+              <Text style={styles.carpoolMiniMeta}>{driver ? t("tripRider") : t("tripDriver")}</Text>
+              <Text style={styles.requestRouteTitle}>{name}</Text>
+            </View>
+            <Text style={styles.requestBadge}>{status === "ACCEPTED" ? t("tripConfirmed") : titleCase(status)}</Text>
+          </View>
+          <Text style={styles.upcomingDate}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text>
+          <Text style={styles.requestRouteTitle}>{routeLabel(ride)}</Text>
+          {driver && !grouped && matchedListingLabel(ride) ? <Text style={styles.matchedListingText}>{matchedListingLabel(ride)}</Text> : null}
+          <Text style={styles.carpoolMiniMeta}>{t("passengers")} · {ride.seats || 1}{contribution ? `   ·   ${money(contribution, ride.currencySymbol || "")} ${t("tripPerSeat")}` : ""}</Text>
+          {!driver && ride.acceptedVehicleNumber ? <Text style={styles.requestRouteTitle}>{t("tripVehicle")} · {ride.acceptedVehicleNumber}</Text> : null}
+          {!driver && ride.pickupPin && status !== "IN_PROGRESS" ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
+          <View style={styles.actionRow}>
+            <TouchableOpacity accessibilityRole="button" style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.primarySmallPillText}>{t("message")}</Text></TouchableOpacity>
+            {canCall ? <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void callRider(ride)}><Text style={styles.secondaryPillText}>{t("tripCall")}</Text></TouchableOpacity> : null}
+            <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void openRideRoute(ride)}><Text style={styles.secondaryPillText}>{t("tripRoute")}</Text></TouchableOpacity>
+            {canCancelPickup(ride) ? (
+              <TouchableOpacity accessibilityRole="button" style={styles.declinePill} disabled={Boolean(rideActionBusyId)} onPress={() => confirmRideCancellation(ride, !driver)}>
+                <Text style={styles.requestActionText}>Cancel ride</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.screen}>
     <ScrollView
@@ -828,6 +909,41 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
           </TouchableOpacity>
         </View>
       ) : null}
+
+      <View style={styles.sectionHeader}>
+        <Text accessibilityRole="header" style={styles.sectionTitle}>{t("upcomingRides")}</Text>
+        <TouchableOpacity accessibilityRole="button" onPress={handleListRide} hitSlop={8}>
+          <Text style={styles.viewRequestsText}>+ {t("listRide")}</Text>
+        </TouchableOpacity>
+      </View>
+      <View style={[styles.carpoolHub, isLight && styles.carpoolHubLight]}>
+        {!loading && !upcomingEntries.length ? <Text style={styles.emptyCopy}>{t("noUpcomingTrips")}</Text> : null}
+        {upcomingEntries.map(({ ride, pending, confirmed }) => {
+          const grouped = isDriverListedRide(ride);
+          return (
+            <View key={`${ride.activityRole}-${ride.id}`} style={grouped ? styles.rideGroup : undefined}>
+              {grouped ? (
+                <>
+                  <View style={styles.activityGroupHeader}>
+                    <Text style={styles.listingBadge}>{t("tripListed")}</Text>
+                    <TouchableOpacity accessibilityRole="button" style={styles.primarySmallPill} onPress={() => onOpenRideOwner?.("listings", ride.id)}>
+                      <Text style={styles.primarySmallPillText}>{t("manage")}</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={styles.upcomingDate}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text>
+                  <Text style={styles.requestRouteTitle}>{routeLabel(ride)}</Text>
+                  <Text style={styles.carpoolMiniMeta}>{ride.seats || 1} {ride.seats === 1 ? "seat" : "seats"} · {ride.contributionPerSeat ? money(ride.contributionPerSeat, ride.currencySymbol || "") : "Direct agreement"}</Text>
+                  {!confirmed.length && !pending.length ? <Text style={styles.carpoolMiniMeta}>{t("noConfirmedRiders")}</Text> : null}
+                </>
+              ) : null}
+              {pending.length > 0 ? <Text style={styles.carpoolGroupLabel}>{t("riderRequests")} · {pending.length}</Text> : null}
+              {pending.map(request => renderPendingRequest(request, grouped))}
+              {grouped && confirmed.length > 0 ? <Text style={styles.carpoolGroupLabel}>{t("tripConfirmed")} · {confirmed.length}</Text> : null}
+              {confirmed.map(trip => renderConfirmedTrip(trip, grouped))}
+            </View>
+          );
+        })}
+      </View>
 
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>{t("yourPropertyListings")}</Text>
@@ -861,100 +977,6 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
         </TouchableOpacity>
       ) : null}
 
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>{t("carpool")}</Text>
-        <Text style={styles.sectionMeta}>{t("carpoolSummary", { listings: driverListedRides.length, requests: pendingRiderRequests.length })}</Text>
-      </View>
-      <View style={[styles.carpoolHub, isLight && styles.carpoolHubLight]}>
-        <View style={styles.carpoolSummaryRow}>
-          <View style={styles.carpoolSummaryPill}>
-            <View style={[styles.summaryIconCircle, styles.summaryIconRoute]}><ActivityIcon kind="route" color="#ffffff" /></View>
-            <View style={styles.summaryCopy}>
-              <Text style={styles.carpoolSummaryNumber}>{driverListedRides.length}</Text>
-              <Text style={styles.carpoolSummaryLabel}>{t("listedRoutes")}</Text>
-            </View>
-            <Text style={styles.summaryChevron}>›</Text>
-          </View>
-          <View style={styles.carpoolSummaryPill}>
-            <View style={[styles.summaryIconCircle, styles.summaryIconItems]}><ActivityIcon kind="items" color="#ffffff" /></View>
-            <View style={styles.summaryCopy}>
-              <Text style={styles.carpoolSummaryNumber}>{carpoolActivityCount}</Text>
-              <Text style={styles.carpoolSummaryLabel}>{t("totalItems")}</Text>
-            </View>
-            <Text style={styles.summaryChevron}>›</Text>
-          </View>
-        </View>
-
-        <View style={styles.activityGroupHeader}>
-          <View style={styles.activityGroupTitleRow}><ActivityIcon kind="riders" color="#22e58a" /><Text style={styles.carpoolGroupLabel}>{t("riderRequests")}</Text></View>
-          <TouchableOpacity onPress={() => onOpenRideOwner?.("requests")}><Text style={styles.viewRequestsText}>{t("viewAllRequests")} →</Text></TouchableOpacity>
-        </View>
-        {pendingRiderRequests.length ? (
-          pendingRiderRequests.slice(0, 4).map((ride) => (
-            <View key={`request-${ride.id}`} style={styles.carpoolRequestRow}>
-              <View style={styles.requestCarCircle}><CarOutlineIcon /></View>
-              <View style={styles.requestMain}>
-                <Text style={styles.requestBadge}>{riderRequestStatusCopy(ride)}</Text>
-                <Text style={styles.requestRouteTitle} numberOfLines={2}>{riderRequestRouteLabel(ride)}</Text>
-                {matchedListingLabel(ride) ? <Text style={styles.matchedListingText} numberOfLines={2}>{matchedListingLabel(ride)}</Text> : null}
-                <Text style={styles.carpoolMiniMeta}>{detourCopy(ride)} · {pickupDropCopy(ride)}</Text>
-                <View style={styles.metricRow}>
-                  {ride.pickupPin ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
-                  <View style={styles.iconMetricPill}><ActivityIcon kind="person" color="#d5dbea" /><Text style={styles.iconMetricText}>{ride.seats || 1} passenger{ride.seats === 1 ? "" : "s"}</Text></View>
-                </View>
-              </View>
-              <View style={styles.requestSide}>
-                <View style={styles.requestDateRow}><ActivityIcon kind="calendar" color="#c2cada" /><Text style={styles.requestDateText}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text><Text style={styles.moreGlyph}>⋮</Text></View>
-                <View style={styles.actionRow}>
-                  {!ride.isExpired && isPendingRiderRequest(ride) ? (
-                    <><TouchableOpacity style={styles.acceptPill} onPress={() => handleRequestDecision(ride, "ACCEPT")} disabled={rideActionBusyId === ride.id}><Text style={styles.requestActionText}>{rideActionBusyId === ride.id ? "Updating..." : "Accept"}</Text></TouchableOpacity><TouchableOpacity style={styles.declinePill} onPress={() => handleRequestDecision(ride, "DECLINE")} disabled={rideActionBusyId === ride.id}><Text style={styles.requestActionText}>Decline</Text></TouchableOpacity></>
-                  ) : null}
-                  <TouchableOpacity style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.primarySmallPillText}>{t("message")}</Text></TouchableOpacity>
-                  <TouchableOpacity style={styles.detailsOutlinePill} onPress={() => Alert.alert("Request details", `${riderRequestRouteLabel(ride)}${matchedListingLabel(ride) ? `\n${matchedListingLabel(ride)}` : ""}\n${detourCopy(ride)}\n${pickupDropCopy(ride)}\n${statusCopy(ride)}`)}><Text style={styles.secondaryPillText}>{t("details")}</Text></TouchableOpacity>
-                </View>
-              </View>
-            </View>
-          ))
-        ) : (
-          <View style={styles.carpoolEmpty}>
-            <Text style={styles.emptyTitle}>{t("noRiderRequests")}</Text>
-            <Text style={styles.emptyCopy}>{t("noRiderRequestsCopy")}</Text>
-          </View>
-        )}
-
-        <View style={styles.activityGroupHeader}>
-          <View style={styles.activityGroupTitleRow}><ActivityIcon kind="listings" color="#8957ff" /><Text style={styles.carpoolGroupLabel}>{t("yourListings")}</Text></View>
-          <TouchableOpacity onPress={() => onOpenRideOwner?.("listings")}><Text style={styles.viewListingsText}>{t("viewAllCarpoolListings")} →</Text></TouchableOpacity>
-        </View>
-        {driverListedRides.length ? (
-          driverListedRides.slice(0, 4).map((ride) => (
-            <View key={`listed-${ride.id}`} style={styles.carpoolListingRow}>
-              <View style={styles.listingRouteCircle}><ActivityIcon kind="route" color="#ffffff" /></View>
-              <View style={styles.requestMain}>
-                <Text style={[styles.listingBadge, ride.isExpired && styles.expiredBadge]}>{ride.isExpired ? "Expired" : statusCopy(ride)}</Text>
-                <Text style={styles.requestRouteTitle}>{routeLabel(ride)}</Text>
-                <View style={styles.metricRow}>
-                  <View style={styles.iconMetricPill}><ActivityIcon kind="person" color="#d5dbea" /><Text style={styles.iconMetricText}>{ride.seats || 1} seat{ride.seats === 1 ? "" : "s"}</Text></View>
-                  <Text style={styles.metricPill}>{ride.contributionPerSeat ? money(ride.contributionPerSeat, ride.currencySymbol || "") : "Direct agreement"}</Text>
-                </View>
-              </View>
-              <View style={styles.requestSide}>
-                <View style={styles.requestDateRow}><ActivityIcon kind="calendar" color="#c2cada" /><Text style={styles.requestDateText}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text><Text style={styles.moreGlyph}>⋮</Text></View>
-                <View style={styles.actionRow}>
-                  <TouchableOpacity style={styles.primarySmallPill} onPress={() => onOpenRideOwner?.("listings", ride.id)}><Text style={styles.primarySmallPillText}>{t("manage")}</Text></TouchableOpacity>
-                  <TouchableOpacity style={styles.detailsOutlinePill} onPress={handleListRide}><Text style={styles.secondaryPillText}>{t("listAnother")}</Text></TouchableOpacity>
-                </View>
-              </View>
-            </View>
-          ))
-        ) : (
-          <TouchableOpacity style={styles.carpoolEmpty} onPress={handleListRide}>
-            <Text style={styles.emptyTitle}>{t("noListedRoutes")}</Text>
-            <Text style={styles.emptyCopy}>{t("noListedRoutesCopy")}</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-
       {refreshError ? (
         <View style={styles.syncNotice} accessibilityLiveRegion="polite">
           <Text style={styles.syncNoticeDot}>•</Text>
@@ -964,9 +986,6 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
 
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>{t("past")}</Text>
-        <TouchableOpacity style={styles.filterButton} onPress={() => Alert.alert("Filters", "Activity filters are coming next: rides, rentals, housing, and chats.")}>
-          <Text style={styles.filterText}>☷</Text>
-        </TouchableOpacity>
       </View>
 
       {pastRides.slice(0, 2).map((ride) => (
@@ -1116,6 +1135,13 @@ const styles = StyleSheet.create({
   emptyCopy: { color: theme.colors.muted, fontSize: 13, fontWeight: "600", marginTop: 3 },
   emptyIconBox: { width: 44, height: 44, borderRadius: 15, backgroundColor: theme.colors.panel2, alignItems: "center", justifyContent: "center" },
   emptyIcon: { fontSize: 24 },
+  rideGroup: { backgroundColor: theme.colors.panel2, borderRadius: 15, borderLeftWidth: 3, borderLeftColor: "#7653f6", padding: 12, gap: 8 },
+  rideMember: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.line, paddingTop: 10, gap: 6 },
+  upcomingContent: { flex: 1, minWidth: 0, gap: 7, padding: 3 },
+  upcomingPerson: { flexDirection: "row", gap: 10, alignItems: "center" },
+  upcomingName: { flex: 1, minWidth: 0, gap: 2 },
+  upcomingAvatar: { width: 40, height: 40, borderRadius: 20, backgroundColor: "rgba(25,183,117,0.24)", alignItems: "center", justifyContent: "center" },
+  upcomingDate: { color: theme.colors.text, fontSize: 15, fontWeight: "700" },
   upcomingCarousel: { gap: 10, paddingRight: 10 },
   rideCard: { backgroundColor: theme.colors.panel, borderRadius: theme.radius.lg, borderWidth: 1, borderColor: theme.colors.line, padding: theme.spacing.md, gap: theme.spacing.sm },
   latestChatPreview: { color: theme.colors.soft, backgroundColor: "rgba(59,130,246,0.12)", borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 12, fontWeight: "500", overflow: "hidden" },
@@ -1214,20 +1240,10 @@ const styles = StyleSheet.create({
   carpoolCountBubble: { minWidth: 78, borderRadius: theme.radius.lg, backgroundColor: "rgba(34,197,94,0.16)", borderWidth: 1, borderColor: "rgba(34,197,94,0.38)", paddingHorizontal: 12, paddingVertical: 10, alignItems: "center" },
   carpoolCountText: { color: theme.colors.green, fontSize: 25, fontWeight: "900" },
   carpoolCountLabel: { color: theme.colors.soft, fontSize: 11, fontWeight: "900", textTransform: "uppercase", letterSpacing: 0.5 },
-  carpoolSummaryRow: { flexDirection: "row", gap: theme.spacing.sm },
-  carpoolSummaryPill: { flex: 1, minWidth: 0, minHeight: 60, flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: theme.colors.panel2, borderRadius: 14, borderWidth: 0, paddingHorizontal: 8, paddingVertical: 7 },
-  summaryIconCircle: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
-  summaryIconRoute: { backgroundColor: "#31228d" },
-  summaryIconItems: { backgroundColor: "#123ea1" },
-  summaryCopy: { flex: 1 },
-  summaryChevron: { color: "#cbd5e1", fontSize: 21, fontWeight: "400" },
-  carpoolSummaryNumber: { color: theme.colors.text, fontSize: 17, fontWeight: "500" },
-  carpoolSummaryLabel: { color: theme.colors.muted, fontSize: 11, fontWeight: "400" },
   activityGroupHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginTop: 5 },
   activityGroupTitleRow: { flexDirection: "row", alignItems: "center", gap: 9 },
   carpoolGroupLabel: { color: theme.colors.soft, fontSize: 11, fontWeight: "600", textTransform: "uppercase", letterSpacing: 0.8 },
   viewRequestsText: { color: "#22e58a", fontWeight: "500", fontSize: 11 },
-  viewListingsText: { color: "#9468ff", fontWeight: "500", fontSize: 11 },
   activityGlyph: { fontSize: 22, lineHeight: 24, fontWeight: "900" },
   routeGlyph: { width: 33, height: 25, position: "relative" },
   routeDot: { position: "absolute", width: 7, height: 7, borderRadius: 4, borderWidth: 2 },
@@ -1238,27 +1254,16 @@ const styles = StyleSheet.create({
   routeLineOne: { left: 5, top: 15, transform: [{ rotate: "-38deg" }] },
   routeLineTwo: { left: 18, top: 11, transform: [{ rotate: "29deg" }] },
   carpoolRequestRow: { backgroundColor: theme.colors.panel2, borderRadius: 15, borderWidth: 0, borderLeftWidth: 3, borderLeftColor: "#19b775", padding: 9, flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: 9 },
-  requestCarCircle: { width: 44, height: 44, borderRadius: 22, backgroundColor: "rgba(11,112,72,0.45)", alignItems: "center", justifyContent: "center", marginTop: 18 },
-  carIconCanvas: { width: 28, height: 23, position: "relative" },
-  carIconRoof: { position: "absolute", left: 7, top: 2, width: 17, height: 10, borderWidth: 2, borderColor: "#2ff29a", borderBottomWidth: 0, borderTopLeftRadius: 6, borderTopRightRadius: 6 },
-  carIconBody: { position: "absolute", left: 2, top: 9, width: 26, height: 10, borderWidth: 2, borderColor: "#2ff29a", borderRadius: 4 },
-  carIconWheel: { position: "absolute", top: 17, width: 6, height: 6, borderRadius: 3, backgroundColor: "#2ff29a" },
-  carIconWheelLeft: { left: 7 },
-  carIconWheelRight: { right: 2 },
-  requestMain: { flex: 1, minWidth: 220, gap: 4 },
   requestRouteTitle: { color: theme.colors.text, fontSize: 14, fontWeight: "500", lineHeight: 18 },
   matchedListingText: { color: "#6ee7b7", fontSize: 11, lineHeight: 15, fontWeight: "400" },
   requestSide: { flexBasis: "100%", minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 1 },
   requestDateRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   requestDateText: { color: theme.colors.muted, fontWeight: "400", fontSize: 11 },
-  moreGlyph: { color: theme.colors.muted, fontSize: 19, marginLeft: 3 },
   iconMetricPill: { flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: theme.colors.panel, borderRadius: theme.radius.pill, paddingHorizontal: 8, paddingVertical: 5 },
   iconMetricText: { color: theme.colors.text, fontWeight: "500", fontSize: 11 },
-  carpoolListingRow: { backgroundColor: theme.colors.panel2, borderRadius: 15, borderWidth: 0, borderLeftWidth: 3, borderLeftColor: "#7653f6", padding: 9, flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: 9 },
   listingRouteCircle: { width: 44, height: 44, borderRadius: 22, backgroundColor: "#30218c", alignItems: "center", justifyContent: "center", marginTop: 18 },
   listingBadge: { alignSelf: "flex-start", color: "#ddd6fe", backgroundColor: "rgba(109,70,230,0.5)", borderRadius: theme.radius.pill, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden", fontWeight: "500", fontSize: 10 },
   carpoolMiniMeta: { color: theme.colors.muted, fontSize: 11, lineHeight: 15, fontWeight: "400" },
-  carpoolEmpty: { backgroundColor: theme.colors.panel2, borderRadius: theme.radius.md, borderWidth: 0, paddingHorizontal: 14, paddingVertical: 12 },
   primarySmallPill: { minHeight: 34, backgroundColor: theme.colors.blue, borderRadius: theme.radius.pill, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", gap: 5 },
   primarySmallPillText: { color: "#fff", fontWeight: "500", fontSize: 12 },
   chitthiButtonIcon: { width: 17, height: 17, tintColor: "#fff" },
@@ -1273,8 +1278,6 @@ const styles = StyleSheet.create({
   syncNotice: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 4, paddingVertical: 3 },
   syncNoticeDot: { color: "#f3ad4f", fontSize: 20, lineHeight: 20 },
   syncNoticeText: { color: theme.colors.muted, fontSize: 12, lineHeight: 17, fontWeight: "500", flex: 1 },
-  filterButton: { width: 48, height: 48, borderRadius: 24, backgroundColor: theme.colors.panel2, alignItems: "center", justifyContent: "center" },
-  filterText: { color: theme.colors.text, fontWeight: "900", fontSize: 20 },
   pastFeature: { backgroundColor: theme.colors.panel, borderRadius: theme.radius.lg, padding: theme.spacing.md, borderWidth: 1, borderColor: theme.colors.line, gap: 3 },
   rideDetailsScreen: { flex: 1, backgroundColor: "#171817" },
   rideDetailsHeader: { height: Platform.OS === "ios" ? 86 : 64, paddingTop: Platform.OS === "ios" ? 34 : 0, paddingHorizontal: 18, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderBottomWidth: StyleSheet.hairlineWidth, borderColor: "#2C2F2D" },

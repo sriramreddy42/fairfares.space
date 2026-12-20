@@ -375,6 +375,7 @@ export type ServiceItem = {
 export type RideType = "SCHEDULED_REQUEST" | "GENERAL_REQUEST" | "CARPOOL_REQUEST" | "CARPOOL_OFFER";
 
 export type RidePost = {
+  pickupAt?: string | null;
   id: string;
   type: RideType;
   typeLabel: string;

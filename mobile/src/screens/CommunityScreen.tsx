@@ -1,3 +1,4 @@
+import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Contacts from "expo-contacts";
@@ -48,7 +49,7 @@ type Props = {
   onRequireSignup: () => void;
   onRequestGuestNotifications?: () => void;
   onOpenHousing: (postId?: string) => void;
-  onOpenRides: (target?: "ride" | "requests" | "activity", rideId?: string) => void;
+  onOpenRides: (target?: "ride" | "requests" | "activity" | "listings", rideId?: string) => void;
   onOpenRentalCars: () => void;
   onOpenRentalBooking: (bookingId: string, action?: "balance" | "deposit" | "extension" | "extendRequest" | "pickup" | "returnReview" | "manage") => void;
   onOpenGas: () => void;
@@ -106,10 +107,42 @@ function ArrivalContactIcon({ type }: { type: "call" | "message" }) {
   return <View style={styles.arrivalMessageIcon} accessibilityElementsHidden><View style={styles.arrivalMessageTail} /></View>;
 }
 
+function isCurrentCommunityRide(ride: RidePost) {
+  const status = String(ride.dispatchStatus || ride.status || "").toUpperCase();
+  if (ride.tripCompleted || ["COMPLETED", "CANCELLED", "RIDER_CANCELLED", "DELETED", "EXPIRED", "DECLINED"].includes(status)) return false;
+  // Pickup expiry also applies to long journeys. Keep live trip controls
+  // available once a driver has actually started the trip.
+  if (["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status)) return true;
+  return !ride.isExpired && ride.status !== "EXPIRED";
+}
+
 function rideDepartureTime(ride: RidePost) {
-  const value = `${ride.pickupDate || ""}T${ride.pickupTime || "00:00"}`;
-  const timestamp = Date.parse(value);
-  return Number.isFinite(timestamp) ? timestamp : Number.MAX_SAFE_INTEGER;
+  const date = new Date(`${ride.pickupDate || ride.startDate || ""}T00:00:00`);
+  const time = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i.exec(ride.pickupTime?.trim() || "00:00");
+  if (!time || !Number.isFinite(date.getTime())) return Number.MAX_SAFE_INTEGER;
+  const period = time[3]?.toUpperCase();
+  const hour = period ? Number(time[1]) % 12 + (period === "PM" ? 12 : 0) : Number(time[1]);
+  return date.setHours(hour, Number(time[2]));
+}
+
+function isPendingDriverRequest(ride: RidePost) {
+  const status = String(ride.dispatchStatus || ride.status || "").toUpperCase();
+  return ride.activityRole === "DRIVER_NOTIFICATION" && ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN"].includes(status);
+}
+
+function nextDriverListing(rides: RidePost[]) {
+  const pending = rides.filter(isPendingDriverRequest);
+  const listings = rides.filter(ride => ride.activityRole === "MINE" && ride.role === "DRIVER"
+    && ride.type === "CARPOOL_OFFER" && ride.status === "ACTIVE" && !ride.isExpired)
+    .sort((a, b) => rideDepartureTime(a) - rideDepartureTime(b));
+  const ride = listings.find(item => pending.some(request => request.matchedRideId === item.id)) || listings[0];
+  if (!ride) return null;
+  const requests = pending.filter(request => request.matchedRideId === ride.id);
+  const date = new Date(`${ride.pickupDate || ride.startDate}T00:00:00`);
+  const day = Number.isFinite(date.getTime())
+    ? date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })
+    : "Date pending";
+  return { ride, requests, day };
 }
 
 function shortRideLocation(value: string) {
@@ -978,26 +1011,17 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const [nearbyRideOffers, setNearbyRideOffers] = useState<RidePost[]>([]);
   // The Ask home should surface an actual trip when one is underway, rather
   // than making a rider hunt through a generic discovery card.
-  const [activeRideActivity, setActiveRideActivity] = useState<RidePost[]>([]);
+  const [rideActivityRows, setRideActivityRows] = useState<RidePost[]>([]);
+  const activeRideActivity = useMemo(() => rideActivityRows.filter(isCurrentCommunityRide), [rideActivityRows]);
   const [driverPickupSequence, setDriverPickupSequence] = useState<RidePickupSequenceItem[]>([]);
   const [activeRideDriverLocation, setActiveRideDriverLocation] = useState<{
+    rideId: string;
     latitude?: number;
     longitude?: number;
     ageSeconds?: number;
     distanceMiles?: number | null;
     etaMinutes?: number | null;
     source?: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE";
-  } | null>(null);
-  const [rideTerminalPreview, setRideTerminalPreview] = useState<{
-    ride: RidePost;
-    driverLocation: {
-      latitude?: number;
-      longitude?: number;
-      ageSeconds?: number;
-      distanceMiles?: number | null;
-      etaMinutes?: number | null;
-      source?: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE";
-    } | null;
   } | null>(null);
   const [activeRideMapStatusIndex, setActiveRideMapStatusIndex] = useState(0);
   const activeRideJourneyRef = useRef<ScrollView>(null);
@@ -1544,7 +1568,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   useEffect(() => {
     let cancelled = false;
     if (!user?.id) {
-      setActiveRideActivity([]);
+      setRideActivityRows([]);
       return () => { cancelled = true; };
     }
 
@@ -1554,9 +1578,9 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     // delay. Rental/housing reads remain deferred below.
     const rideRead = getRideActivity();
     void rideRead.then((rides) => {
-      if (!cancelled) setActiveRideActivity(rides);
+      if (!cancelled) setRideActivityRows(rides);
     }).catch(() => {
-      if (!cancelled) setActiveRideActivity([]);
+      if (!cancelled) setRideActivityRows([]);
     });
 
     const timer = setTimeout(() => {
@@ -1564,8 +1588,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       // until the feed and the active-trip map have had priority.
       void Promise.allSettled([rideRead, getRentalBookings(), getHousingActivity()]).then(([rideResult, rentalResult, housingResult]) => {
         if (cancelled) return;
-        const rides = rideResult.status === "fulfilled" ? rideResult.value : [] as RidePost[];
-        setActiveRideActivity(rides);
+        const rides = rideResult.status === "fulfilled" ? rideResult.value.filter(isCurrentCommunityRide) : [] as RidePost[];
         const bookings = rentalResult.status === "fulfilled" ? rentalResult.value : [] as RentalServiceBooking[];
         const housingPosts = housingResult.status === "fulfilled" ? housingResult.value : [] as HousingActivityPost[];
         const actionableBooking = bookings.find((booking) => booking.status === "PICKUP_SUBMITTED" && booking.handoff?.pickupAcceptanceStatus === "PENDING")
@@ -1629,11 +1652,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           return;
         }
 
-        const pendingDriverRequest = rides.find((item) => {
-        const status = String(item.dispatchStatus || item.status || "").toUpperCase();
-        return item.activityRole === "DRIVER_NOTIFICATION" && ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN"].includes(status);
-      });
-      const ride = pendingDriverRequest || rides.find((item) => ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(item.dispatchStatus || item.status || "").toUpperCase()));
+        const pendingDriverRequest = rides.find(isPendingDriverRequest);
+        const ride = pendingDriverRequest || rides.find((item) => ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(item.dispatchStatus || item.status || "").toUpperCase()));
         if (!ride) {
         // Keep the cached notice while the screen remounts, but remove it
         // once both live sources confirm there is no longer an action.
@@ -1703,8 +1723,8 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       .map((status) => sequenceOrdered.find((ride) => String(ride.dispatchStatus || ride.status || "").toUpperCase() === status)
         || driverRides.find((ride) => String(ride.dispatchStatus || ride.status || "").toUpperCase() === status))
       .find((ride): ride is RidePost => Boolean(ride));
-    return driverActive || activeRideActivity.find((ride) => ride.activityRole !== "DRIVER_NOTIFICATION" && isActive(ride)) || rideTerminalPreview?.ride || null;
-  }, [activeRideActivity, driverPickupSequence, rideTerminalPreview]);
+    return driverActive || activeRideActivity.find((ride) => ride.activityRole !== "DRIVER_NOTIFICATION" && isActive(ride)) || null;
+  }, [activeRideActivity, driverPickupSequence]);
   const activeAskRideIsDriver = activeAskRide?.activityRole === "DRIVER_NOTIFICATION";
   const activeDriverPickup = useMemo(() => driverPickupSequence.find((pickup) => pickup.rideId === activeAskRide?.id), [driverPickupSequence, activeAskRide?.id]);
   useEffect(() => {
@@ -1731,12 +1751,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   }, [activeRideActivity]);
 
   useEffect(() => {
-    if (!rideTerminalPreview) return undefined;
-    const timer = setTimeout(() => setRideTerminalPreview(null), 8_000);
-    return () => clearTimeout(timer);
-  }, [rideTerminalPreview]);
-
-  useEffect(() => {
     if (!activeAskRide || !["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(activeAskRide.dispatchStatus || activeAskRide.status || "").toUpperCase())) {
       setActiveRideDriverLocation(null);
       return;
@@ -1745,8 +1759,13 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     const refresh = async () => {
       try {
         const response = await getRideDriverLocation(activeAskRide.id);
-        if (cancelled || !response.available || !response.location) return;
+        if (cancelled) return;
+        if (!response.available || !response.location) {
+          setActiveRideDriverLocation(null);
+          return;
+        }
         const nextLocation = {
+          rideId: activeAskRide.id,
           latitude: response.location.latitude,
           longitude: response.location.longitude,
           ageSeconds: response.location.ageSeconds,
@@ -1757,12 +1776,13 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         // The endpoint is polled for live trips. Ignore an identical location
         // payload so an unchanged response cannot redraw the native map.
         setActiveRideDriverLocation((current) => {
-          if (!current) return nextLocation;
+          if (current?.rideId !== nextLocation.rideId) return nextLocation;
           const unchangedPosition = Math.abs(Number(current.latitude) - nextLocation.latitude) < 0.00001
             && Math.abs(Number(current.longitude) - nextLocation.longitude) < 0.00001;
           const unchangedTripState = current.distanceMiles === nextLocation.distanceMiles
             && current.etaMinutes === nextLocation.etaMinutes
-            && current.source === nextLocation.source;
+            && current.source === nextLocation.source
+            && current.ageSeconds === nextLocation.ageSeconds;
           return unchangedPosition && unchangedTripState ? current : nextLocation;
         });
       } catch {
@@ -3742,6 +3762,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   // looking like an empty ride-discovery state. Once its calendar day begins,
   // the operational trip card takes over and guides the driver/rider through
   // pickup and drop-off.
+  const listing = useMemo(() => nextDriverListing(activeRideActivity), [activeRideActivity]);
   const scheduledRidePreview = useMemo(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -3764,7 +3785,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     ? `${shortRideLocation(scheduledRidePreview.origin)} → ${shortRideLocation(scheduledRidePreview.destination)}`
     : "";
   const activeRideStatus = String(activeAskRide?.dispatchStatus || activeAskRide?.status || "").toUpperCase();
-  const activeRideCompleted = Boolean(rideTerminalPreview?.ride.tripCompleted && activeRideStatus === "COMPLETED");
   const activeRidePhase = String(activeAskRide?.dispatchPhase || "PICKUP").toUpperCase();
   const activeRideIsDropoff = activeRidePhase === "DROPOFF";
   // Keep the arrival handoff open across navigation. Opening Chitthi can
@@ -3772,7 +3792,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   // dismiss the prompt when the driver returns. The server-backed ARRIVED
   // status is the source of truth; only Start trip or Cancel ride clears it.
   const driverArrivalDecisionRequired = activeAskRideIsDriver && activeRideStatus === "ARRIVED" && !activeRideIsDropoff;
-  const activeRideMapDriverLocation = activeRideDriverLocation || rideTerminalPreview?.driverLocation || null;
+  const activeRideMapDriverLocation = activeRideDriverLocation?.rideId === activeAskRide?.id && activeRideStatus !== "ACCEPTED" ? activeRideDriverLocation : null;
   // Each active card has exactly one operational target: its fixed pickup or
   // (after all pickups) its fixed destination. Never use a rider's live
   // position for sequencing.
@@ -3928,23 +3948,19 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     ? activeRideLiveDriverPoint
     : activeRideDriverStart || activeRidePickup;
   useEffect(() => {
-    // Capture the latest shared driver point once per stop plan. On the rider
-    // side this is also the last known driver position. Later GPS refreshes
-    // update ETA text only; they do not refresh or burn a new map view.
-    if (!activeRideStaticMapOrigin && activeRideLatestMapOrigin) {
+    // Only the driver uses a fixed route snapshot. Riders follow shared GPS.
+    if (activeAskRideIsDriver && !activeRideStaticMapOrigin && activeRideLatestMapOrigin) {
       setActiveRideStaticMapOrigin(activeRideLatestMapOrigin);
     }
-  }, [activeRideLatestMapOrigin, activeRideStaticMapOrigin]);
-  const activeRideMapOrigin = activeRideStaticMapOrigin || activeRideLatestMapOrigin;
+  }, [activeAskRideIsDriver, activeRideLatestMapOrigin, activeRideStaticMapOrigin]);
+  const activeRideMapOrigin = activeAskRideIsDriver
+    ? activeRideStaticMapOrigin || activeRideLatestMapOrigin
+    : activeRideLiveDriverPoint;
   // Driver view: current driver position → each agreed pickup → offered trip
   // destination. Rider view: driver position → that rider's fixed pickup.
   const activeRideMapDestination = activeAskRideIsDriver
     ? activeRideRemainingStops[activeRideRemainingStops.length - 1] || activeRidePickup
     : activeRidePickup;
-  // A rider must never see a full static route card made from the driver's
-  // historical start point. Until the driver shares a real coordinate, show
-  // a compact waiting state instead. It prevents the feed from looking stuck
-  // on a blank map and accurately communicates what is missing.
   const activeRideCanRenderMap = Boolean(
     activeRideMapOrigin
     && activeRideMapDestination
@@ -3978,7 +3994,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       ? [activeRideEtaLabel ? `${activeRideEtaLabel}${activeAskRideIsDriver ? (activeRideIsDropoff ? " to destination" : " to pickup") : " away"}` : activeAskRideIsDriver ? (activeRideIsDropoff ? "On the way to destination" : "On the way to pickup") : "Driver on the way", ...(activeRideDistanceText ? [activeRideDistanceText] : [])]
       : hasActiveRideDriverLocation
         ? [`Last shared ${Math.max(1, Math.round(Number(activeRideMapDriverLocation?.ageSeconds || 0) / 60))} min ago`]
-        : [activeAskRideIsDriver ? (activeRideIsDropoff ? "Ready for drop-off" : "Ready to start pickup") : "Driver location unavailable"];
+        : [activeAskRideIsDriver ? (activeRideIsDropoff ? "Ready for drop-off" : "Ready to start pickup") : activeRideStatusText];
   const activeRideMapStatusKey = activeRideMapStatusItems.join("|");
   useEffect(() => {
     setActiveRideMapStatusIndex(0);
@@ -4093,20 +4109,16 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     }
   };
   const cancelActiveAskRide = () => {
-    if (!activeAskRide) return;
-    Alert.alert("Cancel ride?", `The ${activeAskRideIsDriver ? "rider" : "driver"} will be notified immediately.`, [
+    if (!activeAskRide || !canCancelPickup(activeAskRide)) return;
+    Alert.alert("Cancel ride?", cancellationWarning(activeAskRide), [
       { text: "Keep ride", style: "cancel" },
       {
         text: "Cancel ride", style: "destructive", onPress: () => {
           void (async () => {
             try {
               const updated = await respondToRideDispatch(activeAskRide.id, activeAskRideIsDriver ? "CANCELLED" : "RIDER_CANCELLED");
-              if (activeAskRideIsDriver) await stopActiveRideLocationSharing();
-              setRideTerminalPreview({
-                ride: { ...activeAskRide, ...updated },
-                driverLocation: activeRideDriverLocation,
-              });
-              setActiveRideActivity((current) => current.map((ride) => ride.id === activeAskRide.id ? { ...ride, ...updated } : ride));
+              if (activeAskRideIsDriver) await stopActiveRideLocationSharing(activeAskRide.id);
+              setRideActivityRows((current) => current.map((ride) => ride.id === activeAskRide.id ? { ...ride, ...updated } : ride));
               setDriverArrivalContactOpen(false);
             } catch (error) {
               Alert.alert("Could not cancel ride", error instanceof Error ? error.message : "Please try again.");
@@ -4164,7 +4176,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         // Riders are informed right away; sharing continues to initialize.
         void beginActiveRideLocationSharing(updated.id);
       }
-      setActiveRideActivity((current) => current.map((ride) => ride.id === activeAskRide.id ? { ...ride, ...updated } : ride));
+      setRideActivityRows((current) => current.map((ride) => ride.id === activeAskRide.id ? { ...ride, ...updated } : ride));
       if (action === "EN_ROUTE" && options?.openRouteMap) {
         setTimeout(openActiveRideMap, 150);
       }
@@ -4178,7 +4190,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         // EN_ROUTE. Read through the invalidated activity cache now so pickup
         // 2 is visible immediately instead of waiting for a screen refresh.
         const refreshedRides = await getRideActivity();
-        setActiveRideActivity(refreshedRides);
+        setRideActivityRows(refreshedRides);
         return refreshedRides;
       }
       return updated;
@@ -4207,18 +4219,11 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     if (!completed) return;
     try {
       const refreshedRides = await getRideActivity();
-      setActiveRideActivity(refreshedRides);
+      setRideActivityRows(refreshedRides);
       const nextActive = refreshedRides.find((ride) => ride.activityRole === "DRIVER_NOTIFICATION" && String(ride.dispatchStatus || ride.status || "").toUpperCase() === "EN_ROUTE");
       if (nextActive) {
         openNextPickupRoute(nextActive);
       } else {
-        const completedRide = Array.isArray(completed) ? activeAskRide : completed;
-        if (completedRide) {
-          setRideTerminalPreview({
-            ride: { ...activeAskRide, ...completedRide, status: "COMPLETED", dispatchStatus: "COMPLETED", tripCompleted: true },
-            driverLocation: activeRideMapDriverLocation,
-          });
-        }
         await stopActiveRideLocationSharing();
       }
     } catch {
@@ -4305,23 +4310,20 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={activeRideMapOrigin!} destination={activeRideMapDestination!} originLabel={activeAskRideIsDriver ? "Driver" : hasActiveRideDriverLocation ? "Driver" : "Driver start"} destinationLabel={activeAskRideIsDriver ? "Route destination" : "Your pickup"} waypoints={activeRidePickupWaypoints} tight interactive={false} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,.72)", "rgba(0,0,0,.20)", "rgba(0,0,0,0)"]} style={styles.activeRideAskMapTopFade} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,.18)", "rgba(0,0,0,.78)"]} style={styles.activeRideAskMapBottomFade} />
-          <View pointerEvents="none" style={[styles.activeRideAskMapStatus, (activeRideShowingEta || activeRideCompleted) && styles.activeRideAskMapStatusEta, (activeRideStatus === "ARRIVED" || activeRideCompleted) && styles.activeRideAskMapStatusArrived]}><Text style={[styles.activeRideAskMapStatusText, (activeRideShowingEta || activeRideCompleted) && styles.activeRideAskMapStatusEtaText, (activeRideStatus === "ARRIVED" || activeRideCompleted) && styles.activeRideAskMapStatusArrivedText]}>{activeRideCompleted ? "Trip completed" : activeRideMapStatus}</Text></View>
+          <View pointerEvents="none" style={[styles.activeRideAskMapStatus, activeRideShowingEta && styles.activeRideAskMapStatusEta, activeRideStatus === "ARRIVED" && styles.activeRideAskMapStatusArrived]}><Text style={[styles.activeRideAskMapStatusText, activeRideShowingEta && styles.activeRideAskMapStatusEtaText, activeRideStatus === "ARRIVED" && styles.activeRideAskMapStatusArrivedText]}>{activeRideMapStatus}</Text></View>
           {activeRideStatus === "ARRIVED" && activeAskRide.pickupPin ? <View pointerEvents="none" style={styles.activeRideAskPickupPin}><Text style={styles.activeRideAskPickupPinLabel}>{activeAskRideIsDriver ? "RIDER PICKUP PIN" : "SHARE PICKUP PIN"}</Text><Text style={styles.activeRideAskPickupPinValue}>{activeAskRide.pickupPin}</Text></View> : null}
           <View pointerEvents="none" style={styles.activeRideAskMapOpen}><Text style={styles.activeRideAskOpenMaps}>Open route map ↗</Text></View>
           <View pointerEvents="none" style={styles.activeRideAskMapMetaRow}>
             <Text style={styles.activeRideAskDistance} numberOfLines={1}>{activeDriverPickupLabel || activeRideRouteLabel}</Text>
           </View>
-        </TouchableOpacity></View> : <TouchableOpacity style={styles.activeRideAskMapUnavailable} onPress={openActiveRideMap} accessibilityRole="button" accessibilityLabel="Open pickup directions">
-          <View style={styles.activeRideAskMapUnavailableCopy}>
-            <Text style={styles.activeRideAskMapUnavailableTitle}>Driver location unavailable</Text>
-            <Text style={styles.activeRideAskMapUnavailableText}>It will appear here once the driver starts sharing.</Text>
+        </TouchableOpacity></View> : <TouchableOpacity style={styles.activeRideSummary} onPress={openActiveRideMap} accessibilityRole="button" accessibilityLabel="Open pickup directions">
+          <View style={styles.activeRideSummaryCopy}>
+            <Text style={styles.activeRideSummaryTitle}>{activeRideStatusText}</Text>
+            <Text style={styles.activeRideSummaryText}>{activeRideRouteLabel}</Text>
           </View>
-          <Text style={styles.activeRideAskMapUnavailableAction}>Open pickup ↗</Text>
+          <Text style={styles.activeRideSummaryAction}>Open pickup ↗</Text>
         </TouchableOpacity>}
-        {activeRideCompleted ? <View style={styles.activeRideAskCompletedSummary}>
-          <Text style={styles.activeRideAskCompletedTitle}>Trip completed</Text>
-          <Text style={styles.activeRideAskCompletedBody}>{`${activeAskRide.tripPassengerCount || 1} ${(activeAskRide.tripPassengerCount || 1) === 1 ? "passenger" : "passengers"} reached ${(activeAskRide.tripPassengerCount || 1) === 1 ? "their destination" : "their destinations"}${Number(activeAskRide.tripExpectedContribution || 0) > 0 ? ` · Expected contribution ${activeAskRide.currencySymbol || "₹"}${Number(activeAskRide.tripExpectedContribution).toFixed(0)}` : ""}`}</Text>
-        </View> : !rideTerminalPreview && !(activeAskRideIsDriver && activeRideJourneyStops.length) ? <View style={styles.activeRideAskActions}>
+        {!(activeAskRideIsDriver && activeRideJourneyStops.length) ? <View style={styles.activeRideAskActions}>
           {activeAskRideIsDriver && activeRideStatus === "ACCEPTED" ? <TouchableOpacity style={styles.activeRideAskAction} onPress={confirmStartPickup} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideAskActionText}>{driverTripActionBusy ? "Starting…" : "Start to pickup"}</Text></TouchableOpacity> : null}
           {activeAskRideIsDriver && activeRideStatus === "EN_ROUTE" ? <TouchableOpacity style={styles.activeRideAskAction} onPress={() => void updateDriverAskTrip("ARRIVED")} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideAskActionText}>{driverTripActionBusy ? "Updating…" : "I've arrived"}</Text></TouchableOpacity> : null}
           {activeAskRideIsDriver && activeRideStatus === "ARRIVED" ? <TouchableOpacity style={styles.activeRideAskAction} onPress={() => {
@@ -4334,9 +4336,9 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
               void startArrivalHandoff();
             }
           }} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideAskActionText}>{driverTripActionBusy ? "Updating…" : activeRideIsDropoff ? "Complete drop-off" : startFromArrivalLabel}</Text></TouchableOpacity> : null}
-          <TouchableOpacity style={[styles.activeRideAskAction, styles.activeRideAskCancelAction]} onPress={cancelActiveAskRide} accessibilityRole="button" accessibilityLabel="Cancel ride"><Text style={styles.activeRideAskCancelText}>Cancel ride</Text></TouchableOpacity>
+          {canCancelPickup(activeAskRide) ? <TouchableOpacity style={[styles.activeRideAskAction, styles.activeRideAskCancelAction]} onPress={cancelActiveAskRide} accessibilityRole="button" accessibilityLabel="Cancel ride"><Text style={styles.activeRideAskCancelText}>Cancel ride</Text></TouchableOpacity> : null}
         </View> : null}
-        {activeAskRideIsDriver && !activeRideCompleted && activeRideJourneyStops.length ? <View style={styles.activeRideJourney} accessibilityLabel="Remaining pickup and drop-off stops">
+        {activeAskRideIsDriver && activeRideJourneyStops.length ? <View style={styles.activeRideJourney} accessibilityLabel="Remaining pickup and drop-off stops">
           <View style={styles.activeRideJourneyHeader}>
             <Text style={styles.activeRideJourneyRouteIcon}>⌁</Text>
             <Text style={styles.activeRideJourneyTitle}>Ride itinerary</Text>
@@ -4360,7 +4362,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
                   void startArrivalHandoff();
                 }
               }} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideJourneyPrimaryActionText}>{driverTripActionBusy ? "Updating…" : activeRideIsDropoff ? "Complete\ndrop-off" : startFromArrivalLabel}</Text></TouchableOpacity> : null}
-              <TouchableOpacity style={styles.activeRideJourneyCancelAction} onPress={cancelActiveAskRide} accessibilityRole="button" accessibilityLabel="Cancel ride"><Text style={styles.activeRideJourneyCancelActionText}>Cancel\nride</Text></TouchableOpacity>
+              {canCancelPickup(activeAskRide) ? <TouchableOpacity style={styles.activeRideJourneyCancelAction} onPress={cancelActiveAskRide} accessibilityRole="button" accessibilityLabel="Cancel ride"><Text style={styles.activeRideJourneyCancelActionText}>Cancel\nride</Text></TouchableOpacity> : null}
             </View>
             <ScrollView ref={activeRideJourneyRef} style={styles.activeRideJourneyStopsScroller} horizontal showsHorizontalScrollIndicator={false} scrollEventThrottle={16} snapToInterval={182} decelerationRate="fast" disableIntervalMomentum onScroll={(event) => {
               const nextIndex = Math.max(0, Math.min(activeRideJourneyStops.length - 1, Math.round(event.nativeEvent.contentOffset.x / 182)));
@@ -4395,21 +4397,33 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
             {activeRideEtaLabel ? <Text style={styles.activeRideJourneyNextEta}>{`${activeRideEtaLabel} away`}</Text> : null}
           </View> : null}
         </View> : null}
-      </View> : <TouchableOpacity style={styles.peopleDiscoveryTeaser} onPress={() => onOpenRides(scheduledRidePreview ? "activity" : "ride", scheduledRidePreview?.id)} activeOpacity={0.88} accessibilityRole="button" accessibilityLabel={scheduledRidePreview ? `${scheduledRideSummary}. Open your scheduled ride.` : routeOptions.length ? `${routeOptions.length} suggested rides from ${rideOrigin}` : t("ridesNear", { city: rideOrigin })}>
+      </View> : null}
+      {listing || !activeAskRide ? <TouchableOpacity style={styles.peopleDiscoveryTeaser}
+        onPress={() => listing ? onOpenRides("listings", listing.ride.id) : onOpenRides(scheduledRidePreview ? "activity" : "ride", scheduledRidePreview?.id)}
+        activeOpacity={0.88} accessibilityRole="button"
+        accessibilityLabel={listing ? undefined : scheduledRidePreview ? `${scheduledRideSummary}. Open your scheduled ride.` : routeOptions.length ? `${routeOptions.length} suggested rides from ${rideOrigin}` : t("ridesNear", { city: rideOrigin })}>
         <View pointerEvents="none" style={styles.peopleDiscoverySheen}>{peopleDiscoverySheenStops.map((color, index) => <View key={`ride-notice-sheen-${index}`} style={[styles.peopleDiscoverySheenStop, { backgroundColor: color }]} />)}</View>
         <View style={styles.peopleDiscoveryIntro}>
           <View style={styles.peopleDiscoveryCopy}>
             <Text style={styles.peopleDiscoveryCardEyebrow}>YOUR RIDES</Text>
-            <Text style={styles.peopleDiscoveryHeading} numberOfLines={1}>{scheduledRidePreview ? "Ride scheduled" : t("rideFrom", { city: rideOrigin })}</Text>
-            <Text style={styles.peopleDiscoveryDescription}>{scheduledRidePreview ? scheduledRideSummary : routeOptions.length ? t("choosePopularDestination") : t("findOrOfferNearby")}</Text>
+            <Text style={styles.peopleDiscoveryHeading} numberOfLines={1}>{listing ? "Your listing" : scheduledRidePreview ? "Ride scheduled" : t("rideFrom", { city: rideOrigin })}</Text>
+            <Text style={styles.peopleDiscoveryDescription}>{listing ? `${shortRideLocation(listing.ride.origin)} → ${shortRideLocation(listing.ride.destination)}` : scheduledRidePreview ? scheduledRideSummary : routeOptions.length ? t("choosePopularDestination") : t("findOrOfferNearby")}</Text>
           </View>
           <View pointerEvents="none" style={styles.peopleDiscoveryMapArt}><KamareddyRideCarIcon /></View>
         </View>
         <View style={styles.peopleDiscoveryDivider} />
-        {scheduledRidePreview ? <Text style={styles.peopleDiscoveryRideFallback} numberOfLines={1}>{scheduledRideRoute}</Text> : routeOptions.length ? <View style={styles.peopleDiscoveryRideRoutes}>{[routeOptions.slice(0, 2), routeOptions.slice(2, 4)].map((row, rowIndex) => <View key={`ride-row-${rowIndex}`} style={styles.kamareddyRideRouteRow}>{row.map((option) => <View key={option.destination} style={styles.kamareddyRideRoute}><Text style={styles.kamareddyRideRouteLabel} numberOfLines={1}>→ {option.destination}{option.ride ? ` · ${option.ride.currencySymbol || "$"}${Number(option.ride.contributionPerSeat || 0).toFixed(0)}` : ""}</Text></View>)}</View>)}</View> : <Text style={styles.peopleDiscoveryRideFallback}>{recommendedRideMeta}</Text>}
+        {listing ? <View style={styles.listedRideSchedule}>
+          <Text style={styles.listedRideTime}>{listing.day} · {listing.ride.pickupTime || "Time pending"}</Text>
+          {listing.requests.length > 0 ? <TouchableOpacity accessibilityRole="button" onPress={() => onOpenRides("requests", listing.ride.id)} hitSlop={6}>
+            <Text style={styles.listedRideRequests}>{listing.requests.length} pending {listing.requests.length === 1 ? "request" : "requests"} ›</Text>
+          </TouchableOpacity> : null}
+          {scheduledRidePreview && !activeAskRide ? <TouchableOpacity accessibilityRole="button" onPress={() => onOpenRides("activity", scheduledRidePreview.id)}>
+            <Text style={styles.peopleDiscoveryDescription}>{scheduledRideSummary} · {scheduledRideRoute} ›</Text>
+          </TouchableOpacity> : null}
+        </View> : scheduledRidePreview ? <Text style={styles.peopleDiscoveryRideFallback} numberOfLines={1}>{scheduledRideRoute}</Text> : routeOptions.length ? <View style={styles.peopleDiscoveryRideRoutes}>{[routeOptions.slice(0, 2), routeOptions.slice(2, 4)].map((row, rowIndex) => <View key={`ride-row-${rowIndex}`} style={styles.kamareddyRideRouteRow}>{row.map((option) => <View key={option.destination} style={styles.kamareddyRideRoute}><Text style={styles.kamareddyRideRouteLabel} numberOfLines={1}>→ {option.destination}{option.ride ? ` · ${option.ride.currencySymbol || "$"}${Number(option.ride.contributionPerSeat || 0).toFixed(0)}` : ""}</Text></View>)}</View>)}</View> : <Text style={styles.peopleDiscoveryRideFallback}>{recommendedRideMeta}</Text>}
         <View style={styles.peopleDiscoveryDivider} />
-        <View style={styles.peopleDiscoveryAction}><Text style={styles.peopleDiscoveryActionIcon}>⌾</Text><Text style={styles.peopleDiscoveryActionText}>{scheduledRidePreview ? "View your ride" : t("seeAllRides")}</Text><Text style={styles.peopleDiscoveryActionArrow}>›</Text></View>
-      </TouchableOpacity>}
+        <View style={styles.peopleDiscoveryAction}><Text style={styles.peopleDiscoveryActionIcon}>⌾</Text><Text style={styles.peopleDiscoveryActionText}>{listing ? "Manage listing" : scheduledRidePreview ? "View your ride" : t("seeAllRides")}</Text><Text style={styles.peopleDiscoveryActionArrow}>›</Text></View>
+      </TouchableOpacity> : null}
       </>}
       ListEmptyComponent={loading ? <ActivityIndicator style={styles.loader} color={theme.colors.brand} size="large" /> : null}
       ListFooterComponent={selectedGroup && localHasMore ? renderLocalMore() : null}
@@ -4923,6 +4937,9 @@ const styles = StyleSheet.create({
   // map reads as the continuation of the city header, not a detached card.
   // A slight breathing space below the city header, without restoring the
   // large detached gap the feed layout previously introduced.
+  listedRideTime: { fontSize: 15, lineHeight: 21, fontWeight: "700", color: "#eff3f1" },
+  listedRideRequests: { fontSize: 14, lineHeight: 21, fontWeight: "700", color: "#75e0b3" },
+  listedRideSchedule: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, paddingVertical: 10 },
   activeRideAskCompact: { marginTop: 10 },
   activeRideAskMapShell: { position: "relative", zIndex: 1, marginTop: 0, marginBottom: 0, borderRadius: 18, backgroundColor: "#253231", shadowColor: "#000", shadowOpacity: .7, shadowRadius: 24, shadowOffset: { width: 0, height: 0 }, elevation: 11 },
   activeRideAskMap: { zIndex: 1, height: 240, overflow: "hidden", borderRadius: 18, backgroundColor: "#253231" },
@@ -4949,11 +4966,11 @@ const styles = StyleSheet.create({
   activeRideAskPlateLabel: { color: "#183B76", fontSize: 6, lineHeight: 8, letterSpacing: 1.1, fontWeight: "900", textTransform: "uppercase" },
   activeRideAskPlateRule: { width: "72%", height: 1, borderRadius: 1, backgroundColor: "#F5A623", marginTop: 1, marginBottom: 1 },
   activeRideAskPlateText: { width: "100%", color: "#123A79", fontSize: 10, lineHeight: 12, letterSpacing: .8, textAlign: "center", fontWeight: "900" },
-  activeRideAskMapUnavailable: { minHeight: 82, marginTop: 0, borderRadius: 18, borderWidth: 1, borderColor: "rgba(117,224,179,.28)", backgroundColor: "#17211e", flexDirection: "row", alignItems: "center", paddingHorizontal: 16, gap: 12 },
-  activeRideAskMapUnavailableCopy: { flex: 1, gap: 3 },
-  activeRideAskMapUnavailableTitle: { color: "#f1faf5", fontSize: 15, lineHeight: 19, fontWeight: "900" },
-  activeRideAskMapUnavailableText: { color: "#aebdb5", fontSize: 12, lineHeight: 16, fontWeight: "600" },
-  activeRideAskMapUnavailableAction: { color: "#75e0b3", fontSize: 12, lineHeight: 16, fontWeight: "900", textAlign: "right" },
+  activeRideSummary: { minHeight: 82, marginTop: 0, borderRadius: 18, borderWidth: 1, borderColor: "rgba(117,224,179,.28)", backgroundColor: "#17211e", flexDirection: "row", alignItems: "center", paddingHorizontal: 16, gap: 12 },
+  activeRideSummaryCopy: { flex: 1, gap: 3 },
+  activeRideSummaryTitle: { color: "#f1faf5", fontSize: 15, lineHeight: 19, fontWeight: "900" },
+  activeRideSummaryText: { color: "#aebdb5", fontSize: 12, lineHeight: 16, fontWeight: "600" },
+  activeRideSummaryAction: { color: "#75e0b3", fontSize: 12, lineHeight: 16, fontWeight: "900", textAlign: "right" },
   // The route arrow leads from the trip controls into the stop sequence.
   activeRideJourney: { marginTop: -24, zIndex: 4, overflow: "hidden", borderWidth: 1, borderColor: "rgba(123,158,146,.42)", borderRadius: 18, backgroundColor: "rgba(30,35,36,.98)", shadowColor: "#000", shadowOpacity: .3, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 4 },
   activeRideJourneyHeader: { minHeight: 37, flexDirection: "row", alignItems: "center", paddingHorizontal: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "rgba(230,246,238,.17)" },
@@ -5005,9 +5022,6 @@ const styles = StyleSheet.create({
   activeRideJourneyNextLocation: { marginTop: 1, color: "#c1ccc6", fontSize: 9, lineHeight: 12, fontWeight: "600" },
   activeRideJourneyNextEta: { color: "#47e8ad", fontSize: 10, lineHeight: 13, fontWeight: "900", textAlign: "right" },
   activeRideAskActions: { flexDirection: "row", flexWrap: "wrap", gap: 7, marginTop: 7 },
-  activeRideAskCompletedSummary: { marginTop: 7, borderRadius: 14, backgroundColor: "rgba(24,28,31,.92)", paddingHorizontal: 14, paddingVertical: 12, alignItems: "center" },
-  activeRideAskCompletedTitle: { color: "#f5fffa", fontSize: 16, lineHeight: 21, fontWeight: "900" },
-  activeRideAskCompletedBody: { marginTop: 3, color: "#b9d0c4", fontSize: 12, lineHeight: 17, fontWeight: "700", textAlign: "center" },
   activeRidePickupSequence: { flexDirection: "row", gap: 6, marginTop: 7 },
   activeRidePickupSequenceItem: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 10, backgroundColor: "rgba(31,39,36,.84)", paddingHorizontal: 8, paddingVertical: 7 },
   activeRidePickupSequenceCurrent: { backgroundColor: "rgba(22,115,79,.44)", borderWidth: 1, borderColor: "rgba(104,239,172,.55)" },

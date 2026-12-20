@@ -1,3 +1,4 @@
+import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import "react-native-get-random-values";
 import * as Location from "expo-location";
@@ -1306,6 +1307,72 @@ export function HousingScreen({
     };
   }, [focusListingResultsKey, listingResultsY, selectedNeed]);
 
+  const pendingListingEdit = useRef<RidePost | null>(null);
+
+  function openRideEditor(ride: RidePost) {
+    setEditingRideId(ride.id);
+    rideAutoOriginRef.current = "";
+    selectedRideLabelsRef.current = { origin: "", destination: "" };
+    setRideForm({
+      rideType: ride.type,
+      city: ride.city || data?.location.city || discoveryLocation || "",
+      origin: ride.origin,
+      originLat: ride.originLat ?? null,
+      originLng: ride.originLng ?? null,
+      destination: ride.destination,
+      destinationLat: ride.destinationLat ?? null,
+      destinationLng: ride.destinationLng ?? null,
+      pickupDate: ride.pickupDate || ride.startDate,
+      pickupTime: ride.pickupTime,
+      startDate: ride.startDate,
+      endDate: ride.endDate,
+      daysOfWeek: ride.daysOfWeek || [],
+      seats: String(ride.seats || 1),
+      luggage: ride.luggage || "",
+      accessibility: ride.accessibility || "",
+      maxDetourMinutes: String(ride.maxDetourMinutes || 0),
+      maxPickupDistanceMiles: String(ride.maxPickupDistanceMiles || 0),
+      departureFlexMinutes: String(ride.departureFlexMinutes || 0),
+      contributionPerSeat: String(ride.contributionPerSeat || 0),
+      approvalRequired: ride.approvalRequired,
+      roundTrip: false,
+      returnDate: ride.pickupDate || ride.startDate || isoDateFromNow(1),
+      returnTime: "5:00 PM",
+      recurrenceDates: [],
+      vehicleMakeModel: (ride.vehicleMakeModel || "").trim().split(/\s+/)[0] || "",
+      vehicleModel: (ride.vehicleMakeModel || "").trim().split(/\s+/).slice(1).join(" "),
+      vehicleYear: ride.vehicleYear || "",
+      vehicleColor: ride.vehicleColor || "",
+      licensePlate: ride.licensePlate || "",
+      licenseState: ride.licenseState || "",
+      preferences: ride.preferences || "",
+      notes: ride.notes || ""
+    });
+    setMode("ride");
+    setSelectedRideService("carpool");
+    setRidePlannerStage("plan");
+    setRideListingSetupOpen(false);
+    setRideListingDetailsStep(1);
+    setRideRepeatCalendarOpen(false);
+    setRidePlannerOpen(true);
+    onBottomTabsHiddenChange?.(true);
+  }
+
+  function finishListingTransition() {
+    const ride = pendingListingEdit.current;
+    if (!ride) return;
+    pendingListingEdit.current = null;
+    rideOwnerPlannerEntryRef.current = true;
+    openRideEditor(ride);
+  }
+
+  function editListedRide(ride: RidePost) {
+    pendingListingEdit.current = ride;
+    setRideOwnerOpen(false);
+    // iOS must finish dismissing the tracker before presenting the planner.
+    if (Platform.OS !== "ios") finishListingTransition();
+  }
+
   useEffect(() => {
     if (!rideOwnerOpenToken || rideOwnerOpenToken === lastRideOwnerOpenTokenRef.current) return;
     lastRideOwnerOpenTokenRef.current = rideOwnerOpenToken;
@@ -1327,52 +1394,7 @@ export function HousingScreen({
           Alert.alert("Ride unavailable", "Only your current ride listings and requests can be edited.");
           return;
         }
-        setEditingRideId(ride.id);
-        rideAutoOriginRef.current = "";
-        selectedRideLabelsRef.current = { origin: "", destination: "" };
-        setRideForm({
-          rideType: ride.type,
-          city: ride.city || data?.location.city || discoveryLocation || "",
-          origin: ride.origin,
-          originLat: ride.originLat ?? null,
-          originLng: ride.originLng ?? null,
-          destination: ride.destination,
-          destinationLat: ride.destinationLat ?? null,
-          destinationLng: ride.destinationLng ?? null,
-          pickupDate: ride.pickupDate || ride.startDate,
-          pickupTime: ride.pickupTime,
-          startDate: ride.startDate,
-          endDate: ride.endDate,
-          daysOfWeek: ride.daysOfWeek || [],
-          seats: String(ride.seats || 1),
-          luggage: ride.luggage || "",
-          accessibility: ride.accessibility || "",
-          maxDetourMinutes: String(ride.maxDetourMinutes || 0),
-          maxPickupDistanceMiles: String(ride.maxPickupDistanceMiles || 0),
-          departureFlexMinutes: String(ride.departureFlexMinutes || 0),
-          contributionPerSeat: String(ride.contributionPerSeat || 0),
-          approvalRequired: ride.approvalRequired,
-          roundTrip: false,
-          returnDate: ride.pickupDate || ride.startDate || isoDateFromNow(1),
-          returnTime: "5:00 PM",
-          recurrenceDates: [],
-          vehicleMakeModel: (ride.vehicleMakeModel || "").trim().split(/\s+/)[0] || "",
-          vehicleModel: (ride.vehicleMakeModel || "").trim().split(/\s+/).slice(1).join(" "),
-          vehicleYear: ride.vehicleYear || "",
-          vehicleColor: ride.vehicleColor || "",
-          licensePlate: ride.licensePlate || "",
-          licenseState: ride.licenseState || "",
-          preferences: ride.preferences || "",
-          notes: ride.notes || ""
-        });
-        setMode("ride");
-        setSelectedRideService("carpool");
-        setRidePlannerStage("plan");
-        setRideListingSetupOpen(false);
-        setRideListingDetailsStep(1);
-        setRideRepeatCalendarOpen(false);
-        setRidePlannerOpen(true);
-        onBottomTabsHiddenChange?.(true);
+        openRideEditor(ride);
       }).catch((error) => {
         if (rideEditorRequestRef.current !== requestId) return;
         setEditingRideId("");
@@ -2331,7 +2353,8 @@ export function HousingScreen({
           Alert.alert("Location sharing is on", "Your rider can see your location while FairFares is open. Enable Always Allow in Settings to keep sharing in the background.");
         }
       }
-      if (["COMPLETED", "CANCELLED", "RIDER_CANCELLED", "RIDER_NO_SHOW", "DRIVER_NO_SHOW"].includes(action)) await stopActiveRideLocationSharing();
+      if (action === "CANCELLED") await stopActiveRideLocationSharing(ride.id);
+      else if (["COMPLETED", "RIDER_NO_SHOW", "DRIVER_NO_SHOW"].includes(action)) await stopActiveRideLocationSharing();
       await refreshRideActivity();
       if (action === "ACCEPT") {
         Alert.alert(
@@ -2374,7 +2397,7 @@ export function HousingScreen({
     const action: RideDispatchAction = isRider ? "RIDER_CANCELLED" : "CANCELLED";
     Alert.alert(
       isRider ? "Cancel your ride request?" : "Cancel this ride?",
-      "Choose a reason. The other person will be notified immediately.",
+      cancellationWarning(ride),
       [
         { text: "Plans changed", onPress: () => void updateRideDispatch(ride, action, { reason: "Plans changed" }) },
         { text: "Found another ride", onPress: () => void updateRideDispatch(ride, action, { reason: "Found another ride" }) },
@@ -2551,7 +2574,7 @@ export function HousingScreen({
       if (ride.activityRole !== "DRIVER_NOTIFICATION") return false;
       const status = String(ride.dispatchStatus || ride.status || "PENDING").toUpperCase();
       return ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "NO_SHOW"].includes(status);
-    }).slice(0, 8);
+    }).slice(0, rideOwnerFocusId ? undefined : 8);
     const incomingRequestRows = allIncomingRequestRows.filter((ride) => {
       if (ride.isExpired) return false;
       const status = String(ride.dispatchStatus || ride.status || "PENDING").toUpperCase();
@@ -2576,16 +2599,20 @@ export function HousingScreen({
       : ownerTarget === "requests"
         ? incomingRequestRows
         : incomingRequestRows.length ? incomingRequestRows : listedRouteRows;
-    const focusedRequestRows = rideOwnerFocusId
+    const reviewingListing = ownerTarget === "requests" && listedRouteRows.some(ride => ride.id === rideOwnerFocusId);
+    const focusedRequestRows = reviewingListing
+      ? incomingRequestRows.filter(ride => ride.matchedRideId === rideOwnerFocusId
+        && ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN"].includes(String(ride.dispatchStatus || ride.status || "PENDING").toUpperCase()))
+      : rideOwnerFocusId
       ? requestRows.filter((ride) => ride.id === rideOwnerFocusId)
       : requestRows;
-    const visibleRequestRows = focusedRequestRows.length ? focusedRequestRows : requestRows;
+    const visibleRequestRows = focusedRequestRows;
     const focusedRide = focusedRequestRows[0];
-    const trackerTitle = rideOwnerFocusId && focusedRide
+    const trackerTitle = reviewingListing ? "Pending requests" : rideOwnerFocusId && focusedRide
       ? focusedRide.activityRole === "DRIVER_NOTIFICATION" ? "Carpool request" : "Your carpool ride"
       : ownerTarget === "listings" ? "Your listings" : ownerTarget === "requests" ? "Requests" : "Request tracker";
     return (
-      <Modal visible={rideOwnerOpen} animationType="slide" onRequestClose={closeRideOwnerTracker}>
+      <Modal visible={rideOwnerOpen} onDismiss={finishListingTransition} animationType="slide" onRequestClose={closeRideOwnerTracker}>
         <SafeAreaView style={styles.rideOwnerScreen} edges={["right", "bottom", "left"]}>
           <ScrollView
             contentContainerStyle={[
@@ -2621,7 +2648,7 @@ export function HousingScreen({
             <View style={styles.rideOwnerCard}>
               <View style={styles.rideOwnerSectionHeading}><Image source={appAssets.navActivity} style={styles.rideOwnerSectionIcon} resizeMode="contain" /><Text style={styles.rideOwnerSectionTitle}>{trackerTitle}</Text></View>
               {rideActivityBusy ? <Text style={styles.rideOwnerEmptyText}>Refreshing ride activity...</Text> : null}
-              {ownerTarget !== "requests" ? (
+              {ownerTarget !== "requests" && !rideOwnerFocusId ? (
                 <View style={styles.rideOwnerStatusWrap}>
                   {rideOwnerRequestStates.map((state) => (
                     <TouchableOpacity
@@ -2753,7 +2780,7 @@ export function HousingScreen({
                             <Text style={styles.rideOwnerActionText}>★ Rate your ride</Text>
                           </TouchableOpacity>
                         ) : null}
-                        {(isIncoming || isRiderTrip) && ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status) ? (
+                        {(isIncoming || isRiderTrip) && canCancelPickup(ride) ? (
                           <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => askToCancelRide(ride, isRiderTrip)} disabled={rideActivityBusy}>
                             <Text style={styles.rideOwnerActionText}>Cancel ride</Text>
                           </TouchableOpacity>
@@ -2787,9 +2814,14 @@ export function HousingScreen({
                           </TouchableOpacity>
                         ) : null}
                         {ownerTarget === "listings" && !ride.isExpired && status === "LISTED" ? (
-                          <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => confirmRideListingDeletion(ride)} disabled={rideActivityBusy} accessibilityRole="button" accessibilityLabel={`Delete ride listing from ${ride.origin} to ${ride.destination}`}>
-                            <Text style={styles.rideOwnerActionText}>Delete listing</Text>
-                          </TouchableOpacity>
+                          <View style={styles.rideOwnerRequestActionRow}>
+                            <TouchableOpacity style={styles.rideOwnerChatButton} onPress={() => editListedRide(ride)} disabled={rideActivityBusy} accessibilityRole="button" accessibilityLabel={`Edit ride listing from ${ride.origin} to ${ride.destination}`}>
+                              <Text style={styles.rideOwnerChatText}>Edit listing</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => confirmRideListingDeletion(ride)} disabled={rideActivityBusy} accessibilityRole="button" accessibilityLabel={`Delete ride listing from ${ride.origin} to ${ride.destination}`}>
+                              <Text style={styles.rideOwnerActionText}>Delete listing</Text>
+                            </TouchableOpacity>
+                          </View>
                         ) : null}
                       </View>
                     </View>
@@ -2799,8 +2831,8 @@ export function HousingScreen({
                 <View style={styles.rideOwnerEmpty}>
                   <Text style={styles.rideOwnerEmptyTitle}>{ownerTarget === "listings" ? "No listed routes yet." : ownerTarget === "requests" ? "No rider requests yet." : "No ride activity yet."}</Text>
                   <Text style={styles.rideOwnerEmptyText}>
-                    {ownerTarget === "listings"
-                      ? "Use List your ride above to publish a route and available seats."
+                    {rideOwnerFocusId ? "Go back to see your current activity." : ownerTarget === "listings"
+                      ? "List a ride to publish a route and available seats."
                       : ownerTarget === "requests"
                         ? "New matching rider requests will appear here with route fit, status, and Chitthi."
                         : "List a route first. When riders match or request your seats, this tracker shows route details, status, and Chitthi."}

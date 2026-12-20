@@ -31,7 +31,8 @@ async function readActiveRideLocation(): Promise<ActiveRideLocationState | null>
   }
 }
 
-async function clearActiveRideLocation() {
+async function clearActiveRideLocation(rideId?: string) {
+  if (rideId && (await readActiveRideLocation())?.rideId !== rideId) return;
   await AsyncStorage.removeItem(ACTIVE_RIDE_LOCATION_KEY).catch(() => undefined);
   if (!TaskManager) return;
   const registered = await TaskManager.isTaskRegisteredAsync(ACTIVE_RIDE_LOCATION_TASK).catch(() => false);
