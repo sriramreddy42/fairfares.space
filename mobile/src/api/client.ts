@@ -988,6 +988,9 @@ export async function deleteMobileRide(rideId: string) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rideId })
   });
+  if (!payload.ok) {
+    throw new Error("Could not delete this ride listing. Please try again.");
+  }
   // The activity screen is cached briefly to make navigation feel instant.
   // A deletion is a terminal state change, so never allow a cached owner
   // activity response to put the deleted route back on screen.

@@ -47789,8 +47789,25 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 (int(row_value(ride, "id") or 0),),
             ).fetchall()
             withdrawn_rider_ids = [int(row_value(row, "user_id") or 0) for row in pending_rows if int(row_value(row, "user_id") or 0) > 0]
-            con.execute("UPDATE ride_dispatch_notifications SET status = 'EXPIRED', responded_at = CURRENT_TIMESTAMP WHERE driver_ride_post_id = ? AND status = 'PENDING'", (int(row_value(ride, "id") or 0),))
-            con.execute("UPDATE ride_posts SET status = 'DELETED', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (int(row_value(ride, "id") or 0),))
+            ride_id = int(row_value(ride, "id") or 0)
+            con.execute("UPDATE ride_dispatch_notifications SET status = 'EXPIRED', responded_at = CURRENT_TIMESTAMP WHERE driver_ride_post_id = ? AND status = 'PENDING'", (ride_id,))
+            deleted = con.execute(
+                """
+                UPDATE ride_posts
+                SET status = 'DELETED', updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND user_id = ? AND status != 'DELETED'
+                """,
+                (ride_id, user_id),
+            )
+            # Do not acknowledge deletion merely because the request reached
+            # this endpoint.  The caller must only remove its card once the
+            # persistent listing row is actually a DELETED tombstone.
+            persisted = con.execute(
+                "SELECT status FROM ride_posts WHERE id = ? AND user_id = ?",
+                (ride_id, user_id),
+            ).fetchone()
+            if deleted.rowcount != 1 or str(row_value(persisted, "status") or "").upper() != "DELETED":
+                raise RuntimeError(f"Ride deletion did not persist for {ride_public_id}")
         invalidate_mobile_search_cache("rides")
         if withdrawn_rider_ids:
             try:

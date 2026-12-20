@@ -509,6 +509,42 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    @patch.object(app, "google_route_totals", return_value=None)
+    def test_delete_offer_persists_and_is_removed_from_owner_activity(self, _mock_routes):
+        token = "delete-offer-driver-token"
+        with app.db() as con:
+            con.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, self.driver_id))
+            offer = self.insert_ride(
+                con, self.driver_id, "CARPOOL_OFFER", "300 East 17th Ave, Denver, CO", "Colorado Springs, CO"
+            )
+
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, deleted = self.request_json(
+                server,
+                "POST",
+                "/api/mobile/rides/delete",
+                token,
+                {"rideId": offer["public_id"]},
+            )
+            self.assertEqual(status, 200, deleted)
+            self.assertTrue(deleted["ok"])
+            self.assertEqual(deleted["deletedRideId"], offer["public_id"])
+
+            with app.db() as con:
+                row = con.execute("SELECT status FROM ride_posts WHERE id = ?", (offer["id"],)).fetchone()
+            self.assertEqual(row["status"], "DELETED")
+
+            status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
+            self.assertEqual(status, 200, activity)
+            self.assertNotIn(offer["public_id"], [ride["id"] for ride in activity["rides"]])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
     @patch.object(app, "ride_point", side_effect=fake_ride_point)
     def test_nearby_same_direction_carpool_offer_matches_with_detour(self, _mock_point):
         with app.db() as con:
