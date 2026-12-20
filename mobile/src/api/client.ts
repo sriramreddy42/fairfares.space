@@ -126,6 +126,10 @@ let authTokenGeneration = authToken ? 1 : 0;
 const encryptedUploadSessionControllers = new Set<AbortController>();
 let activeApiBase = API_URL;
 const activityReadCache = new Map<string, { expiresAt: number; value?: unknown; inFlight?: Promise<unknown> }>();
+// A request that began before a mutation must never repopulate the cache after
+// that mutation completes. Keep a per-key generation so stale in-flight reads
+// are ignored rather than briefly reviving deleted/updated activity cards.
+const activityReadCacheGenerations = new Map<string, number>();
 const ACTIVITY_READ_CACHE_MS = 8_000;
 const chatDeviceRegistrationCache = new Map<string, { expiresAt: number; inFlight?: Promise<{ ok: boolean }> }>();
 const CHAT_DEVICE_REGISTRATION_CACHE_MS = 5 * 60_000;
@@ -134,17 +138,27 @@ function cachedActivityRead<T>(key: string, load: () => Promise<T>): Promise<T> 
   const existing = activityReadCache.get(key);
   if (existing?.inFlight) return existing.inFlight as Promise<T>;
   if (existing && existing.expiresAt > Date.now()) return Promise.resolve(existing.value as T);
+  const generation = activityReadCacheGenerations.get(key) || 0;
   const inFlight = load()
     .then((value) => {
-      activityReadCache.set(key, { value, expiresAt: Date.now() + ACTIVITY_READ_CACHE_MS });
+      if ((activityReadCacheGenerations.get(key) || 0) === generation) {
+        activityReadCache.set(key, { value, expiresAt: Date.now() + ACTIVITY_READ_CACHE_MS });
+      }
       return value;
     })
     .catch((error) => {
-      activityReadCache.delete(key);
+      if ((activityReadCacheGenerations.get(key) || 0) === generation) {
+        activityReadCache.delete(key);
+      }
       throw error;
     });
   activityReadCache.set(key, { expiresAt: 0, inFlight });
   return inFlight;
+}
+
+function invalidateActivityRead(key: string) {
+  activityReadCacheGenerations.set(key, (activityReadCacheGenerations.get(key) || 0) + 1);
+  activityReadCache.delete(key);
 }
 
 function diagnosticReference() {
@@ -977,7 +991,7 @@ export async function deleteMobileRide(rideId: string) {
   // The activity screen is cached briefly to make navigation feel instant.
   // A deletion is a terminal state change, so never allow a cached owner
   // activity response to put the deleted route back on screen.
-  activityReadCache.delete("rides");
+  invalidateActivityRead("rides");
   return payload;
 }
 
@@ -996,7 +1010,7 @@ export async function respondToRideDispatch(
   // A dispatch action changes both the driver's and rider's active trip.
   // Never let the short activity cache rehydrate a just-updated card with an
   // earlier state after returning from Ask or Activity.
-  activityReadCache.delete("rides");
+  invalidateActivityRead("rides");
   return payload.ride;
 }
 

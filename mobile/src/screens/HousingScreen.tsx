@@ -729,6 +729,10 @@ export function HousingScreen({
   const [rideDriverVerificationBusy, setRideDriverVerificationBusy] = useState(false);
   const [rideRows, setRideRows] = useState<RidePost[]>([]);
   const [rideActivityRows, setRideActivityRows] = useState<RidePost[]>([]);
+  // Keep a short-lived local tombstone after deleting a route. An older
+  // activity response may still be in flight; it must not flash the route
+  // back into the owner's screen while the server catches up.
+  const locallyRemovedRideIdsRef = useRef<Set<string>>(new Set());
   const [driverLocationByRideId, setDriverLocationByRideId] = useState<Record<string, DriverLocationStatus>>({});
   const [rideActivityBusy, setRideActivityBusy] = useState(false);
   const [rideBusy, setRideBusy] = useState(false);
@@ -1621,7 +1625,7 @@ export function HousingScreen({
     setRideActivityBusy(true);
     try {
       const activity = await getRideActivity();
-      setRideActivityRows(activity);
+      setRideActivityRows(activity.filter((ride) => !locallyRemovedRideIdsRef.current.has(ride.id)));
     } catch {
       setRideActivityRows([]);
     } finally {
@@ -2374,16 +2378,23 @@ export function HousingScreen({
           text: "Delete listing",
           style: "destructive",
           onPress: () => void (async () => {
+            // Optimistically remove the route before the network round trip.
+            // If the API rejects it (for example, because an active ride was
+            // accepted in another session), restore the exact card.
+            locallyRemovedRideIdsRef.current.add(ride.id);
+            setRideActivityRows((current) => current.filter((item) => item.id !== ride.id));
+            setRideRows((current) => current.filter((item) => item.id !== ride.id));
             setRideActivityBusy(true);
             try {
               await deleteMobileRide(ride.id);
-              // Remove it immediately so the owner never sees the route
-              // linger while the fresh server activity response arrives.
-              setRideActivityRows((current) => current.filter((item) => item.id !== ride.id));
-              setRideRows((current) => current.filter((item) => item.id !== ride.id));
-              await refreshRideActivity();
+              // Refresh in the background. The tombstone above prevents a
+              // stale response from making this route appear again.
+              void refreshRideActivity();
               Alert.alert("Listing deleted", "Your carpool route is no longer visible in search.");
             } catch (error) {
+              locallyRemovedRideIdsRef.current.delete(ride.id);
+              setRideActivityRows((current) => current.some((item) => item.id === ride.id) ? current : [ride, ...current]);
+              setRideRows((current) => current.some((item) => item.id === ride.id) ? current : [ride, ...current]);
               Alert.alert("Could not delete listing", error instanceof Error ? error.message : "Please try again.");
             } finally {
               setRideActivityBusy(false);
