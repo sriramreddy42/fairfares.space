@@ -47759,13 +47759,18 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 (ride_public_id, user_id),
             ).fetchone()
             if not ride:
-                self.send_json({"ok": False, "error": "That ride listing was not found."}, 404)
+                # A second tap, a retry after a network timeout, or another
+                # signed-in session may reach us after the listing is already
+                # gone.  The caller's requested end state is still true.
+                print(f"carpool-delete ride={ride_public_id} user={user_id} outcome=already_absent")
+                self.send_json({"ok": True, "deletedRideId": ride_public_id, "alreadyDeleted": True})
                 return
             if row_value(ride, "ride_type") != "CARPOOL_OFFER":
                 self.send_json({"ok": False, "error": "Only your listed carpool rides can be deleted here."}, 400)
                 return
             if str(row_value(ride, "status") or "").upper() == "DELETED":
-                self.send_json({"ok": True, "alreadyDeleted": True})
+                print(f"carpool-delete ride={ride_public_id} user={user_id} outcome=already_deleted")
+                self.send_json({"ok": True, "deletedRideId": ride_public_id, "alreadyDeleted": True})
                 return
             active_booking = con.execute(
                 """
@@ -47777,6 +47782,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 (int(row_value(ride, "id") or 0),),
             ).fetchone()
             if active_booking:
+                print(f"carpool-delete ride={ride_public_id} user={user_id} outcome=blocked_active_dispatch")
                 self.send_json({"ok": False, "error": "This ride has a confirmed rider. Cancel the ride from Requests so the rider is notified."}, 409)
                 return
             pending_rows = con.execute(
@@ -47809,6 +47815,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             if deleted.rowcount != 1 or str(row_value(persisted, "status") or "").upper() != "DELETED":
                 raise RuntimeError(f"Ride deletion did not persist for {ride_public_id}")
         invalidate_mobile_search_cache("rides")
+        print(f"carpool-delete ride={ride_public_id} user={user_id} outcome=deleted")
         if withdrawn_rider_ids:
             try:
                 send_mobile_push_for_users(

@@ -862,7 +862,11 @@ export async function getRideListing(rideId: string) {
   return payload.rides[0] || null;
 }
 
-export async function getRideActivity() {
+export async function getRideActivity(options: { force?: boolean } = {}) {
+  // Mutations such as delete/edit must never be followed by the short-lived
+  // activity cache. Callers performing a reconciliation can opt into a fresh
+  // read while ordinary navigation remains fast.
+  if (options.force) invalidateActivityRead("rides");
   return cachedActivityRead("rides", async () => {
     const payload = await request<{ ok: boolean; rides: RidePost[] }>("/api/mobile/rides/activity");
     return payload.rides || [];
@@ -979,23 +983,54 @@ export async function updateMobileRide(rideId: string, input: RideInput) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...sanitizeRideInputForSubmit(input), rideId })
   });
+  if (!payload.ok || !payload.ride) {
+    throw new Error("Could not update this ride listing. Please try again.");
+  }
+  // Editing changes the same owner activity data used by the manage screen.
+  // Clear it here as well as at the caller, so a later screen cannot redraw
+  // the old listing from a short-lived cached response.
+  invalidateActivityRead("rides");
   return payload.ride;
 }
 
 export async function deleteMobileRide(rideId: string) {
-  const payload = await request<{ ok: boolean; deletedRideId?: string; alreadyDeleted?: boolean }>("/api/mobile/rides/delete", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rideId })
-  });
-  if (!payload.ok) {
-    throw new Error("Could not delete this ride listing. Please try again.");
+  const startedAt = Date.now();
+  if (__DEV__) console.info("[carpool/delete] request", { rideId });
+  try {
+    const payload = await request<{ ok: boolean; deletedRideId?: string; alreadyDeleted?: boolean; error?: string; message?: string }>("/api/mobile/rides/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rideId })
+    });
+    if (!payload.ok) {
+      throw new Error(payload.error || payload.message || "Could not delete this ride listing. Please try again.");
+    }
+    // The activity screen is cached briefly to make navigation feel instant.
+    // A deletion is a terminal state change, so never allow a cached owner
+    // activity response to put the deleted route back on screen.
+    invalidateActivityRead("rides");
+    if (__DEV__) {
+      console.info("[carpool/delete] response", {
+        rideId,
+        deletedRideId: payload.deletedRideId || "",
+        alreadyDeleted: Boolean(payload.alreadyDeleted),
+        elapsedMs: Date.now() - startedAt
+      });
+    }
+    return payload;
+  } catch (error) {
+    const requestError = error as Error & { fairFaresHttpStatus?: number; fairFaresRequestId?: string };
+    if (__DEV__) {
+      console.warn("[carpool/delete] failed", {
+        rideId,
+        status: requestError.fairFaresHttpStatus || 0,
+        requestId: requestError.fairFaresRequestId || "",
+        message: requestError.message,
+        elapsedMs: Date.now() - startedAt
+      });
+    }
+    throw error;
   }
-  // The activity screen is cached briefly to make navigation feel instant.
-  // A deletion is a terminal state change, so never allow a cached owner
-  // activity response to put the deleted route back on screen.
-  invalidateActivityRead("rides");
-  return payload;
 }
 
 export type RideDispatchAction = "ACCEPT" | "DECLINE" | "EN_ROUTE" | "ARRIVED" | "START_RIDE" | "COMPLETED" | "CANCELLED" | "RIDER_CANCELLED" | "RIDER_NO_SHOW" | "DRIVER_NO_SHOW";

@@ -1314,11 +1314,16 @@ export function HousingScreen({
       rideEditorRequestRef.current = requestId;
       setRideEditorLoading(true);
       onBottomTabsHiddenChange?.(true);
-      void getRideActivity().then((rows) => {
+      // This route may have just been edited or deleted. Do not open an old
+      // cached activity snapshot in the owner editor.
+      void getRideActivity({ force: true }).then((rows) => {
         if (rideEditorRequestRef.current !== requestId) return;
         const ride = rows.find((item) => item.id === rideOwnerEditId && item.activityRole === "MINE" && !item.isExpired);
         if (!ride) {
+          setEditingRideId("");
+          setRidePlannerOpen(false);
           onBottomTabsHiddenChange?.(false);
+          onRideOwnerClosed?.();
           Alert.alert("Ride unavailable", "Only your current ride listings and requests can be edited.");
           return;
         }
@@ -1370,7 +1375,10 @@ export function HousingScreen({
         onBottomTabsHiddenChange?.(true);
       }).catch((error) => {
         if (rideEditorRequestRef.current !== requestId) return;
+        setEditingRideId("");
+        setRidePlannerOpen(false);
         onBottomTabsHiddenChange?.(false);
+        onRideOwnerClosed?.();
         Alert.alert("Could not edit ride", error instanceof Error ? error.message : "Please try again.");
       }).finally(() => {
         if (rideEditorRequestRef.current === requestId) setRideEditorLoading(false);
@@ -1617,14 +1625,14 @@ export function HousingScreen({
     }
   }
 
-  async function refreshRideActivity() {
+  async function refreshRideActivity(force = false) {
     if (!data?.user) {
       setRideActivityRows([]);
       return;
     }
     setRideActivityBusy(true);
     try {
-      const activity = await getRideActivity();
+      const activity = await getRideActivity({ force });
       setRideActivityRows(activity.filter((ride) => !locallyRemovedRideIdsRef.current.has(ride.id)));
     } catch {
       setRideActivityRows([]);
@@ -1652,7 +1660,9 @@ export function HousingScreen({
     setRideOwnerStatusFilter(rideOwnerOpenTarget === "listings" ? "Listed" : "Request");
     setRideOwnerOpen(true);
     onBottomTabsHiddenChange?.(true);
-    void refreshRideActivity();
+    // Owner screens are mutation-heavy (edit/delete/accept). Always open
+    // against the server state rather than a navigation cache.
+    void refreshRideActivity(true);
   }
 
   function openQuickLink(key: (typeof quickLinks)[number]["key"]) {
@@ -2098,8 +2108,13 @@ export function HousingScreen({
         setRideRequestStatus(wasEditing ? "Ride updated." : "Ride listed. Matching rider requests will show in your driver workspace, and accepted riders can coordinate in Chitthi.");
         setRidePlannerOpen(false);
         setRideOwnerOpen(false);
+        if (wasEditing) {
+          rideOwnerPlannerEntryRef.current = false;
+          onBottomTabsHiddenChange?.(false);
+          onRideOwnerClosed?.();
+        }
         if (!wasEditing) setRideListingSuccess(ride);
-        void refreshRideActivity();
+        void refreshRideActivity(true);
         return;
       }
       const searchRideType: RideType = "CARPOOL_OFFER";
@@ -2179,7 +2194,7 @@ export function HousingScreen({
       const notifiedCount = Number(result.dispatch?.notifiedCount || 0);
       const radius = Number(result.dispatch?.nearestRadius || 0);
       const instantAccepted = Boolean(result.dispatch?.instantAccepted);
-      void refreshRideActivity();
+      void refreshRideActivity(true);
       setRideRequestStatus(
         instantAccepted
           ? "Your seat is confirmed. You can coordinate with the driver in Chitthi."
@@ -2235,7 +2250,7 @@ export function HousingScreen({
       if (!result.ride) throw new Error("Your booking request could not be created.");
       setRideRows((current) => [result.ride, ...current.filter((ride) => ride.id !== result.ride.id)]);
       setRidePosted(true);
-      void refreshRideActivity();
+      void refreshRideActivity(true);
       setRideNegotiationOffer(null);
       setRideNegotiationAmount("");
       setRideNegotiationNote("");
@@ -2378,20 +2393,23 @@ export function HousingScreen({
           text: "Delete listing",
           style: "destructive",
           onPress: () => void (async () => {
-            // Optimistically remove the route before the network round trip.
-            // If the API rejects it (for example, because an active ride was
-            // accepted in another session), restore the exact card.
+            // Remove it immediately so a successful destructive action feels
+            // final. Keep the id as a tombstone while the background refresh
+            // catches up, otherwise a cached activity response can redraw it.
             locallyRemovedRideIdsRef.current.add(ride.id);
             setRideActivityRows((current) => current.filter((item) => item.id !== ride.id));
             setRideRows((current) => current.filter((item) => item.id !== ride.id));
             setRideActivityBusy(true);
             try {
               await deleteMobileRide(ride.id);
-              // Refresh in the background. The tombstone above prevents a
-              // stale response from making this route appear again.
-              void refreshRideActivity();
+              // Reconcile against the server, not the short-lived activity
+              // cache. Awaiting this prevents an old card reappearing after a
+              // successful delete.
+              await refreshRideActivity(true);
               Alert.alert("Listing deleted", "Your carpool route is no longer visible in search.");
             } catch (error) {
+              // A confirmed/active rider is a deliberate server-side block:
+              // restore the card and surface the specific reason.
               locallyRemovedRideIdsRef.current.delete(ride.id);
               setRideActivityRows((current) => current.some((item) => item.id === ride.id) ? current : [ride, ...current]);
               setRideRows((current) => current.some((item) => item.id === ride.id) ? current : [ride, ...current]);
