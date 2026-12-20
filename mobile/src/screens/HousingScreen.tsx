@@ -2392,7 +2392,15 @@ export function HousingScreen({
         {
           text: "Delete listing",
           style: "destructive",
-          onPress: () => void (async () => {
+          onPress: async () => {
+            const deleteStartedAt = Date.now();
+            if (__DEV__) {
+              console.info("[carpool/delete-ui] confirmed", {
+                rideId: ride.id,
+                origin: ride.origin,
+                destination: ride.destination,
+              });
+            }
             // Remove it immediately so a successful destructive action feels
             // final. Keep the id as a tombstone while the background refresh
             // catches up, otherwise a cached activity response can redraw it.
@@ -2401,13 +2409,29 @@ export function HousingScreen({
             setRideRows((current) => current.filter((item) => item.id !== ride.id));
             setRideActivityBusy(true);
             try {
-              await deleteMobileRide(ride.id);
-              // Reconcile against the server, not the short-lived activity
-              // cache. Awaiting this prevents an old card reappearing after a
-              // successful delete.
-              await refreshRideActivity(true);
+              const result = await deleteMobileRide(ride.id);
+              if (__DEV__) {
+                console.info("[carpool/delete-ui] endpoint-confirmed", {
+                  rideId: ride.id,
+                  deletedRideId: result.deletedRideId || "",
+                  alreadyDeleted: Boolean(result.alreadyDeleted),
+                  elapsedMs: Date.now() - deleteStartedAt,
+                });
+              }
+              // The client invalidates the activity cache on success. A later
+              // refresh failure must never roll back a confirmed deletion.
               Alert.alert("Listing deleted", "Your carpool route is no longer visible in search.");
             } catch (error) {
+              const requestError = error as Error & { fairFaresHttpStatus?: number; fairFaresRequestId?: string };
+              if (__DEV__) {
+                console.warn("[carpool/delete-ui] failed", {
+                  rideId: ride.id,
+                  status: requestError.fairFaresHttpStatus || 0,
+                  requestId: requestError.fairFaresRequestId || "",
+                  message: requestError.message,
+                  elapsedMs: Date.now() - deleteStartedAt,
+                });
+              }
               // A confirmed/active rider is a deliberate server-side block:
               // restore the card and surface the specific reason.
               locallyRemovedRideIdsRef.current.delete(ride.id);
@@ -2417,7 +2441,7 @@ export function HousingScreen({
             } finally {
               setRideActivityBusy(false);
             }
-          })
+          }
         }
       ]
     );

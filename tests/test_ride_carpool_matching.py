@@ -514,6 +514,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         token = "delete-offer-driver-token"
         with app.db() as con:
             con.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, self.driver_id))
+            con.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", ("search-rider", self.rider_id))
             offer = self.insert_ride(
                 con, self.driver_id, "CARPOOL_OFFER", "300 East 17th Ave, Denver, CO", "Colorado Springs, CO"
             )
@@ -522,6 +523,19 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            def rider_search():
+                query = urllib.parse.urlencode({
+                    "city": "Denver, CO", "type": "CARPOOL_OFFER",
+                    "origin": "Littleton, CO", "destination": "Colorado Springs, CO",
+                    "originLat": POINTS["Littleton, CO"]["lat"], "originLng": POINTS["Littleton, CO"]["lng"],
+                    "destinationLat": POINTS["Colorado Springs, CO"]["lat"],
+                    "destinationLng": POINTS["Colorado Springs, CO"]["lng"],
+                })
+                status, result = self.request_json(server, "GET", "/api/mobile/rides?" + query, "search-rider")
+                self.assertEqual(status, 200, result)
+                return [ride["id"] for ride in result["rides"]]
+
+            self.assertIn(offer["public_id"], rider_search())
             status, deleted = self.request_json(
                 server,
                 "POST",
@@ -540,6 +554,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
             self.assertEqual(status, 200, activity)
             self.assertNotIn(offer["public_id"], [ride["id"] for ride in activity["rides"]])
+            self.assertNotIn(offer["public_id"], rider_search())
         finally:
             server.shutdown()
             server.server_close()
