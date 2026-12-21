@@ -8996,6 +8996,7 @@ def init_db() -> None:
         ensure_column(con, "ride_posts", "preferences", "preferences TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_posts", "notes", "notes TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_posts", "status", "status TEXT NOT NULL DEFAULT 'ACTIVE'")
+        ensure_column(con, "ride_dispatch_notifications", "booking_kind", "booking_kind TEXT NOT NULL DEFAULT 'LEGACY'")
         ensure_column(con, "ride_dispatch_notifications", "dropoff_distance_miles", "dropoff_distance_miles REAL NOT NULL DEFAULT 0")
         ensure_column(con, "ride_dispatch_notifications", "route_deviation_miles", "route_deviation_miles REAL NOT NULL DEFAULT 0")
         ensure_column(con, "ride_dispatch_notifications", "route_deviation_minutes", "route_deviation_minutes INTEGER NOT NULL DEFAULT 0")
@@ -9226,6 +9227,7 @@ def init_db() -> None:
         con.execute("CREATE INDEX IF NOT EXISTS idx_ride_posts_user_created ON ride_posts(user_id, created_at DESC, id DESC)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_ride_posts_city_status_created ON ride_posts(city_label COLLATE NOCASE, status, created_at DESC, id DESC)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_ride_instances_post_date ON ride_instances(ride_post_id, instance_date, pickup_time)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_dispatch_offer_status ON ride_dispatch_notifications(driver_ride_post_id, status)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_ride_dispatch_driver_status ON ride_dispatch_notifications(driver_user_id, status, notified_at)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_ride_dispatch_driver_notified ON ride_dispatch_notifications(driver_user_id, notified_at DESC, id DESC)")
         con.execute("CREATE INDEX IF NOT EXISTS idx_ride_dispatch_request_status ON ride_dispatch_notifications(request_ride_post_id, status)")
@@ -22375,6 +22377,9 @@ def ride_route_corridor_metrics(
         "dropoffProgress": round(dropoff_progress, 3),
         "allowedMiles": round(allowed_miles, 1),
         "withinCorridor": within_corridor,
+        # Alerts are stricter than search. Do not extend a driver's endpoints
+        # or allow a short reversal just because the detour is small.
+        "withinSegment": within_corridor and 0 <= pickup_progress < dropoff_progress <= 1,
     }
 
 
@@ -22684,6 +22689,22 @@ def ride_effective_status(row: sqlite3.Row | dict[str, object]) -> str:
     return status
 
 
+def live_dispatch_current(con: sqlite3.Connection, dispatch: sqlite3.Row) -> bool:
+    """Check just this match even if neither participant has opened Activity."""
+    if dispatch["journey_phase"] in {"ONBOARD", "DROPOFF"} or dispatch["status"] == "IN_PROGRESS":
+        return True
+    posts = con.execute(
+        """SELECT status, pickup_date, start_date, pickup_time, origin_label, destination_label, city_label
+           FROM ride_posts WHERE id IN (?, ?)""",
+        (dispatch["request_ride_post_id"], dispatch["driver_ride_post_id"]),
+    ).fetchall()
+    now = datetime.now(FAIRFARES_TZ)
+    return len(posts) == 2 and all(
+        post["status"] not in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"} and not ride_post_expired(post, now)
+        for post in posts
+    )
+
+
 def expire_stale_ride_dispatches(con: sqlite3.Connection, now: datetime | None = None) -> int:
     """Close unfinished match states once either side's pickup window ends.
 
@@ -22738,8 +22759,66 @@ def expire_stale_ride_dispatches(con: sqlite3.Connection, now: datetime | None =
     return len(expired_ids)
 
 
+def saved_route_fits_offer(request: sqlite3.Row, offer: sqlite3.Row) -> bool:
+    """Only active saved carpool searches on the same day qualify for alerts."""
+    if (request["ride_type"] != "CARPOOL_REQUEST" or request["status"] != "ACTIVE"
+            or offer["ride_type"] != "CARPOOL_OFFER" or offer["status"] != "ACTIVE"
+            or request["user_id"] == offer["user_id"] or ride_post_expired(request) or ride_post_expired(offer)
+            or not ride_effective_trip_date(request) or ride_effective_trip_date(request) != ride_effective_trip_date(offer)):
+        return False
+    pickup = {"lat": request["origin_lat"], "lng": request["origin_lng"]}
+    dropoff = {"lat": request["destination_lat"], "lng": request["destination_lng"]}
+    return bool(ride_route_corridor_metrics(offer, pickup, dropoff).get("withinSegment")
+                and ride_route_direction_compatible(offer, pickup, dropoff))
+
+
+def carpool_availability(con: sqlite3.Connection, offer_ids: list[str]) -> dict[str, dict[str, object]]:
+    """One inventory query per page. Count passengers, not booking rows."""
+    if not offer_ids:
+        return {}
+    rows = con.execute(f"""
+        SELECT o.public_id, o.seats, o.pickup_date, o.start_date, o.pickup_time,
+               o.origin_label, o.destination_label, o.city_label,
+               COALESCE(SUM(r.seats), 0) AS taken,
+               MAX(CASE WHEN d.status='IN_PROGRESS' OR d.journey_phase='DROPOFF' THEN 1 ELSE 0 END) AS started
+        FROM ride_posts o
+        LEFT JOIN ride_dispatch_notifications d ON d.driver_ride_post_id=o.id
+            AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+        LEFT JOIN ride_posts r ON r.id=d.request_ride_post_id
+        WHERE o.public_id IN ({','.join('?' for _ in offer_ids)})
+          AND o.status='ACTIVE' AND o.ride_type='CARPOOL_OFFER'
+        GROUP BY o.id
+    """, offer_ids).fetchall()
+    return {r["public_id"]: {"availableSeats": max(0, int(r["seats"]) - int(r["taken"])),
+                             "bookingClosed": bool(r["started"]) or ride_post_expired(r)} for r in rows}
+
+
+def carpool_booking_error(availability: dict[str, object] | None, seats: int) -> str:
+    if availability and availability["bookingClosed"]:
+        return "This ride has already started or expired. New bookings are closed."
+    if not availability:
+        return "This ride is no longer accepting bookings."
+    if not availability["availableSeats"]:
+        return "Seats full. Check again if someone cancels."
+    if seats > int(availability["availableSeats"]):
+        return "This ride no longer has enough seats for this request."
+    return ""
+
+
 def queued_carpool_status_is_stale(con: sqlite3.Connection, notification_data: dict[str, object]) -> bool:
     """Prevent a delayed active-trip push from reaching a device after expiry."""
+    if notification_data.get("type") == "CARPOOL_MATCH":
+        # A queued match can outlive a cancellation, edit, or the final seat.
+        offer_id = notification_data.get("rideId")
+        request_id = notification_data.get("requestId")
+        offer = con.execute("SELECT * FROM ride_posts WHERE public_id=?", (offer_id,)).fetchone()
+        request = con.execute("SELECT * FROM ride_posts WHERE public_id=?", (request_id,)).fetchone()
+        if not offer or not request or not saved_route_fits_offer(request, offer):
+            return True
+        pending = con.execute("""SELECT 1 FROM ride_dispatch_notifications
+            WHERE request_ride_post_id=? AND driver_ride_post_id=? AND status='PENDING' AND booking_kind='MATCH'""",
+            (request["id"], offer["id"])).fetchone()
+        return not pending or bool(carpool_booking_error(carpool_availability(con, [offer_id]).get(offer_id), request["seats"]))
     if str(notification_data.get("type") or "").upper() != "CARPOOL_STATUS":
         return False
     status = str(notification_data.get("status") or "").upper()
@@ -23175,6 +23254,7 @@ def create_ride_dispatch_notifications(
     requester_user_id: int,
     driver_ride_post_id: int = 0,
     allow_instant_accept: bool = False,
+    booking_kind: str = "REQUEST",
 ) -> dict[str, object]:
     if row_value(request_row, "ride_type") not in {"SCHEDULED_REQUEST", "GENERAL_REQUEST", "CARPOOL_REQUEST"}:
         return {"notifiedCount": 0, "nearestRadius": 0, "radiusBuckets": []}
@@ -23253,25 +23333,14 @@ def create_ride_dispatch_notifications(
         # the driver's offer.  Pending requests remain safe too because the
         # same calculation is repeated transactionally at driver acceptance.
         requested_seats = max(1, int(row_value(request_row, "seats") or 1))
-        capacity = max(1, int(row_value(driver, "seats") or 1))
-        reserved = con.execute(
-            """
-            SELECT COALESCE(SUM(requests.seats), 0) AS seats_taken
-            FROM ride_dispatch_notifications active
-            JOIN ride_posts requests ON requests.id = active.request_ride_post_id
-            WHERE active.driver_ride_post_id = ?
-              AND active.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
-            """,
-            (int(row_value(driver, "id") or 0),),
-        ).fetchone()
-        available_seats = capacity - int(row_value(reserved, "seats_taken") or 0)
-        if requested_seats > available_seats:
+        inventory = carpool_availability(con, [driver["public_id"]])
+        if carpool_booking_error(inventory.get(driver["public_id"]), requested_seats):
             continue
         cursor = con.execute(
             """
             INSERT OR IGNORE INTO ride_dispatch_notifications
-            (request_ride_post_id, driver_ride_post_id, driver_user_id, radius_miles, distance_miles, dropoff_distance_miles, route_deviation_miles, route_deviation_minutes)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (request_ride_post_id, driver_ride_post_id, driver_user_id, radius_miles, distance_miles, dropoff_distance_miles, route_deviation_miles, route_deviation_minutes, booking_kind)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(row_value(request_row, "id") or 0),
@@ -23281,19 +23350,32 @@ def create_ride_dispatch_notifications(
                 round(pickup_distance, 2),
                 round(dropoff_distance, 2),
                 round(route_deviation, 2),
-                route_deviation_minutes,
+                route_deviation_minutes, booking_kind,
             ),
         )
-        if cursor.rowcount:
+        dispatch_id = cursor.lastrowid if cursor.rowcount else None
+        if not dispatch_id and driver_ride_post_id and allow_instant_accept:
+            # A saved search can already have generated a pending match. A
+            # subsequent explicit Book still needs the capacity checks above.
+            pending = con.execute(
+                """SELECT id FROM ride_dispatch_notifications WHERE request_ride_post_id=?
+                   AND driver_ride_post_id=? AND status='PENDING'
+                   AND (booking_kind='MATCH' OR (booking_kind='LEGACY' AND ?=0))""",
+                (request_row["id"], driver_ride_post_id, driver["approval_required"]),
+            ).fetchone()
+            if pending:
+                dispatch_id = pending["id"]
+                con.execute("UPDATE ride_dispatch_notifications SET booking_kind='REQUEST', notified_at=CURRENT_TIMESTAMP WHERE id=?", (dispatch_id,))
+        if dispatch_id:
             driver_user_id = int(row_value(driver, "user_id") or 0)
             if allow_instant_accept and not bool(int(row_value(driver, "approval_required") or 0)):
                 con.execute(
                     "UPDATE ride_dispatch_notifications SET status = 'ACCEPTED', responded_at = CURRENT_TIMESTAMP WHERE id = ?",
-                    (int(cursor.lastrowid or 0),),
+                    (dispatch_id,),
                 )
                 con.execute(
                     "UPDATE ride_dispatch_notifications SET status = 'EXPIRED', responded_at = COALESCE(responded_at, CURRENT_TIMESTAMP) WHERE request_ride_post_id = ? AND id != ? AND status = 'PENDING'",
-                    (int(row_value(request_row, "id") or 0), int(cursor.lastrowid or 0)),
+                    (int(row_value(request_row, "id") or 0), dispatch_id),
                 )
                 con.execute("UPDATE ride_posts SET status = 'ACCEPTED' WHERE id = ?", (int(row_value(request_row, "id") or 0),))
                 instant_accepted = True
@@ -23351,11 +23433,14 @@ def create_dispatch_for_ride_offer(
     ).fetchall()
     matched_count = 0
     for request_row in requests:
+        if not saved_route_fits_offer(request_row, offer_row):
+            continue
         dispatch = create_ride_dispatch_notifications(
             con,
             request_row,
             int(row_value(request_row, "user_id") or 0),
             driver_ride_post_id=offer_id,
+            booking_kind="MATCH",
         )
         newly_matched = int(dispatch.get("notifiedCount") or 0)
         matched_count += newly_matched
@@ -23703,44 +23788,14 @@ def apply_ride_dispatch_action(
                 return 400, {"ok": False, "error": "That pickup PIN does not match the driver's ride."}
         if next_status == "ACCEPTED":
             driver_offer = con.execute(
-                "SELECT seats FROM ride_posts WHERE id = ? AND status = 'ACTIVE' LIMIT 1",
-                (int(row_value(notification, "driver_ride_post_id") or 0),),
+                "SELECT public_id FROM ride_posts WHERE id=?", (notification["driver_ride_post_id"],)
             ).fetchone()
             if not driver_offer:
                 return 409, {"ok": False, "error": "This driver offer is no longer available."}
-            # A late booking may join while the driver is still collecting
-            # riders: the active pickup stays locked and the future plan is
-            # recalculated. Once any rider is onboard, do not insert a new
-            # passenger into a live journey; that would silently change a
-            # confirmed person's drop-off and safety expectations.
-            journey_started = con.execute(
-                """
-                SELECT 1 FROM ride_dispatch_notifications
-                WHERE driver_ride_post_id = ?
-                  AND (
-                    status = 'IN_PROGRESS'
-                    OR (status IN ('EN_ROUTE', 'ARRIVED') AND COALESCE(journey_phase, 'PICKUP') = 'DROPOFF')
-                  )
-                LIMIT 1
-                """,
-                (int(row_value(notification, "driver_ride_post_id") or 0),),
-            ).fetchone()
-            if journey_started:
-                return 409, {"ok": False, "error": "This ride has already started. The driver cannot accept new passengers now."}
-            reserved = con.execute(
-                """
-                SELECT COALESCE(SUM(requests.seats), 0) AS seats_taken
-                FROM ride_dispatch_notifications active
-                JOIN ride_posts requests ON requests.id = active.request_ride_post_id
-                WHERE active.driver_ride_post_id = ?
-                  AND active.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
-                """,
-                (int(row_value(notification, "driver_ride_post_id") or 0),),
-            ).fetchone()
-            requested_seats = max(1, int(row_value(request_row, "seats") or 1))
-            capacity = max(1, int(row_value(driver_offer, "seats") or 1))
-            if int(row_value(reserved, "seats_taken") or 0) + requested_seats > capacity:
-                return 409, {"ok": False, "error": "This ride no longer has enough seats for this request."}
+            offer_id = driver_offer["public_id"]
+            error = carpool_booking_error(carpool_availability(con, [offer_id]).get(offer_id), request_row["seats"])
+            if error:
+                return 409, {"ok": False, "error": error}
         con.execute(
             """
             UPDATE ride_dispatch_notifications
@@ -32092,6 +32147,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/community" or re.fullmatch(r"/community/[A-Za-z0-9_-]+", parsed.path):
             self.community_share_page(parsed)
+            return
+        if parsed.path == "/api/mobile/rides/availability":
+            ids = urllib.parse.parse_qs(parsed.query).get("id", [])[:50]
+            with db() as con:
+                availability = carpool_availability(con, ids)
+            self.send_json({"ok": True, "offers": availability}, headers={"Cache-Control": "no-store"})
             return
         if parsed.path == "/api/mobile/rides":
             self.api_mobile_rides(parsed)
@@ -47401,6 +47462,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 ride_public_id=ride_public_id,
             ),
         )
+        # Always overlay current inventory after the shared route cache lookup.
+        offer_ids = [ride["id"] for ride in rides if ride["type"] == "CARPOOL_OFFER"]
+        if offer_ids:
+            with db() as con:
+                availability = carpool_availability(con, offer_ids)
+            rides = [{**ride, **availability.get(ride["id"], {})} for ride in rides
+                     if ride["type"] != "CARPOOL_OFFER" or ride["id"] in availability]
         self.send_json(
             {
                 "ok": True,
@@ -47455,12 +47523,19 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 ), dispatch_summary AS (
                     SELECT notifications.request_ride_post_id,
                            COUNT(*) AS dispatch_notified_count,
+                           GROUP_CONCAT(CASE WHEN notifications.status='PENDING' AND
+                               (notifications.booking_kind IN ('REQUEST','NEGOTIATION')
+                                OR (notifications.booking_kind='LEGACY' AND
+                                    (offers.approval_required=1 OR own_rides.notes LIKE '%Negotiated offer:%')))
+                               THEN offers.public_id END) AS pending_offer_ids,
                            MIN(notifications.radius_miles) AS dispatch_nearest_radius
                     FROM ride_dispatch_notifications notifications
                     JOIN own_rides ON own_rides.id = notifications.request_ride_post_id
+                    JOIN ride_posts offers ON offers.id = notifications.driver_ride_post_id
                     GROUP BY notifications.request_ride_post_id
                 )
                 SELECT own_rides.*, users.name AS owner_name, users.profile_photo_url AS owner_photo,
+                       dispatch_summary.pending_offer_ids,
                        COALESCE(dispatch_summary.dispatch_notified_count, 0) AS dispatch_notified_count,
                        COALESCE(dispatch_summary.dispatch_nearest_radius, 0) AS dispatch_nearest_radius
                 FROM own_rides
@@ -47595,6 +47670,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     ride_currency=ride_currency_for_activity(row),
                 )
                 payload["activityRole"] = "MINE"
+                payload["pendingOfferIds"] = (row["pending_offer_ids"] or "").split(",") if row["pending_offer_ids"] else []
                 payload["dispatchNotifiedCount"] = int(row_value(row, "dispatch_notified_count") or 0)
                 payload["dispatchNearestRadius"] = int(row_value(row, "dispatch_nearest_radius") or 0)
                 if row_value(row, "rider_role") == "RIDER":
@@ -48096,7 +48172,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         with db() as con:
             dispatch = con.execute(
                 """
-                SELECT notifications.id, notifications.status, notifications.journey_phase, notifications.driver_ride_post_id
+                SELECT notifications.id, notifications.status, notifications.journey_phase, notifications.driver_ride_post_id, notifications.request_ride_post_id
                 FROM ride_dispatch_notifications notifications
                 JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
                 WHERE requests.public_id = ? AND notifications.driver_user_id = ?
@@ -48108,7 +48184,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "This ride is not assigned to your driver account."}, 403)
                 return
             status = str(row_value(dispatch, "status") or "").upper()
-            if status not in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
+            if status not in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"} or not live_dispatch_current(con, dispatch):
                 self.send_json({"ok": False, "error": "Live location is available only during an accepted active trip."}, 409)
                 return
             # One driver position belongs to the driver's offered route, not
@@ -48315,10 +48391,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": True})
                 return
             row = con.execute("""
-                SELECT d.id FROM ride_dispatch_notifications d JOIN ride_posts r ON r.id=d.request_ride_post_id
+                SELECT d.id,d.status,d.journey_phase,d.request_ride_post_id,d.driver_ride_post_id
+                FROM ride_dispatch_notifications d JOIN ride_posts r ON r.id=d.request_ride_post_id
                 WHERE r.public_id=? AND ? IN (r.user_id,d.driver_user_id)
                 AND d.status IN ('EN_ROUTE','ARRIVED','IN_PROGRESS')""", (ride, uid)).fetchone()
-            if not row:
+            if not row or not live_dispatch_current(con, row):
                 self.send_json({"ok": False, "error": "Only active trips can be shared."}, 404)
                 return
             token = secrets.token_urlsafe(32)
@@ -48331,7 +48408,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         headers = {"Cache-Control": "no-store"}
         with db() as con:
             row = con.execute("""
-                SELECT d.status,d.journey_phase,d.driver_lat,d.driver_lng,d.driver_location_updated_at,
+                SELECT d.request_ride_post_id,d.driver_ride_post_id,d.status,d.journey_phase,d.driver_lat,d.driver_lng,d.driver_location_updated_at,
                        d.driver_user_id=s.owner_id AS driver,
                        strftime('%s','now') - strftime('%s',d.driver_location_updated_at) AS age
                 FROM trip_shares s JOIN ride_dispatch_notifications d ON s.dispatch_id=d.id
@@ -48339,6 +48416,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 WHERE s.digest=? AND s.expires_at>? AND s.owner_id IN (d.driver_user_id,r.user_id)
                 AND d.status IN ('EN_ROUTE','ARRIVED','IN_PROGRESS')""",
                 (hashlib.sha256(token.encode()).hexdigest(), int(time.time()))).fetchone()
+            if row and not live_dispatch_current(con, row):
+                row = None
         if not row:
             self.send_json({"ok": False}, 404, headers=headers)
             return
@@ -48380,6 +48459,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 """,
                 (ride_public_id, user_id, user_id),
             ).fetchone()
+            if dispatch and not live_dispatch_current(con, dispatch):
+                dispatch = None
         if not dispatch:
             self.send_json({"ok": False, "error": "Driver location is available only to the matched rider and driver."}, 404)
             return
@@ -49603,7 +49684,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     create_ride_instances(con, int(row_value(existing, "id") or 0), start_date, end_date, days_of_week, pickup_time)
                 row = con.execute("SELECT * FROM ride_posts WHERE id = ?", (int(row_value(existing, "id") or 0),)).fetchone()
                 matched_request_count = 0
-                matched_riders: list[dict[str, object]] = []
                 if row and ride_type == "CARPOOL_OFFER":
                     # Route/date edits invalidate pending matches for this offer.
                     # Preserve declined/completed history, then calculate fresh
@@ -49612,136 +49692,199 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         "DELETE FROM ride_dispatch_notifications WHERE driver_ride_post_id = ? AND status = 'PENDING'",
                         (int(row_value(existing, "id") or 0),),
                     )
-                    matched_request_count = create_dispatch_for_ride_offer(con, row, matched_riders)
+                    matched_request_count = create_dispatch_for_ride_offer(con, row)
             invalidate_mobile_search_cache("rides")
-            notify_riders_of_new_ride_match(row, matched_riders)
             self.send_json({
                 "ok": True,
                 "ride": mobile_ride_payload(row, origin_point, destination_point, include_private_vehicle=True) if row else None,
                 "matchedRequestCount": matched_request_count,
             })
             return
-        matched_riders: list[dict[str, object]] = []
+        match_batches = []
         with db() as con:
+            # Serialize retries with the seat check and dispatch insert.
+            con.execute("BEGIN IMMEDIATE")
+            existing_request = None
             selected_driver_offer_id = 0
             if selected_driver_offer_public_id:
                 if ride_type != "CARPOOL_REQUEST":
                     self.send_json({"ok": False, "error": "A selected driver can only be used when booking a carpool ride."}, 400)
                     return
                 selected_driver_offer = con.execute(
-                    "SELECT id, user_id FROM ride_posts WHERE public_id = ? AND ride_type = 'CARPOOL_OFFER' AND status = 'ACTIVE' LIMIT 1",
+                    "SELECT * FROM ride_posts WHERE public_id = ? AND ride_type = 'CARPOOL_OFFER' AND status = 'ACTIVE' LIMIT 1",
                     (selected_driver_offer_public_id,),
                 ).fetchone()
                 if not selected_driver_offer or int(row_value(selected_driver_offer, "user_id") or 0) == int(row_value(user, "id") or 0):
                     self.send_json({"ok": False, "error": "That driver offer is no longer available."}, 409)
                     return
                 selected_driver_offer_id = int(row_value(selected_driver_offer, "id") or 0)
-            recent_rides = int(con.execute(
-                "SELECT COUNT(*) AS count FROM ride_posts WHERE user_id = ? AND datetime(created_at) >= datetime('now', '-1 hour')",
-                (int(row_value(user, "id") or 0),),
-            ).fetchone()["count"] or 0)
-            occurrence_count = max(1, len(occurrence_dates))
-            batch_count = occurrence_count + (occurrence_count if ride_type == "CARPOOL_OFFER" and round_trip else 0)
-            is_multi_listing = ride_type == "CARPOOL_OFFER" and (len(occurrence_dates) > 1 or round_trip)
-            hourly_limit = 48 if is_multi_listing else 8
-            if recent_rides + batch_count > hourly_limit:
-                self.send_json({"ok": False, "error": "You have reached the hourly ride posting limit. Please try again later."}, 429)
-                return
-            duplicate_ride = con.execute(
-                """
-                SELECT public_id FROM ride_posts
-                WHERE user_id = ? AND status = 'ACTIVE'
-                  AND LOWER(TRIM(origin_label)) = LOWER(TRIM(?))
-                  AND LOWER(TRIM(destination_label)) = LOWER(TRIM(?))
-                  AND COALESCE(pickup_date, '') = ?
-                  AND COALESCE(pickup_time, '') = ?
-                  AND datetime(created_at) >= datetime('now', '-15 minutes')
-                LIMIT 1
-                """,
-                (int(row_value(user, "id") or 0), origin_label, destination_label, pickup_date, pickup_time),
-            ).fetchone()
-            if duplicate_ride:
-                self.send_json({"ok": False, "error": "This ride was already posted recently."}, 409)
-                return
-            while con.execute("SELECT 1 FROM ride_posts WHERE public_id = ?", (public_id,)).fetchone():
-                public_id = ride_public_id()
-            cursor = con.execute(
-                """
-                INSERT INTO ride_posts
-                (public_id, user_id, ride_type, rider_role, title, origin_label, origin_lat, origin_lng,
-                 destination_label, destination_lat, destination_lng, city_label, pickup_date, pickup_time,
-                 start_date, end_date, days_of_week, seats, luggage, accessibility, max_detour_minutes,
-                 max_pickup_distance_miles, departure_flex_minutes, contribution_per_seat, approval_required,
-                 vehicle_make_model, vehicle_year, vehicle_color, license_plate, license_state,
-                 preferences, notes, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
-                """,
-                (
-                    public_id,
-                    int(row_value(user, "id") or 0),
-                    ride_type,
-                    rider_role,
-                    title,
-                    origin_label,
-                    float(origin_point.get("lat") or 0),
-                    float(origin_point.get("lng") or 0),
-                    destination_label,
-                    float(destination_point.get("lat") or 0),
-                    float(destination_point.get("lng") or 0),
-                    city,
-                    pickup_date,
-                    pickup_time,
-                    start_date,
-                    end_date,
-                    days_of_week,
-                    seats,
-                    luggage,
-                    accessibility,
-                    max_detour_minutes,
-                    max_pickup_distance,
-                    flex_minutes,
-                    contribution,
-                    approval_required,
-                    vehicle_make_model,
-                    vehicle_year,
-                    vehicle_color,
-                    license_plate,
-                    license_state,
-                    preferences,
-                    notes,
-                ),
-            )
-            ride_post_id = int(cursor.lastrowid)
+                if ride_post_expired(selected_driver_offer):
+                    self.send_json({"ok": False, "error": "This driver offer has expired."}, 409)
+                    return
+                existing_request = con.execute(
+                    """SELECT r.*, d.status AS offer_status, d.booking_kind FROM ride_posts r
+                       LEFT JOIN ride_dispatch_notifications d
+                         ON d.request_ride_post_id=r.id AND d.driver_ride_post_id=?
+                       WHERE r.user_id=? AND r.ride_type='CARPOOL_REQUEST'
+                         AND r.status IN ('ACTIVE','ACCEPTED')
+                         AND (d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+                              OR (LOWER(TRIM(r.origin_label))=LOWER(TRIM(?))
+                                  AND LOWER(TRIM(r.destination_label))=LOWER(TRIM(?))
+                                  AND r.pickup_date=? AND r.pickup_time=?))
+                       ORDER BY r.status='ACCEPTED' DESC, d.status='PENDING' DESC, r.id DESC LIMIT 1""",
+                    (selected_driver_offer_id, user["id"], origin_label, destination_label, pickup_date, pickup_time),
+                ).fetchone()
+                if existing_request:
+                    prior = existing_request["offer_status"]
+                    confirmed = prior in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}
+                    if existing_request["status"] == "ACCEPTED" and not confirmed:
+                        self.send_json({"ok": False, "error": "You already have a confirmed ride for this trip. Check Activity."}, 409)
+                        return
+                    if not confirmed and ride_post_expired(existing_request):
+                        self.send_json({"ok": False, "error": "This pickup has expired. Choose a new time."}, 409)
+                        return
+                    if existing_request["seats"] != seats:
+                        self.send_json({"ok": False, "error": "This trip has a different passenger count in Activity. Review it before booking."}, 409)
+                        return
+                    # Older clients only recorded the negotiated amount in notes.
+                    kind = existing_request["booking_kind"]
+                    negotiated = kind == "NEGOTIATION" or "Negotiated offer:" in (existing_request["notes"] or "")
+                    pending = kind in {"REQUEST", "NEGOTIATION"} or (kind == "LEGACY" and (selected_driver_offer["approval_required"] or negotiated))
+                    if confirmed or (prior == "PENDING" and pending):
+                        con.commit()
+                        self.send_json({
+                            "ok": True, "ride": mobile_ride_payload(existing_request, allow_google_routes=False),
+                            "dispatch": {"notifiedCount": 0, "nearestRadius": 0, "radiusBuckets": [],
+                                         "instantAccepted": confirmed, "alreadyRequested": True},
+                        })
+                        return
+                    if prior and prior != "PENDING":
+                        self.send_json({"ok": False, "error": "This request has closed. Choose another driver."}, 409)
+                        return
+                    if negotiated or is_negotiation:
+                        self.send_json({"ok": False, "error": "You already have a saved request. Use Chitthi to discuss the price."}, 409)
+                        return
+                availability = carpool_availability(con, [selected_driver_offer_public_id])
+                error = carpool_booking_error(availability.get(selected_driver_offer_public_id), seats)
+                if error:
+                    self.send_json({"ok": False, "error": error}, 409)
+                    return
+            if existing_request:
+                ride_post_id = existing_request["id"]
+                public_id = existing_request["public_id"]
+            else:
+                recent_rides = int(con.execute(
+                    "SELECT COUNT(*) AS count FROM ride_posts WHERE user_id = ? AND datetime(created_at) >= datetime('now', '-1 hour')",
+                    (int(row_value(user, "id") or 0),),
+                ).fetchone()["count"] or 0)
+                occurrence_count = max(1, len(occurrence_dates))
+                batch_count = occurrence_count + (occurrence_count if ride_type == "CARPOOL_OFFER" and round_trip else 0)
+                is_multi_listing = ride_type == "CARPOOL_OFFER" and (len(occurrence_dates) > 1 or round_trip)
+                hourly_limit = 48 if is_multi_listing else 8
+                if recent_rides + batch_count > hourly_limit:
+                    self.send_json({"ok": False, "error": "You have reached the hourly ride posting limit. Please try again later."}, 429)
+                    return
+                duplicate_ride = con.execute(
+                    """
+                    SELECT public_id FROM ride_posts
+                    WHERE user_id = ? AND ride_type = ? AND status = 'ACTIVE'
+                      AND LOWER(TRIM(origin_label)) = LOWER(TRIM(?))
+                      AND LOWER(TRIM(destination_label)) = LOWER(TRIM(?))
+                      AND COALESCE(pickup_date, '') = ?
+                      AND COALESCE(pickup_time, '') = ?
+                      AND datetime(created_at) >= datetime('now', '-15 minutes')
+                    LIMIT 1
+                    """,
+                    (int(row_value(user, "id") or 0), ride_type, origin_label, destination_label, pickup_date, pickup_time),
+                ).fetchone()
+                if duplicate_ride:
+                    self.send_json({"ok": False, "error": "This ride was already posted recently."}, 409)
+                    return
+                while con.execute("SELECT 1 FROM ride_posts WHERE public_id = ?", (public_id,)).fetchone():
+                    public_id = ride_public_id()
+                cursor = con.execute(
+                    """
+                    INSERT INTO ride_posts
+                    (public_id, user_id, ride_type, rider_role, title, origin_label, origin_lat, origin_lng,
+                     destination_label, destination_lat, destination_lng, city_label, pickup_date, pickup_time,
+                     start_date, end_date, days_of_week, seats, luggage, accessibility, max_detour_minutes,
+                     max_pickup_distance_miles, departure_flex_minutes, contribution_per_seat, approval_required,
+                     vehicle_make_model, vehicle_year, vehicle_color, license_plate, license_state,
+                     preferences, notes, status)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
+                    """,
+                    (
+                        public_id,
+                        int(row_value(user, "id") or 0),
+                        ride_type,
+                        rider_role,
+                        title,
+                        origin_label,
+                        float(origin_point.get("lat") or 0),
+                        float(origin_point.get("lng") or 0),
+                        destination_label,
+                        float(destination_point.get("lat") or 0),
+                        float(destination_point.get("lng") or 0),
+                        city,
+                        pickup_date,
+                        pickup_time,
+                        start_date,
+                        end_date,
+                        days_of_week,
+                        seats,
+                        luggage,
+                        accessibility,
+                        max_detour_minutes,
+                        max_pickup_distance,
+                        flex_minutes,
+                        contribution,
+                        approval_required,
+                        vehicle_make_model,
+                        vehicle_year,
+                        vehicle_color,
+                        license_plate,
+                        license_state,
+                        preferences,
+                        notes,
+                    ),
+                )
+                ride_post_id = int(cursor.lastrowid)
             if ride_type == "SCHEDULED_REQUEST":
                 create_ride_instances(con, ride_post_id, start_date, end_date, days_of_week, pickup_time)
             row = con.execute("SELECT * FROM ride_posts WHERE id = ?", (ride_post_id,)).fetchone()
-            extra_listing_count = 0
+            extra_offer_ids = []
             if row and ride_type == "CARPOOL_OFFER":
                 # The primary post is the outbound ride on the first selected
                 # date. Create independent future posts so every date can be
                 # found and booked on its own.
                 for occurrence_date in occurrence_dates:
                     if occurrence_date != pickup_date:
-                        clone_carpool_offer_occurrence(
+                        extra_offer_ids.append(clone_carpool_offer_occurrence(
                             con, row, pickup_date=occurrence_date, pickup_time=pickup_time,
-                        )
-                        extra_listing_count += 1
+                        ))
                 if round_trip:
                     outbound_day = datetime.strptime(pickup_date, "%Y-%m-%d").date()
                     original_return_day = datetime.strptime(return_date, "%Y-%m-%d").date()
                     return_offset = max(0, (original_return_day - outbound_day).days)
                     for occurrence_date in occurrence_dates:
                         occurrence_day = datetime.strptime(occurrence_date, "%Y-%m-%d").date()
-                        clone_carpool_offer_occurrence(
+                        extra_offer_ids.append(clone_carpool_offer_occurrence(
                             con,
                             row,
                             pickup_date=(occurrence_day + timedelta(days=return_offset)).isoformat(),
                             pickup_time=return_time,
                             reverse_route=True,
-                        )
-                        extra_listing_count += 1
-            if row and ride_type == "CARPOOL_OFFER":
-                matched_request_count = create_dispatch_for_ride_offer(con, row, matched_riders)
+                        ))
+                extra_listing_count = len(extra_offer_ids)
+                matched_request_count = 0
+                for occurrence_id in [ride_post_id, *extra_offer_ids]:
+                    occurrence = row if occurrence_id == ride_post_id else con.execute(
+                        "SELECT * FROM ride_posts WHERE id=?", (occurrence_id,)
+                    ).fetchone()
+                    matched_riders = []
+                    matched_request_count += create_dispatch_for_ride_offer(con, occurrence, matched_riders)
+                    if matched_riders:
+                        match_batches.append((occurrence, matched_riders))
                 dispatch = {"notifiedCount": 0, "nearestRadius": 0, "radiusBuckets": [], "matchedRequestCount": matched_request_count, "additionalListingCount": extra_listing_count}
             else:
                 dispatch = create_ride_dispatch_notifications(
@@ -49753,9 +49896,17 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     # must appear in Rider requests even if this driver allows
                     # ordinary bookings to be accepted instantly.
                     allow_instant_accept=bool(selected_driver_offer_id) and not is_negotiation,
+                    booking_kind="NEGOTIATION" if is_negotiation else "REQUEST",
                 ) if row else {"notifiedCount": 0, "nearestRadius": 0, "radiusBuckets": []}
+                if selected_driver_offer_id:
+                    if not dispatch.get("instantAccepted") and not dispatch.get("notifiedCount"):
+                        con.rollback()
+                        self.send_json({"ok": False, "error": "This offer no longer matches your trip or has too few seats. Please choose another ride."}, 409)
+                        return
+                    row = con.execute("SELECT * FROM ride_posts WHERE id=?", (ride_post_id,)).fetchone()
         invalidate_mobile_search_cache("rides")
-        notify_riders_of_new_ride_match(row, matched_riders)
+        for occurrence, riders in match_batches:
+            notify_riders_of_new_ride_match(occurrence, riders)
         notified_driver_user_ids = list(dispatch.pop("driverUserIds", []))
         instant_driver_user_ids = list(dispatch.pop("instantDriverUserIds", []))
         driver_detours = dict(dispatch.pop("driverDetours", {}))

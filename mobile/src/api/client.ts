@@ -846,6 +846,15 @@ function addFiniteParam(params: URLSearchParams, key: string, value: number | nu
   }
 }
 
+export async function getRideAvailability(ids: string[]) {
+  const params = new URLSearchParams();
+  ids.forEach(id => params.append("id", id));
+  const result = await request<{ offers: Record<string, { availableSeats: number; bookingClosed: boolean }> }>(
+    `/api/mobile/rides/availability?${params.toString()}`
+  );
+  return result.offers;
+}
+
 export async function getRides(city: string, origin = "", destination = "", rideType: RideType | "" = "", coordinates: RideSearchCoordinates = {}, offset = 0) {
   const params = new URLSearchParams({ city, origin, destination, limit: "30", offset: String(Math.max(0, offset)) });
   if (rideType) params.set("type", rideType);

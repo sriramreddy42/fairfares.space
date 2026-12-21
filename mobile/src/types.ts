@@ -403,6 +403,8 @@ export type RidePost = {
   endDate: string;
   daysOfWeek: string[];
   seats: number;
+  availableSeats?: number;
+  bookingClosed?: boolean;
   luggage: string;
   accessibility: string;
   maxDetourMinutes: number;
@@ -447,6 +449,7 @@ export type RidePost = {
   dispatchRespondedAt?: string;
   acceptedDriverName?: string;
   acceptedDriverRideId?: string;
+  pendingOfferIds?: string[];
   acceptedVehicleMakeModel?: string;
   acceptedVehicleColor?: string;
   acceptedVehicleNumber?: string;
@@ -471,6 +474,7 @@ export type RideDispatchSummary = {
   notifiedCount: number;
   nearestRadius: number;
   instantAccepted?: boolean;
+  alreadyRequested?: boolean;
   matchedRequestCount?: number;
   radiusBuckets: Array<{
     radiusMiles: number;

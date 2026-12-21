@@ -4,9 +4,9 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import "react-native-get-random-values";
 import * as Location from "expo-location";
 import { BlurView } from "expo-blur";
-import { ActivityIndicator, Alert, Image, ImageBackground, ImageSourcePropType, KeyboardAvoidingView, LayoutAnimation, LayoutChangeEvent, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, Image, ImageBackground, ImageSourcePropType, KeyboardAvoidingView, LayoutAnimation, LayoutChangeEvent, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { absoluteAssetUrl, createMobileRide, deleteMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivity, getRideDriverLocation, getRides, getRidePlaceSuggestions, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, reverseGeocodeRideLocation, RideDispatchAction, rideMapUrl, RidePlaceSuggestion, submitRideDriverManualVerification, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
+import { absoluteAssetUrl, createMobileRide, deleteMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivity, getRideDriverLocation, getRideAvailability, getRides, getRidePlaceSuggestions, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, reverseGeocodeRideLocation, RideDispatchAction, rideMapUrl, RidePlaceSuggestion, submitRideDriverManualVerification, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
 import { appAssets } from "../assets";
 import { HousingCard } from "../components/HousingCard";
 import { DateTimeField } from "../components/DateTimeField";
@@ -783,6 +783,8 @@ export function HousingScreen({
   const rideOriginInputRef = useRef<TextInput | null>(null);
   const rideDestinationInputRef = useRef<TextInput | null>(null);
   const ridePlanSubmittingRef = useRef(false);
+  const bookingSubmitting = useRef(false);
+  const rideActivityRead = useRef(0);
   const rideOwnerPlannerEntryRef = useRef(false);
   const rideAutoOriginRef = useRef("");
   const selectedRideSuggestionRef = useRef("");
@@ -1649,6 +1651,7 @@ export function HousingScreen({
   }
 
   async function refreshRideActivity(force = false) {
+    const read = ++rideActivityRead.current;
     if (!data?.user) {
       setRideActivityRows([]);
       return;
@@ -1656,22 +1659,65 @@ export function HousingScreen({
     setRideActivityBusy(true);
     try {
       const activity = await getRideActivity({ force });
+      if (read !== rideActivityRead.current) return;
       setRideActivityRows(activity.filter((ride) => !locallyRemovedRideIdsRef.current.has(ride.id)));
     } catch {
-      setRideActivityRows([]);
+      // Keep known booking states during transient network failures.
     } finally {
-      setRideActivityBusy(false);
+      if (read === rideActivityRead.current) setRideActivityBusy(false);
     }
   }
 
+  const inventoryKey = ridePlannerOpen && ridePlannerStage === "choices" && !rideBusy
+    ? rideRows.filter(row => row.role === "DRIVER").map(row => row.id).join(",") : "";
   useEffect(() => {
-    if (!rideOwnerOpen || !data?.user) return;
+    if (!inventoryKey) return;
+    let disposed = false;
+    let loading = false;
+    async function refreshSeats() {
+      if (loading || disposed || AppState.currentState !== "active") return;
+      loading = true;
+      try {
+        const offers = await getRideAvailability(inventoryKey.split(","));
+        if (disposed || !offers) return;
+        setRideRows(rows => rows.flatMap(row => {
+          if (row.role !== "DRIVER") return [row];
+          return offers[row.id] ? [{ ...row, ...offers[row.id] }] : [];
+        }));
+      } catch {
+        // Keep the last search result while offline. Booking rechecks inventory.
+      } finally {
+        loading = false;
+      }
+    }
+    void refreshSeats();
+    const timer = setInterval(refreshSeats, 15000);
+    const subscription = AppState.addEventListener("change", state => {
+      if (state === "active") void refreshSeats();
+    });
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+      subscription.remove();
+    };
+  }, [inventoryKey]);
+
+  useEffect(() => {
+    rideActivityRead.current += 1;
+    setRideActivityRows([]);
+    setRideActivityBusy(false);
+  }, [data?.user?.id]);
+
+  useEffect(() => {
+    const viewingChoices = ridePlannerOpen && ridePlannerStage === "choices";
+    if ((!rideOwnerOpen && !viewingChoices) || !data?.user) return;
+    if (viewingChoices) void refreshRideActivity(true);
     // Requests, acceptances, and arrival changes may originate on the other
     // member's device. Refresh the open driver/rider workspace so both sides
     // see the same state without closing and reopening it.
     const interval = setInterval(() => void refreshRideActivity(), 15_000);
     return () => clearInterval(interval);
-  }, [rideOwnerOpen, data?.user?.id]);
+  }, [rideOwnerOpen, ridePlannerOpen, ridePlannerStage, data?.user?.id]);
 
   function openRideOwnerTracker() {
     if (rideOwnerOpenTarget === "workspace") {
@@ -2011,6 +2057,18 @@ export function HousingScreen({
       setRideRequestStatus("");
     }
     setRideBusy(true);
+    async function resolvePlace(text: string, matches: RidePlaceSuggestion[], title: string) {
+      const exact = matches.find(place => place.label.trim().toLowerCase() === text.trim().toLowerCase());
+      if (exact) return exact;
+      if (!matches.length) throw new Error(`No match for “${text}”. Check the address or choose a suggestion.`);
+      const usePlace = await new Promise<boolean>(resolve => {
+        Alert.alert(title, matches[0].label, [
+          { text: "Edit", style: "cancel", onPress: () => resolve(false) },
+          { text: "Use location", onPress: () => resolve(true) }
+        ], { cancelable: true, onDismiss: () => resolve(false) });
+      });
+      return usePlace ? matches[0] : undefined;
+    }
     setRidePlanBusy(true);
     try {
       let originPoint: RidePlaceSuggestion | undefined;
@@ -2041,7 +2099,8 @@ export function HousingScreen({
         // be geocoded against a previous US discovery location.
         if (!originPoint) {
           const originMatches = await getRidePlaceSuggestions(formSnapshot.city, effectiveOrigin, false, false, true);
-          originPoint = originMatches[0];
+          originPoint = await resolvePlace(effectiveOrigin, originMatches, "Confirm pickup");
+          if (!originPoint) return;
           if (originPoint?.label && selectedRideLabelsRef.current.origin !== effectiveOrigin) effectiveOrigin = originPoint.label;
         }
       }
@@ -2061,7 +2120,8 @@ export function HousingScreen({
         } else if (!destinationMatches.length) {
           destinationMatches = await getRidePlaceSuggestions("", effectiveDestination, false, false, true);
         }
-        destinationPoint = destinationMatches[0];
+        destinationPoint = await resolvePlace(effectiveDestination, destinationMatches, "Confirm destination");
+        if (!destinationPoint) return;
         if (destinationPoint?.label && selectedRideLabelsRef.current.destination !== effectiveDestination) {
           effectiveDestination = destinationPoint.label;
         }
@@ -2186,6 +2246,8 @@ export function HousingScreen({
       Alert.alert("Ride expired", "This ride date has passed. It remains visible for history, but cannot be requested.");
       return;
     }
+    if (bookingSubmitting.current) return;
+    bookingSubmitting.current = true;
     const selectedLabel = selectedOffer?.title || "Ride request";
     setRideBusy(true);
     try {
@@ -2199,22 +2261,26 @@ export function HousingScreen({
         : { ride: await saveUnmatchedRideRequest(rideForm), dispatch: undefined };
       const ride = result.ride;
       if (!ride) throw new Error("Ride request was not saved.");
-      if (selectedOffer) setRideRows((current) => [ride, ...current.filter((item) => item.id !== ride.id)]);
-      else setSavedUnmatchedRideId(ride.id);
+      if (selectedOffer) {
+        if (!result.dispatch?.instantAccepted && !result.dispatch?.alreadyRequested && !result.dispatch?.notifiedCount) {
+          throw new Error("No request reached this driver. Refresh your search and choose another ride.");
+        }
+        rememberBooking(ride, selectedOffer.id, Boolean(result.dispatch?.instantAccepted));
+      } else setSavedUnmatchedRideId(ride.id);
       setRidePosted(true);
       const notifiedCount = Number(result.dispatch?.notifiedCount || 0);
       const radius = Number(result.dispatch?.nearestRadius || 0);
       const instantAccepted = Boolean(result.dispatch?.instantAccepted);
       void refreshRideActivity(true);
       setRideRequestStatus(
-        instantAccepted
+        result.dispatch?.alreadyRequested && !instantAccepted ? "Request pending" : instantAccepted
           ? "Your seat is confirmed. You can coordinate with the driver in Chitthi."
           : notifiedCount
-          ? `Request sent to ${notifiedCount} nearby driver offer${notifiedCount === 1 ? "" : "s"} within ${radius || 10} miles. You can use Chitthi with a selected listing owner before acceptance; the pickup PIN appears after acceptance.`
+          ? `Request sent to ${notifiedCount} nearby driver offer${notifiedCount === 1 ? "" : "s"} within ${radius || 10} miles. You can use Chitthi with a selected listing owner before acceptance; the pickup PIN appears when the driver arrives.`
           : "Your ride request is saved. We'll notify you when a matching ride is listed."
       );
       if (selectedOffer) {
-        Alert.alert(instantAccepted ? "Ride booked" : "Booking request sent", instantAccepted ? "Your seat is confirmed. You can coordinate with the driver in Chitthi." : "Your request is now in the driver's rider requests. They must accept before your seat and pickup PIN are confirmed.", [
+        Alert.alert(instantAccepted ? "Ride confirmed" : result.dispatch?.alreadyRequested ? "Request pending" : "Booking request sent", instantAccepted ? "Your seat is confirmed. You can coordinate with the driver in Chitthi." : "Your request is now in the driver's rider requests. Your seat is confirmed once the driver accepts. Your PIN appears at pickup.", [
           { text: "Stay here", style: "cancel" },
           { text: "Open Chitthi", onPress: () => onRideMessage(selectedOffer) }
         ]);
@@ -2224,8 +2290,21 @@ export function HousingScreen({
     } catch (error) {
       Alert.alert("Ride request failed", error instanceof Error ? error.message : "Unable to request this ride.");
     } finally {
+      bookingSubmitting.current = false;
       setRideBusy(false);
     }
+  }
+
+  function rememberBooking(request: RidePost, offerId: string, confirmed: boolean) {
+    setRideActivityRows(rows => {
+      const previous = rows.find(item => item.id === request.id);
+      const updated: RidePost = {
+        ...request, activityRole: "MINE",
+        pendingOfferIds: confirmed ? [] : [...new Set([...(previous?.pendingOfferIds || []), offerId])],
+        ...(confirmed ? { acceptedDriverRideId: offerId, dispatchStatus: "ACCEPTED" as const } : {})
+      };
+      return [updated, ...rows.filter(item => item.id !== request.id)];
+    });
   }
 
   function openRideNegotiation(offer: RidePost) {
@@ -2235,12 +2314,19 @@ export function HousingScreen({
   }
 
   async function sendRideNegotiation() {
-    const offer = rideNegotiationOffer;
+    const offer = rideRows.find(row => row.id === rideNegotiationOffer?.id);
+    if (!offer || offer.bookingClosed || offer.isExpired || (offer.availableSeats ?? offer.seats) <= 0) {
+      setRideNegotiationOffer(null);
+      Alert.alert(offer?.availableSeats === 0 ? t("seatsFull") : t("bookingClosed"));
+      return;
+    }
     const amount = Number(rideNegotiationAmount.replace(/[^0-9.]/g, ""));
-    if (!offer || !Number.isFinite(amount) || amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       Alert.alert("Enter an amount", "Add the amount you would like to offer the driver.");
       return;
     }
+    if (bookingSubmitting.current) return;
+    bookingSubmitting.current = true;
     setRideNegotiationSending(true);
     try {
       // A negotiated price is a real driver-review request. It deliberately
@@ -2259,7 +2345,16 @@ export function HousingScreen({
         notes: negotiationNotes
       });
       if (!result.ride) throw new Error("Your booking request could not be created.");
-      setRideRows((current) => [result.ride, ...current.filter((ride) => ride.id !== result.ride.id)]);
+      if (!result.dispatch?.alreadyRequested && !result.dispatch?.notifiedCount) {
+        throw new Error("No offer reached this driver. Please refresh the ride search.");
+      }
+      rememberBooking(result.ride, offer.id, Boolean(result.dispatch?.instantAccepted));
+      if (result.dispatch?.alreadyRequested) {
+        setRideNegotiationOffer(null);
+        void refreshRideActivity(true);
+        Alert.alert(result.dispatch.instantAccepted ? "Ride confirmed" : "Request pending", "No new price was sent. Use Chitthi to discuss a change.");
+        return;
+      }
       setRidePosted(true);
       void refreshRideActivity(true);
       setRideNegotiationOffer(null);
@@ -2269,6 +2364,7 @@ export function HousingScreen({
     } catch (error) {
       Alert.alert("Offer not sent", error instanceof Error ? error.message : "Please try again.");
     } finally {
+      bookingSubmitting.current = false;
       setRideNegotiationSending(false);
     }
   }
@@ -3713,19 +3809,16 @@ export function HousingScreen({
                   <View style={styles.rideRouteSquare} />
                 </View>
                 <View style={styles.rideRouteInputs}>
-                  <TextInput
+                  <TextInput {...rideInputProps}
                     ref={rideOriginInputRef}
                     value={rideForm.origin}
                     onFocus={() => setRideFocusedField("origin")}
                     onChangeText={(text) => handleRideLocationTextChange("origin", text)}
                     placeholder={listingRide ? t("startingPoint") : t("pickupLocation")}
                     placeholderTextColor="#9da1a8"
-                    autoCorrect={false}
-                    spellCheck={false}
-                    autoComplete="off"
                     style={[styles.rideRouteInput, rideFocusedField === "origin" && styles.rideRouteInputActive]}
                   />
-                  <TextInput
+                  <TextInput {...rideInputProps}
                     ref={rideDestinationInputRef}
                     value={rideForm.destination}
                     onFocus={() => setRideFocusedField("destination")}
@@ -3733,9 +3826,6 @@ export function HousingScreen({
                     onSubmitEditing={handlePlannerAction}
                     placeholder={listingRide ? t("whereGoing") : t("whereTo")}
                     placeholderTextColor="#9da1a8"
-                    autoCorrect={false}
-                    spellCheck={false}
-                    autoComplete="off"
                     style={[styles.rideRouteInput, rideFocusedField === "destination" && styles.rideRouteInputActive]}
                   />
                 </View>
@@ -3835,7 +3925,7 @@ export function HousingScreen({
                   <View style={styles.rideTripDetailsRow}>
                     <View style={styles.rideTripField}>
                       <Text style={styles.rideTripLabel}>{t("seatsAvailable")}</Text>
-                      <TextInput
+                      <TextInput {...rideInputProps}
                         style={styles.rideTripInput}
                         placeholder="4"
                         placeholderTextColor="#8f949b"
@@ -3846,7 +3936,7 @@ export function HousingScreen({
                     </View>
                     <View style={styles.rideTripField}>
                       <Text style={styles.rideTripLabel}>{t("luggage")}</Text>
-                      <TextInput
+                      <TextInput {...rideInputProps}
                         style={styles.rideTripInput}
                         placeholder="1 small bag"
                         placeholderTextColor="#8f949b"
@@ -3858,7 +3948,7 @@ export function HousingScreen({
                   <View style={styles.rideTripDetailsRow}>
                     <View style={styles.rideTripFieldFull}>
                       <Text style={styles.rideTripLabel}>{t("contribution")}</Text>
-                      <TextInput
+                      <TextInput {...rideInputProps}
                         style={styles.rideTripInput}
                         placeholder={suggestedContribution ? `₹${suggestedContribution} suggested` : t("recommendedContribution")}
                         placeholderTextColor="#8f949b"
@@ -3913,7 +4003,7 @@ export function HousingScreen({
                   <View style={styles.rideTripDetailsRow}>
                     <View style={styles.rideTripField}>
                       <Text style={styles.rideTripLabel}>{t("vehicleMake")}</Text>
-                      <TextInput
+                      <TextInput {...rideInputProps}
                         style={styles.rideTripInput}
                         placeholder="Toyota"
                         placeholderTextColor="#8f949b"
@@ -3923,7 +4013,7 @@ export function HousingScreen({
                     </View>
                     <View style={styles.rideTripField}>
                       <Text style={styles.rideTripLabel}>{t("vehicleModel")}</Text>
-                      <TextInput
+                      <TextInput {...rideInputProps}
                         style={styles.rideTripInput}
                         placeholder="Camry"
                         placeholderTextColor="#8f949b"
@@ -3935,7 +4025,7 @@ export function HousingScreen({
                   <View style={styles.rideTripDetailsRow}>
                     <View style={styles.rideTripField}>
                       <Text style={styles.rideTripLabel}>{t("vehicleColor")}</Text>
-                      <TextInput
+                      <TextInput {...rideInputProps}
                         style={styles.rideTripInput}
                         placeholder="White"
                         placeholderTextColor="#8f949b"
@@ -3945,7 +4035,7 @@ export function HousingScreen({
                     </View>
                     <View style={styles.rideTripField}>
                       <Text style={styles.rideTripLabel}>{t("numberPlate")}</Text>
-                      <TextInput
+                      <TextInput {...rideInputProps}
                         style={styles.rideTripInput}
                         placeholder="ABC123"
                         placeholderTextColor="#8f949b"
@@ -4038,6 +4128,14 @@ export function HousingScreen({
                   driverOffers.map((offer) => {
                     const selected = selectedRideChoice === `offer:${offer.id}`;
                     const expired = Boolean(offer.isExpired);
+                    const confirmed = rideActivityRows.some(item => item.acceptedDriverRideId === offer.id
+                      && ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(item.dispatchStatus || ""));
+                    const pending = rideActivityRows.some(item => !item.isExpired && item.pendingOfferIds?.includes(offer.id));
+                    const bookingLabel = confirmed ? (language === "te" ? "ప్రయాణం ఖరారైంది" : "Ride confirmed")
+                      : pending ? (language === "te" ? "ఆమోదం కోసం వేచి ఉంది" : "Request pending") : "";
+                    const remaining = offer.availableSeats ?? offer.seats;
+                    const unavailable = expired ? t("expired") : remaining <= 0 ? t("seatsFull") : offer.bookingClosed ? t("bookingClosed") : "";
+                    const disabled = Boolean(bookingLabel || unavailable || rideBusy);
                     const rating = offer.ownerRatingSummary;
                     const riderTrip = [rideForm.origin, rideForm.destination].filter(Boolean).join(" → ");
                     return (
@@ -4059,8 +4157,10 @@ export function HousingScreen({
                           accessibilityLabel={`View ride from ${offer.origin} to ${offer.destination}`}
                         >
                           <View style={styles.rideOfferTimeBlock}>
-                            <Text style={styles.rideOfferTime}>{offer.pickupTime || t("flexibleTime")}</Text>
-                            <Text style={styles.rideOfferDate}>{offer.pickupDate || ""}</Text>
+                            <Text numberOfLines={1} adjustsFontSizeToFit style={styles.rideOfferTime}>{offer.pickupTime || t("flexibleTime")}</Text>
+                            <Text numberOfLines={1} adjustsFontSizeToFit style={styles.rideOfferDate}>{offer.pickupDate
+                              ? new Date(offer.pickupDate + "T00:00:00").toLocaleDateString(language === "te" ? "te-IN" : "en-US", { month: "short", day: "numeric" })
+                              : ""}</Text>
                           </View>
                           <View style={styles.rideOfferRail}>
                             <View style={styles.rideOfferRailDot} />
@@ -4074,7 +4174,7 @@ export function HousingScreen({
                           <View style={styles.rideOfferFare}>
                             <Text style={[styles.rideOfferFareValue, expired && styles.rideChoicePriceExpired]}>{offer.contributionPerSeat ? `${offer.currencySymbol || ""}${Number(offer.contributionPerSeat).toFixed(0)}` : "Open"}</Text>
                             <Text style={styles.rideOfferFareMeta}>{offer.contributionPerSeat ? t("expected") : t("agreeInChat")}</Text>
-                            <Text style={[styles.rideOfferFareSeats, expired && styles.rideChoiceChipExpired]}>{expired ? t("expired") : t("seats", { count: offer.seats, suffix: offer.seats === 1 ? "" : language === "te" ? "లు" : "s" })}</Text>
+                            <Text style={[styles.rideOfferFareSeats, expired && styles.rideChoiceChipExpired]}>{unavailable || t("seats", { count: remaining, suffix: remaining === 1 ? "" : language === "te" ? "లు" : "s" })}</Text>
                           </View>
                         </TouchableOpacity>
                         <View style={styles.rideOfferDivider} />
@@ -4121,10 +4221,12 @@ export function HousingScreen({
                           </View>
                           <View style={styles.rideChoiceActionRow}>
                             <Pressable
-                              style={[styles.rideChoiceSmallButton, styles.rideChoiceFullButton, styles.rideChoiceNegotiateButton]}
+                              style={[styles.rideChoiceSmallButton, styles.rideChoiceFullButton, styles.rideChoiceNegotiateButton, disabled && { opacity: 0.55 }]}
                               // The choices screen is a scrolling bottom sheet. Opening on
                               // press-in prevents the sheet's responder from swallowing this
                               // nested action on iOS.
+                              disabled={disabled}
+                              accessibilityState={{ disabled: disabled }}
                               onPressIn={() => openRideNegotiation(offer)}
                               accessibilityRole="button"
                               accessibilityLabel="Negotiate ride price"
@@ -4132,8 +4234,8 @@ export function HousingScreen({
                               <Text style={styles.rideChoiceNegotiateText}>{t("negotiate")}</Text>
                             </Pressable>
                             <TouchableOpacity
-                              style={[styles.rideChoiceSmallButton, styles.rideChoiceFullButton, styles.rideChoiceRequestButton]}
-                              disabled={rideBusy || expired}
+                              style={[styles.rideChoiceSmallButton, styles.rideChoiceFullButton, styles.rideChoiceRequestButton, disabled && { opacity: 0.55 }]}
+                              disabled={disabled}
                               onPress={() => {
                                 if (expired) {
                                   Alert.alert("Ride expired", "This ride date has passed. It remains visible for history, but cannot be requested.");
@@ -4143,7 +4245,7 @@ export function HousingScreen({
                                 void requestPlannedRide(offer);
                               }}
                             >
-                              <Text style={styles.rideChoiceRequestButtonText}>{rideBusy && selected ? t("sending") : expired ? t("expired") : t("bookRide")}</Text>
+                              <Text style={styles.rideChoiceRequestButtonText} numberOfLines={2} adjustsFontSizeToFit>{bookingLabel || unavailable || (rideBusy && selected ? t("sending") : t("bookRide"))}</Text>
                             </TouchableOpacity>
                             <TouchableOpacity style={[styles.rideChoiceSmallButton, styles.rideChoiceFullButton]} onPress={openRideGoogleMaps}>
                               <Text style={styles.rideChoiceSmallButtonText}>{t("viewRoute")}</Text>
@@ -4179,7 +4281,7 @@ export function HousingScreen({
                   </View>
                   <TouchableOpacity style={styles.rideInlineChatButton} onPress={() => selectedDriverOffer ? onRideMessage(selectedDriverOffer) : onOpenMessenger()}>
                     <Image source={appAssets.chittiMascot} style={styles.rideInlineChatIcon} resizeMode="contain" />
-                    <Text style={styles.rideInlineChatText}>{selectedDriverOffer && sentRideIds.includes(selectedDriverOffer.id) ? "✓ Sent" : "Chitthi"}</Text>
+                    <Text style={styles.rideInlineChatText}>{selectedDriverOffer && sentRideIds.includes(selectedDriverOffer.id) ? (language === "te" ? "✓ సందేశం పంపారు" : "✓ Message sent") : "Chitthi"}</Text>
                   </TouchableOpacity>
                 </View>
                 {rideRequestStatus ? (
@@ -4235,10 +4337,10 @@ export function HousingScreen({
                   <Text style={styles.rideNegotiationLabel}>Your offer</Text>
                   <View style={styles.rideNegotiationAmountRow}>
                     <Text style={styles.rideNegotiationCurrency}>{rideNegotiationOffer.currencySymbol || "₹"}</Text>
-                    <TextInput value={rideNegotiationAmount} onChangeText={setRideNegotiationAmount} placeholder="Amount" placeholderTextColor="#77827d" keyboardType="decimal-pad" style={styles.rideNegotiationAmountInput} autoFocus />
+                    <TextInput {...rideInputProps} value={rideNegotiationAmount} onChangeText={setRideNegotiationAmount} placeholder="Amount" placeholderTextColor="#77827d" keyboardType="decimal-pad" style={styles.rideNegotiationAmountInput} autoFocus />
                   </View>
                   <Text style={styles.rideNegotiationLabel}>Add a note <Text style={styles.rideNegotiationOptional}>(optional)</Text></Text>
-                  <TextInput value={rideNegotiationNote} onChangeText={setRideNegotiationNote} placeholder="For example: I can meet at the pickup point on time." placeholderTextColor="#77827d" multiline maxLength={280} style={styles.rideNegotiationNoteInput} />
+                  <TextInput {...rideInputProps} value={rideNegotiationNote} onChangeText={setRideNegotiationNote} placeholder="For example: I can meet at the pickup point on time." placeholderTextColor="#77827d" multiline maxLength={280} style={styles.rideNegotiationNoteInput} />
                   <TouchableOpacity style={[styles.rideNegotiationSend, rideNegotiationSending && styles.rideNegotiationSendDisabled]} disabled={rideNegotiationSending} onPress={() => void sendRideNegotiation()}>
                     {rideNegotiationSending ? <ActivityIndicator color="#06291f" /> : <Text style={styles.rideNegotiationSendText}>Send offer request</Text>}
                   </TouchableOpacity>
@@ -6492,7 +6594,7 @@ const styles = StyleSheet.create({
   rideChoiceRowActive: { borderColor: "#4285df", backgroundColor: "#272d36" },
   rideChoiceRowExpired: { borderColor: "rgba(244,83,128,0.46)", backgroundColor: "#30252a" },
   rideOfferTimeline: { flexDirection: "row", alignItems: "stretch", minHeight: 70 },
-  rideOfferTimeBlock: { width: 64, justifyContent: "space-between", paddingVertical: 1 },
+  rideOfferTimeBlock: { width: 78, justifyContent: "space-between", paddingVertical: 1 },
   rideOfferTime: { color: "#f5f7fb", fontSize: 20, lineHeight: 24, fontWeight: "900", fontVariant: ["tabular-nums"] },
   rideOfferDate: { color: "#aeb8c8", fontSize: 11, fontWeight: "700" },
   rideOfferRail: { width: 27, alignItems: "center", justifyContent: "space-between", paddingVertical: 4 },
@@ -6580,7 +6682,7 @@ const styles = StyleSheet.create({
   rideInstantBookingKnobText: { color: "#f7f7f8", fontSize: 16, fontWeight: "900" },
   rideChoiceSmallButtonText: { color: "#f7f7f8", fontSize: 12, fontWeight: "800" },
   rideChoiceRequestButton: { backgroundColor: "#f7f7f8", borderColor: "#f7f7f8", paddingHorizontal: 16 },
-  rideChoiceRequestButtonText: { color: "#111214", fontSize: 13, fontWeight: "900" },
+  rideChoiceRequestButtonText: { textAlign: "center", color: "#111214", fontSize: 13, fontWeight: "900" },
   rideChoiceNegotiateButton: { backgroundColor: "rgba(39,126,233,0.14)", borderColor: "rgba(74,145,242,0.72)", paddingHorizontal: 16 },
   rideChoiceNegotiateText: { color: "#dbe9ff", fontSize: 13, fontWeight: "900" },
   rideChoiceReportButton: { minHeight: 30, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
@@ -6654,3 +6756,5 @@ const styles = StyleSheet.create({
   rideChoiceButton: { flex: 1, minHeight: 58, borderRadius: 12, backgroundColor: "#f7f7f8", alignItems: "center", justifyContent: "center" },
   rideChoiceButtonText: { color: "#111214", fontSize: 18, fontWeight: "900" },
 });
+
+const rideInputProps = { autoCorrect: false, spellCheck: false, autoComplete: "off", autoCapitalize: "none", textContentType: "none" } as const;
