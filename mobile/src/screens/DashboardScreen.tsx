@@ -12,7 +12,7 @@ import { isLightAppearance, theme } from "../theme";
 import { useResponsiveLayout } from "../utils/layout";
 import { shareHousingListing } from "../utils/listingShare";
 import { requestUserLocationPermission } from "../utils/locationPermission";
-import { requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { avatarInitials } from "../utils/text";
 import { formatRideDistance, formatRideRadius } from "../utils/rideDistance";
 import { BootstrapPayload, HousingActivityPost, RentalServiceBooking, RidePost } from "../types";
@@ -524,10 +524,10 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       driverLocationSubscription.current?.remove();
       sharingDriverRideId.current = liveDriverRide.id;
       const subscription = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.High, timeInterval: 10000, distanceInterval: 20 },
+        driverWatchOptions,
         (position) => {
           if (cancelled || Date.now() - position.timestamp > 60000) return;
-          void updateRideDriverLocation(liveDriverRide.id, position.coords.latitude, position.coords.longitude).catch(() => undefined);
+          void publishDriverPosition(liveDriverRide.id, position).catch(() => undefined);
         }
       );
       if (cancelled) subscription.remove();
@@ -580,7 +580,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
           return;
         }
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-        await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude);
+        await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
       }
       const updated = await respondToRideDispatch(ride.id, action);
       setRides((current) => current.map((item) => item.id === ride.id ? { ...item, ...updated } : item));
@@ -588,7 +588,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
         const backgroundAllowed = (await Location.getBackgroundPermissionsAsync()).granted;
         if (backgroundAllowed) {
           try {
-            await startActiveRideLocationSharing(updated.id);
+            if (!(await startActiveRideLocationSharing(updated.id)).backgroundAvailable) throw new Error("Background location unavailable");
           } catch {
             // The state transition already succeeded. The foreground watcher
             // continues while the app is open, so don't report the ride update
@@ -736,7 +736,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
           return;
         }
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-        await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude);
+        await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
         Alert.alert("Driver location shared", "Your matched rider can now open your latest live location. Sharing continues while the trip is active and FairFares is open.");
         return;
       }

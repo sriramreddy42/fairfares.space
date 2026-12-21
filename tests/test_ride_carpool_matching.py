@@ -1678,6 +1678,20 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             )
             self.assertEqual(status, 200)
             self.assertEqual(updated["location"]["status"], "EN_ROUTE")
+            def upload_fix(age):
+                return self.request_json(server, "POST", "/api/mobile/rides/driver-location", driver_token, {
+                    "rideId": request_public_id, "latitude": 39.7001, "longitude": -104.9002,
+                    "capturedAtMs": int((app.time.time() - age) * 1000),
+                })
+            self.assertTrue(upload_fix(20)[1]["ignored"])
+            self.assertEqual(upload_fix(120)[0], 400)
+            self.assertEqual(upload_fix(-120)[0], 400)
+            with app.db() as con:
+                con.execute("UPDATE ride_dispatch_notifications SET driver_location_updated_at = datetime('now', '-5 minutes')")
+            self.assertEqual(upload_fix(25)[0], 200)
+            fix = self.request_json(server, "GET", f"/api/mobile/rides/driver-location?rideId={request_public_id}", rider_token)[1]
+            self.assertGreaterEqual(fix["location"]["ageSeconds"], 25)
+            self.assertEqual(upload_fix(0)[0], 200)
             with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/follow-trip") as page:
                 self.assertIn(b"/api/trip-status", page.read())
                 self.assertEqual(page.headers["Referrer-Policy"], "no-referrer")

@@ -24,7 +24,7 @@ import { mapDirectionsUrl, mapSearchUrl, nativeMapProviderName } from "../utils/
 import { shareCarpoolListing } from "../utils/listingShare";
 import { deviceAddressCityLabel, explicitUsState, locationCountryCodeFromLabel } from "../utils/locationRegion";
 import { requestUserLocationPermission } from "../utils/locationPermission";
-import { requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { pickCompressedImages, takeCompressedCameraImage } from "../utils/imageUpload";
 import { useLanguage } from "../i18n";
 
@@ -848,8 +848,8 @@ export function HousingScreen({
       rideOwnerLocationSubscription.current?.remove();
       rideOwnerLocationRideId.current = liveRideOwnerRequest.id;
       rideOwnerLocationSubscription.current = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.High, timeInterval: 10000, distanceInterval: 20 },
-        (position) => void updateRideDriverLocation(liveRideOwnerRequest.id, position.coords.latitude, position.coords.longitude).catch(() => undefined)
+        driverWatchOptions,
+        (position) => void publishDriverPosition(liveRideOwnerRequest.id, position).catch(() => undefined)
       );
     }
     void maintainRideOwnerLocation();
@@ -2379,14 +2379,14 @@ export function HousingScreen({
           return;
         }
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-        await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude);
+        await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
       }
       const updated = await respondToRideDispatch(ride.id, action, options);
       if (action === "EN_ROUTE") {
         const backgroundAllowed = (await Location.getBackgroundPermissionsAsync()).granted;
         if (backgroundAllowed) {
           try {
-            await startActiveRideLocationSharing(updated.id);
+            if (!(await startActiveRideLocationSharing(updated.id)).backgroundAvailable) throw new Error("Background location unavailable");
           } catch {
             // The ride is already en route. Continue foreground sharing rather
             // than showing a false failure for the completed state transition.

@@ -4,6 +4,8 @@ import type * as ExpoTaskManager from "expo-task-manager";
 import { Platform, AppState } from "react-native";
 import { getRideActivity, hydrateAuthToken, updateRideDriverLocation } from "../api/client";
 
+import { createDriverPublisher, driverLocationOptions } from "./driverFix";
+
 // Task Manager is a native dependency. A production build includes it, but an
 // already-installed development build may predate this addition. Loading it
 // defensively keeps foreground ride sharing and the rest of the app usable in
@@ -15,6 +17,9 @@ try {
 } catch {
   TaskManager = null;
 }
+
+export const publishDriverPosition = createDriverPublisher(updateRideDriverLocation);
+export const driverWatchOptions = { ...driverLocationOptions, accuracy: Location.Accuracy.High };
 
 const ACTIVE_RIDE_LOCATION_TASK = "fairfares-active-carpool-location-v1";
 const ACTIVE_RIDE_LOCATION_KEY = "fairfares.active-carpool-location.v1";
@@ -58,7 +63,7 @@ if (TaskManager && !TaskManager.isTaskDefined(ACTIVE_RIDE_LOCATION_TASK)) {
     if (!latest || Date.now() - latest.timestamp > 60_000) return;
     try {
       await hydrateAuthToken();
-      await updateRideDriverLocation(active.rideId, latest.coords.latitude, latest.coords.longitude);
+      await publishDriverPosition(active.rideId, latest);
       if (Platform.OS === "ios" && AppState.currentState !== "active" && Date.now() - lastBackgroundStatus >= 45000) {
         lastBackgroundStatus = Date.now();
         await getRideActivity({ force: true }).catch(() => undefined);
@@ -91,19 +96,21 @@ export async function startActiveRideLocationSharing(rideId: string): Promise<{ 
   if (!TaskManager) return { backgroundAvailable: false };
   const expiresAt = Date.now() + 12 * 60 * 60 * 1000;
   await AsyncStorage.setItem(ACTIVE_RIDE_LOCATION_KEY, JSON.stringify({ rideId, expiresAt }));
-  const alreadyRunning = await TaskManager.isTaskRegisteredAsync(ACTIVE_RIDE_LOCATION_TASK).catch(() => false);
-  if (!alreadyRunning) {
+  // Re-register to replace old options, including on a multi-stop handoff.
+  try {
     await Location.startLocationUpdatesAsync(ACTIVE_RIDE_LOCATION_TASK, {
-      accuracy: Location.Accuracy.High,
-      timeInterval: 15_000,
-      distanceInterval: 25,
-      pausesUpdatesAutomatically: true,
+      ...driverWatchOptions,
+      activityType: Location.ActivityType.AutomotiveNavigation,
+      pausesUpdatesAutomatically: false,
       showsBackgroundLocationIndicator: true,
       foregroundService: {
         notificationTitle: "FairFares ride location",
         notificationBody: "Sharing your location with your matched rider until this ride ends."
       }
     });
+  } catch (error) {
+    await clearActiveRideLocation(rideId);
+    throw error;
   }
   return { backgroundAvailable: true };
 }

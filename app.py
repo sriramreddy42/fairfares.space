@@ -342,7 +342,7 @@ POST_RETURN_FEE_RULES = (
     ("Extra mileage", "PER_MILE", 0.15, "Mileage over agreed allowance", 50),
 )
 ASSET_VERSION = "20260811-navigation-detail-motion"
-BACKEND_RELEASE = "carpool-reviews-ios-91"
+BACKEND_RELEASE = "carpool-location-ios-92"
 DEFAULT_CORS_ALLOWED_ORIGINS = {
     "https://fairfares.onrender.com",
     "https://fairfare.space",
@@ -48214,6 +48214,14 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
             self.send_json({"ok": False, "error": "The driver location is outside the supported range."}, 400)
             return
+        # Legacy clients omit capture time. New clients can deliver delayed
+        # batches, so receipt time alone would make old fixes appear live.
+        now = time.time()
+        captured_ms = payload.get("capturedAtMs", now * 1000)
+        if not isinstance(captured_ms, (int, float)) or not (now - 90) * 1000 <= captured_ms <= (now + 30) * 1000:
+            self.send_json({"ok": False, "error": "A recent GPS reading is required."}, 400)
+            return
+        captured_at = datetime.fromtimestamp(min(now, captured_ms / 1000), timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         user_id = int(row_value(user, "id") or 0)
         with db() as con:
             dispatch = con.execute(
@@ -48237,16 +48245,20 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             # to just the rider whose card happened to be open. Propagate it
             # to every active confirmed passenger so each rider can track the
             # same driver while their agreed pickup point remains fixed.
-            con.execute(
+            changed = con.execute(
                 """
                 UPDATE ride_dispatch_notifications
-                SET driver_lat = ?, driver_lng = ?, driver_location_updated_at = CURRENT_TIMESTAMP
+                SET driver_lat = ?, driver_lng = ?, driver_location_updated_at = ?
                 WHERE driver_user_id = ?
+                  AND (driver_location_updated_at IS NULL OR driver_location_updated_at <= ?)
                   AND driver_ride_post_id = ?
                   AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
                 """,
-                (latitude, longitude, user_id, int(row_value(dispatch, "driver_ride_post_id") or 0)),
+                (latitude, longitude, captured_at, user_id, captured_at, int(row_value(dispatch, "driver_ride_post_id") or 0)),
             )
+            if changed.rowcount == 0:
+                self.send_json({"ok": True, "ignored": True})
+                return
             # The driver may be reporting from the previous pickup after it
             # has been marked IN_PROGRESS.  Find the one rider who is
             # currently en route rather than tying ETA alerts to that stale

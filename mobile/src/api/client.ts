@@ -1104,11 +1104,11 @@ export async function reportMobileRideIssue(rideId: string, category: "SAFETY" |
   });
 }
 
-export async function updateRideDriverLocation(rideId: string, latitude: number, longitude: number) {
-  const result = await request<{ ok: boolean; location: { latitude: number; longitude: number; status: string } }>("/api/mobile/rides/driver-location", {
+export async function updateRideDriverLocation(rideId: string, latitude: number, longitude: number, capturedAtMs: number) {
+  const result = await request<{ ok: boolean; ignored?: boolean; location?: { latitude: number; longitude: number; status: string } }>("/api/mobile/rides/driver-location", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rideId, latitude, longitude })
+    body: JSON.stringify({ rideId, latitude, longitude, capturedAtMs })
   });
   // The OS can deliver driver fixes while the map screen is closed.
   if (lockTrip?.id === rideId && lockTrip.status === "EN_ROUTE" && Date.now() - (lockTrip.fetched || 0) >= 15000) {

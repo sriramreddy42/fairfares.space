@@ -38,7 +38,7 @@ import { avatarInitials } from "../utils/text";
 import { contactDiscoveryHash, contactDiscoveryVariants } from "../utils/chatCrypto";
 import { readGasCache } from "../utils/gasPriceCache";
 import { locationCountryCodeFromLabel } from "../utils/locationRegion";
-import { requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLanguage } from "../i18n";
 
@@ -1738,10 +1738,10 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       const permission = await Location.getForegroundPermissionsAsync();
       if (cancelled || !permission.granted) return;
       const subscription = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.High, timeInterval: 10000, distanceInterval: 15 },
+        driverWatchOptions,
         position => {
           if (cancelled || Date.now() - position.timestamp > 60000) return;
-          void updateRideDriverLocation(trackingRideId, position.coords.latitude, position.coords.longitude).catch(() => undefined);
+          void publishDriverPosition(trackingRideId, position).catch(() => undefined);
         },
       );
       if (cancelled) subscription.remove();
@@ -4158,7 +4158,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     try {
       const lastKnown = await Location.getLastKnownPositionAsync({ maxAge: 30000, requiredAccuracy: 100 });
       if (lastKnown) {
-        await updateRideDriverLocation(rideId, lastKnown.coords.latitude, lastKnown.coords.longitude);
+        await updateRideDriverLocation(rideId, lastKnown.coords.latitude, lastKnown.coords.longitude, lastKnown.timestamp);
       }
     } catch {
       // The background task or fresh reading below can still provide a point.
@@ -4174,7 +4174,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     }
 
     void Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
-      .then((position) => updateRideDriverLocation(rideId, position.coords.latitude, position.coords.longitude))
+      .then((position) => updateRideDriverLocation(rideId, position.coords.latitude, position.coords.longitude, position.timestamp))
       .catch(() => undefined);
   };
 
