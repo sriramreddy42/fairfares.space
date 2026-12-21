@@ -1,7 +1,8 @@
 import * as Location from "expo-location";
-import { Alert, Linking } from "react-native";
+import { Alert, Linking, Platform } from "react-native";
 
 type LocationPermissionCopy = {
+  precise?: boolean;
   title?: string;
   requestMessage: string;
   settingsMessage?: string;
@@ -10,25 +11,20 @@ type LocationPermissionCopy = {
 export async function requestUserLocationPermission(copy: LocationPermissionCopy): Promise<boolean> {
   const title = copy.title || "Location permission needed";
   let permission = await Location.getForegroundPermissionsAsync();
-  if (permission.status === Location.PermissionStatus.GRANTED || permission.granted) return true;
+  const approximate = () => copy.precise && Platform.OS === "android" && permission.android?.accuracy === "coarse";
+  if (permission.granted && !approximate()) return true;
 
+  const message = () => approximate()
+    ? "Turn on Use precise location in FairFares location settings for accurate pickup and trip tracking."
+    : copy.settingsMessage || copy.requestMessage;
   if (permission.canAskAgain) {
     permission = await Location.requestForegroundPermissionsAsync();
-    if (permission.status === Location.PermissionStatus.GRANTED || permission.granted) return true;
-    Alert.alert(
-      title,
-      copy.settingsMessage || copy.requestMessage,
-      [
-        { text: "Not now", style: "cancel" },
-        { text: "Open Settings", onPress: () => void Linking.openSettings() }
-      ]
-    );
-    return false;
+    if (permission.granted && !approximate()) return true;
   }
 
   Alert.alert(
     title,
-    copy.settingsMessage || "Enable location for FairFares in Settings to use this feature.",
+    message(),
     [
       { text: "Not now", style: "cancel" },
       { text: "Open Settings", onPress: () => void Linking.openSettings() }

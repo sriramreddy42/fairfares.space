@@ -34,6 +34,16 @@ import org.json.JSONObject
  */
 class FairFaresFirebaseMessagingService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
+    val data = remoteMessage.data
+    val payload = runCatching { JSONObject(data["body"] ?: "") }.getOrNull() ?: JSONObject(data)
+    if (payload.optString("type") == "TRIP_LIVE_UPDATE") {
+      TripAlert.receive(applicationContext, payload)
+      return
+    }
+    if (payload.optString("type") == "CARPOOL_STATUS" && payload.optString("status") in
+        setOf("COMPLETED", "CANCELLED", "NO_SHOW", "RIDER_CANCELLED", "RIDER_NO_SHOW", "DRIVER_NO_SHOW", "WITHDRAWN")) {
+      TripAlert.finish(applicationContext, payload.optString("rideId"))
+    }
     val chitthiData = extractChitthiData(remoteMessage)
     if (chitthiData != null) {
       showChitthiNotification(remoteMessage, chitthiData)

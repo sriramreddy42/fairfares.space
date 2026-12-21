@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { tripEta } from "../src/utils/tripEta.ts";
+import { liveTripStage, tripEta } from "../src/utils/tripEta.ts";
 
 const base = { available: true, status: "EN_ROUTE", phase: "PICKUP", location: { ageSeconds: 3 },
   trip: { etaMinutes: 8, source: "ROUTED" } };
@@ -12,3 +12,18 @@ for (const change of [{ stale: true }, { available: false }, { status: "ARRIVED"
   assert.equal(eta(change), undefined);
 }
 assert.equal(eta({phase:"ONBOARD"}, "ONBOARD"), undefined);
+
+for (const [dispatchStatus, dispatchPhase, expected] of [
+  ["ACCEPTED", "PICKUP", undefined],
+  ["EN_ROUTE", "PICKUP", "Heading to pickup"],
+  ["ARRIVED", "PICKUP", "Arrived at pickup"],
+  ["IN_PROGRESS", "ONBOARD", "Ride in progress"],
+  ["EN_ROUTE", "DROPOFF", "Heading to destination"],
+  ["ARRIVED", "DROPOFF", "Arrived at destination"],
+  ["COMPLETED", "DROPOFF", undefined],
+  ["CANCELLED", "PICKUP", undefined]
+]) {
+  assert.equal(liveTripStage([{ dispatchStatus, dispatchPhase }]).stage, expected);
+}
+assert.equal(liveTripStage([{ dispatchStatus: "ARRIVED", tripCompleted: true }]).active, undefined);
+assert.equal(liveTripStage([]).active, undefined);

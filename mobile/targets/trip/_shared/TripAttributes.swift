@@ -16,6 +16,21 @@ struct TripAttributes: ActivityAttributes {
 final class FairFaresTripBridge: NSObject {
     @objc static func requiresMainQueueSetup() -> Bool { false }
 
+    @objc(readPushToken:callback:)
+    func readPushToken(_ trip: String, callback: @escaping ([Any]) -> Void) {
+        if #available(iOS 16.2, *),
+           let token = Activity<TripAttributes>.activities.first(where: { $0.attributes.trip == trip })?.pushToken {
+            #if DEBUG
+            let environment = "sandbox"
+            #else
+            let environment = "production"
+            #endif
+            callback([token.map { String(format: "%02x", $0) }.joined(), environment])
+        } else {
+            callback(["", ""])
+        }
+    }
+
     @objc(sync:stage:eta:expires:)
     func sync(_ trip: String, stage: String, eta: NSNumber, expires: NSNumber) {
         if #available(iOS 16.2, *) {
@@ -33,7 +48,7 @@ final class FairFaresTripBridge: NSObject {
                     await current.update(content)
                 } else {
                     do {
-                        _ = try Activity.request(attributes: TripAttributes(trip: trip), content: content, pushType: nil)
+                        _ = try Activity.request(attributes: TripAttributes(trip: trip), content: content, pushType: .token)
                     } catch {
                         NSLog("FairFares Live Activity unavailable: %@", error.localizedDescription)
                     }

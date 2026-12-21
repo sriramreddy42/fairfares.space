@@ -16,3 +16,21 @@ export function tripEta(status: string | undefined, phase: string | undefined, u
       !minutes || !Number.isFinite(minutes) || minutes < 0) return undefined;
   return { minutes: Math.ceil(minutes), expires: now + Math.min(45, 90 - age) * 1000 };
 }
+
+type TripRow = {
+  dispatchStatus?: string;
+  dispatchPhase?: string;
+  tripCompleted?: boolean;
+};
+
+export function liveTripStage<T extends TripRow>(rows: T[]) {
+  const active = ["ARRIVED", "EN_ROUTE", "IN_PROGRESS"]
+    .map(status => rows.find(ride => ride.dispatchStatus === status && !ride.tripCompleted))
+    .find(Boolean);
+  if (!active) return {};
+  const dropoff = active.dispatchPhase === "DROPOFF";
+  const stage = active.dispatchStatus === "IN_PROGRESS" ? "Ride in progress"
+    : active.dispatchStatus === "ARRIVED" ? (dropoff ? "Arrived at destination" : "Arrived at pickup")
+    : dropoff ? "Heading to destination" : "Heading to pickup";
+  return { active, stage };
+}

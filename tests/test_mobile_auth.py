@@ -2161,6 +2161,46 @@ class MobileAuthTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
+    def test_trip_push_registration_is_scoped_to_active_participants(self):
+        with app.db() as con:
+            for uid in (101, 102, 103):
+                con.execute("INSERT INTO users (id,name,email,password_hash,is_verified) VALUES (?,?,?,?,1)",
+                            (uid, "Trip test", f"test{uid}@example.org", "unused"))
+                con.execute("INSERT INTO sessions (token,user_id) VALUES (?,?)", (f"session-{uid}", uid))
+            for uid, role, kind in [(101, "RIDER", "CARPOOL_REQUEST"), (102, "DRIVER", "CARPOOL_OFFER")]:
+                con.execute("""INSERT INTO ride_posts
+                    (id,public_id,user_id,ride_type,rider_role,origin_label,destination_label,pickup_date,pickup_time,status)
+                    VALUES (?,?,?,?,?,'Denver','Boulder','2099-01-01','8:00 AM','ACTIVE')""",
+                    (uid, f"ride-{uid}", uid, kind, role))
+            con.execute("""INSERT INTO ride_dispatch_notifications
+                (request_ride_post_id,driver_ride_post_id,driver_user_id,status) VALUES (101,102,102,'EN_ROUTE')""")
+            con.execute("""INSERT INTO mobile_push_tokens(user_id,token,platform)
+                VALUES (102,'ExpoPushToken[driver]','android')""")
+        server, thread = self.start_server()
+        def register(uid, platform, token):
+            req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}/api/mobile/trip-push",
+                data=json.dumps(dict(rideId="ride-101", platform=platform, token=token, environment="sandbox")).encode(),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer session-{uid}"})
+            with urllib.request.urlopen(req, timeout=5) as response:
+                return json.load(response)["enabled"]
+        try:
+            with mock.patch.object(app.trip_push, "apple_configured", return_value=True):
+                self.assertTrue(register(101, "ios", "ab"*32))
+                self.assertTrue(register(102, "android", "ExpoPushToken[driver]"))
+                with self.assertRaises(urllib.error.HTTPError) as rejected:
+                    register(103, "ios", "aa"*32)
+                self.assertEqual(rejected.exception.code, 403)
+                with app.db() as con:
+                    self.assertEqual(con.execute("SELECT COUNT(*) FROM trip_push_devices").fetchone()[0], 2)
+                    con.execute("UPDATE ride_dispatch_notifications SET status='COMPLETED'")
+                with self.assertRaises(urllib.error.HTTPError) as closed:
+                    register(101, "ios", "ab"*32)
+                self.assertEqual(closed.exception.code, 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
     def test_mobile_push_token_registration_enables_delivery_preferences(self):
         with app.db() as con:
             con.execute(
@@ -2357,6 +2397,38 @@ class MobileAuthTest(unittest.TestCase):
     @staticmethod
     def accept_test_push(tokens, title, body, data):
         return {token: {"status": "ACCEPTED", "ticketId": "test-ticket"} for token in tokens}
+
+    def test_general_notification_test_requires_current_device(self):
+        with app.db() as con:
+            uid = con.execute("INSERT INTO users (name,email,password_hash,is_verified) VALUES ('Tester','tester@push.test','unused',1)").lastrowid
+            con.execute("INSERT INTO sessions (token,user_id) VALUES ('push-session',?)", (uid,))
+            con.executemany(
+                "INSERT INTO mobile_push_tokens (user_id,token,platform,enabled) VALUES (?,?,'android',1)",
+                [(uid, "ExpoPushToken[current]"), (uid, "ExpoPushToken[other]")],
+            )
+        server, thread = self.start_server()
+        def send(token):
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/api/mobile/notification-test",
+                data=json.dumps({"category":"general","platform":"android","token":token}).encode(),
+                headers={"Authorization":"Bearer push-session","Content-Type":"application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.load(response)
+        try:
+            with mock.patch.object(app, "send_expo_push", side_effect=self.accept_test_push) as provider:
+                for token, code in [("", 400), ("  ", 400), ("ExpoPushToken[unknown]", 409)]:
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        send(token)
+                    self.assertEqual(error.exception.code, code)
+                provider.assert_not_called()
+                self.assertEqual(send("ExpoPushToken[current]")["queuedDevices"], 1)
+                provider.assert_called_once()
+                self.assertEqual(provider.call_args.args[0], ["ExpoPushToken[current]"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
 
     def test_signed_in_notification_self_test_covers_each_device_without_exposing_tokens(self):
         with app.db() as con:

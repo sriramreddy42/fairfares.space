@@ -1,3 +1,4 @@
+import { requestUserLocationPermission } from "./locationPermission";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import type * as ExpoTaskManager from "expo-task-manager";
@@ -81,9 +82,11 @@ if (TaskManager && !TaskManager.isTaskDefined(ACTIVE_RIDE_LOCATION_TASK)) {
 }
 
 export async function requestActiveTripLocationPermission(): Promise<{ foreground: boolean; background: boolean }> {
-  let foreground = await Location.getForegroundPermissionsAsync();
-  if (!foreground.granted && foreground.canAskAgain) foreground = await Location.requestForegroundPermissionsAsync();
-  if (!foreground.granted) return { foreground: false, background: false };
+  const foreground = await requestUserLocationPermission({
+    precise: true,
+    requestMessage: "Allow location access to share your live trip position with your matched rider."
+  });
+  if (!foreground) return { foreground: false, background: false };
 
   let background = await Location.getBackgroundPermissionsAsync();
   if (!background.granted && background.canAskAgain) background = await Location.requestBackgroundPermissionsAsync();

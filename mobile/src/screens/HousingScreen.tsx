@@ -1537,6 +1537,7 @@ export function HousingScreen({
     setCurrentRideLocationError("");
     try {
       const permitted = await requestUserLocationPermission({
+        precise: true,
         title: "Location permission is off",
         requestMessage: "Allow location access, or type your pickup address manually.",
         settingsMessage: "Enable location for FairFares in Settings, or type your pickup address manually."
@@ -2408,10 +2409,7 @@ export function HousingScreen({
     try {
       if (action === "EN_ROUTE") {
         const permission = await requestActiveTripLocationPermission();
-        if (!permission.foreground) {
-          Alert.alert("Location permission required", "Allow location so your matched rider can see your live trip position.");
-          return;
-        }
+        if (!permission.foreground) return;
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
       }

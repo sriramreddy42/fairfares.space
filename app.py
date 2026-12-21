@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import trip_push
 import hashlib
 import hmac
 import html
@@ -4160,6 +4161,7 @@ API_WRITE_RATE_LIMITS: dict[str, tuple[str, int, int]] = {
     "/api/mobile/location-observation": ("location-observation", 12, 3600),
     "/api/mobile/profile/consent": ("account-write", 20, 60),
     "/api/mobile/student-verification": ("account-write", 20, 60),
+    "/api/mobile/trip-push": ("account-preference", 30, 60),
     "/api/mobile/push-token": ("account-preference", 60, 60),
     "/api/mobile/notification-preferences": ("account-preference", 60, 60),
     "/api/mobile/notification-test": ("account-preference", 10, 3600),
@@ -7917,6 +7919,12 @@ def init_db() -> None:
                 UNIQUE(blocker_user_id, blocked_user_id),
                 FOREIGN KEY(blocker_user_id) REFERENCES users(id),
                 FOREIGN KEY(blocked_user_id) REFERENCES users(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS trip_push_devices (
+                token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, dispatch_id INTEGER NOT NULL,
+                platform TEXT NOT NULL, environment TEXT NOT NULL, registered INTEGER NOT NULL,
+                last_state TEXT NOT NULL DEFAULT '', sent INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS mobile_push_tokens (
@@ -19707,6 +19715,26 @@ def road_route_totals(
             while len(_RIDE_ROUTE_PROVIDER_CACHE) > RIDE_ROUTE_PROVIDER_CACHE_MAX_ENTRIES:
                 _RIDE_ROUTE_PROVIDER_CACHE.popitem(last=False)
     return result
+
+
+def cached_push_eta(row, now):
+    """Share the existing road estimate without extra routing calls or raw GPS in pushes."""
+    stop = "destination" if row["journey_phase"] == "DROPOFF" else "origin"
+    try:
+        updated = datetime.fromisoformat(str(row["driver_location_updated_at"]).replace("Z", "+00:00"))
+        if updated.tzinfo is None:
+            updated = updated.replace(tzinfo=timezone.utc)
+        key = (row["dispatch_id"], float(row[stop + "_lat"]), float(row[stop + "_lng"]))
+    except (ValueError, TypeError):
+        return None, now + 180
+    with _RIDE_LIVE_ROUTE_CACHE_LOCK:
+        cached = _RIDE_LIVE_ROUTE_CACHE.get(key)
+    if cached:
+        until = min(int(updated.timestamp()) + 90, now + int(cached[0] - time.monotonic()), now + 45)
+        minutes = cached[3].get("etaMinutes")
+        if until > now + 5 and minutes and cached[3].get("source") != "STRAIGHT_LINE":
+            return int(minutes), until
+    return None, now + 180
 
 
 def live_ride_route_summary(
@@ -32695,6 +32723,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "/api/mobile/people/suggestions/hide": self.api_mobile_hide_people_suggestion,
             "/api/mobile/profile/avatar": self.api_mobile_update_avatar,
             "/api/mobile/profile/consent": self.api_mobile_accept_current_policies,
+            "/api/mobile/trip-push": self.api_mobile_trip_push,
             "/api/mobile/push-token": self.api_mobile_push_token,
             "/api/mobile/notification-preferences": self.api_mobile_update_notification_preferences,
             "/api/mobile/notification-test": self.api_mobile_send_notification_test,
@@ -45421,6 +45450,24 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         request = create_account_deletion_request(int(user["id"]), str(row_value(user, "email") or ""), "MOBILE")
         self.send_json({"ok": True, "message": "Your account deletion request was received.", "request": request}, 202)
 
+    def api_mobile_trip_push(self) -> None:
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "login_required": True}, 401)
+            return
+        payload = self.read_json_body()
+        if not isinstance(payload, dict):
+            self.send_json({"ok": False}, 400)
+            return
+        platform = str(payload.get("platform") or "")
+        if platform == "ios" and not trip_push.apple_configured():
+            self.send_json({"ok": True, "enabled": False})
+            return
+        with db() as con:
+            enabled = trip_push.subscribe(con, int(user["id"]), str(payload.get("rideId") or ""),
+                platform, str(payload.get("token") or ""), str(payload.get("environment") or ""))
+        self.send_json({"ok": enabled, "enabled": enabled}, 200 if enabled else 403)
+
     def api_mobile_push_token(self) -> None:
         user = self.current_user()
         guest = None if user else self.current_community_guest()
@@ -45558,6 +45605,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             self.send_json({"ok": False, "message": "Choose a supported device platform."}, 400)
             return
         diagnostic_id = f"push-test-{uuid.uuid4().hex}"
+        if category == "general" and not target_token:
+            self.send_json({"ok": False, "message": "Register this device before sending a test alert."}, 400)
+            return
         notification_copy = {
             "general": (
                 "FairFares notification test",
@@ -51788,6 +51838,7 @@ if __name__ == "__main__":
         init_db()
     auto_backup_on_startup()
     start_mobile_push_scheduler()
+    trip_push.start(db, cached_push_eta)
     start_promotional_push_scheduler()
     start_chitthi_housekeeping_scheduler()
     host = os.environ.get("HOST", "127.0.0.1")

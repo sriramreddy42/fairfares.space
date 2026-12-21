@@ -575,10 +575,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     try {
       if (action === "EN_ROUTE") {
         const permission = await requestActiveTripLocationPermission();
-        if (!permission.foreground) {
-          Alert.alert("Location permission required", "Allow location so your matched rider can see your live trip position.");
-          return;
-        }
+        if (!permission.foreground) return;
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
       }
@@ -728,6 +725,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     try {
       if (isIncomingRiderRequest(ride)) {
         const hasLocationPermission = await requestUserLocationPermission({
+          precise: true,
           title: "Location permission required",
           requestMessage: "Allow location while using FairFares to share your position with the matched rider.",
           settingsMessage: "Enable location for FairFares in Settings to share your position with the matched rider."

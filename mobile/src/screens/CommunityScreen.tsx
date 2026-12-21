@@ -4022,13 +4022,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   };
   const beginActiveRideLocationSharing = async (rideId: string) => {
     const permission = await requestActiveTripLocationPermission();
-    if (!permission.foreground) {
-      Alert.alert(
-        "Location sharing is off",
-        "Your trip has started. Allow location access to share your progress with the rider."
-      );
-      return;
-    }
+    if (!permission.foreground) return;
 
     refreshPermission(version => version + 1);
     // A last-known position makes the rider's map useful immediately. A fresh

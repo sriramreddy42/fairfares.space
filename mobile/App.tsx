@@ -1317,7 +1317,10 @@ function FairFaresApp() {
             dashboard: { ...current.dashboard, messages: unreadCount }
           };
         });
-        if (Platform.OS !== "web") {
+        // Android derives launcher badges from posted notifications. Expo's
+        // zero badge calls cancelAll(), including ride and rental alerts.
+        // Keep the explicit count on iOS and the in-app count on both.
+        if (Platform.OS === "ios") {
           await Notifications.setBadgeCountAsync(unreadCount).catch(() => false);
         }
       } catch {

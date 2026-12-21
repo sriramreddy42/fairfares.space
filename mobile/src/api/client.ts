@@ -1,4 +1,4 @@
-import { tripEta } from "../utils/tripEta";
+import { liveTripStage, tripEta } from "../utils/tripEta";
 import { removeChatMediaDraft } from "../utils/chatMediaDrafts";
 import { BootstrapPayload, Car, ChatConversation, ChatGroupMember, ChatMessage, Community, CommunityPost, CommunityUserProfile, GasFuelType, GasPriceResponse, HousingActivityPost, HousingPost, RentalBooking, RentalCarListingInput, RentalQuote, RentalSearchInput, RentalServiceBooking, RideDispatchSummary, RideDriverProfile, RideInput, RidePost, RideType, ServiceItem, StaffPickupBooking } from "../types";
 import Constants from "expo-constants";
@@ -199,6 +199,7 @@ function currentApiBase() {
 export async function setAuthToken(token: string) {
   if (authToken !== token) {
     authTokenGeneration += 1;
+    androidTripToken = "";
     syncLockScreen([]);
     encryptedUploadSessionControllers.forEach((controller) => controller.abort());
     activityReadCache.clear();
@@ -883,28 +884,67 @@ export async function getRideListing(rideId: string) {
 
 let lockTrip: { id: string; phase?: string; status?: string; label: string; eta?: number; expires: number; fetched?: number } | undefined;
 
+let androidTripToken = "";
+let tripSubscription = "";
+let tripRetryAfter = 0;
+
+function registerTripUpdates() {
+  const trip = lockTrip;
+  const bridge = NativeModules.FairFaresTripBridge;
+  if (!trip || !bridge || !authToken || Date.now() < tripRetryAfter) return;
+  const session = authTokenGeneration;
+  const bind = (token: string, environment: string) => {
+    if (!token || session !== authTokenGeneration || trip !== lockTrip) return;
+    const key = trip.id + ":" + token;
+    if (key === tripSubscription) return;
+    tripSubscription = key;
+    void request<{ enabled: boolean }>("/api/mobile/trip-push", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rideId: trip.id, platform: Platform.OS, token, environment })
+    }).then(result => {
+      if (!result.enabled && tripSubscription === key) {
+        tripSubscription = "";
+        tripRetryAfter = Date.now() + 300000;
+      }
+    }).catch(() => {
+      if (tripSubscription === key) {
+        tripSubscription = "";
+        tripRetryAfter = Date.now() + 30000;
+      }
+    });
+  };
+  if (Platform.OS === "android") bind(androidTripToken, "");
+  if (Platform.OS === "ios" && bridge.readPushToken) {
+    // ActivityKit issues the token asynchronously and may rotate it later.
+    bridge.readPushToken(trip.id, bind);
+  }
+}
+
 function publishLockTrip() {
   if (!lockTrip) return;
   const eta = lockTrip.expires > Date.now() ? lockTrip.eta : undefined;
   NativeModules.FairFaresTripBridge?.sync(lockTrip.id, lockTrip.label, eta || 0, eta ? lockTrip.expires : 0);
+  registerTripUpdates();
 }
 
 function syncLockScreen(rows: RidePost[]) {
-  if (Platform.OS !== "ios") return;
-  const active = ["ARRIVED", "EN_ROUTE", "IN_PROGRESS"]
-    .map(status => rows.find(ride => ride.dispatchStatus === status && !ride.tripCompleted))
-    .find(Boolean);
-  const dropoff = active?.dispatchPhase === "DROPOFF";
-  const stage = active?.dispatchStatus === "IN_PROGRESS" ? "Ride in progress"
-    : active?.dispatchStatus === "ARRIVED" ? (dropoff ? "Arrived at destination" : "Arrived at pickup")
-    : dropoff ? "Heading to destination" : "Heading to pickup";
+  if (Platform.OS !== "ios" && Platform.OS !== "android") return;
+  const { active, stage } = liveTripStage(rows);
   if (!active) {
     lockTrip = undefined;
+    tripSubscription = "";
+    tripRetryAfter = 0;
     NativeModules.FairFaresTripBridge?.sync("", "", 0, 0);
     return;
   }
   if (lockTrip?.id !== active.id || lockTrip.phase !== active.dispatchPhase || lockTrip.status !== active.dispatchStatus) {
     lockTrip = { id: active.id, phase: active.dispatchPhase, status: active.dispatchStatus, label: stage, expires: 0 };
+    if (Platform.OS === "ios") {
+      const trip = lockTrip;
+      for (const delay of [1000, 3000, 8000]) {
+        setTimeout(() => { if (trip === lockTrip) registerTripUpdates(); }, delay);
+      }
+    }
   }
   publishLockTrip();
 }
@@ -1092,11 +1132,15 @@ export async function respondToRideDispatch(
   action: RideDispatchAction,
   options: { reason?: string; pickupPin?: string } = {}
 ) {
+  const session = authTokenGeneration;
   const payload = await request<{ ok: boolean; ride: RidePost }>("/api/mobile/rides/dispatch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rideId, action, reason: options.reason, pickupPin: options.pickupPin })
   });
+  if (Platform.OS === "android" && session === authTokenGeneration && (!lockTrip || lockTrip.id === rideId)) {
+    syncLockScreen([payload.ride]);
+  }
   // A dispatch action changes both the driver's and rider's active trip.
   // Never let the short activity cache rehydrate a just-updated card with an
   // earlier state after returning from Ask or Activity.
@@ -2178,11 +2222,17 @@ export async function getChatConversationsPage(cursor = "", offset = 0, query = 
 }
 
 export async function registerMobilePushToken(token: string, platform: string, deviceLabel: string, enabled = true, deviceId = "", notificationSchema = 4) {
-  return request<{ ok: boolean; enabled: boolean }>("/api/mobile/push-token", {
+  const session = authTokenGeneration;
+  const result = await request<{ ok: boolean; enabled: boolean }>("/api/mobile/push-token", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, platform, deviceLabel, enabled, deviceId, notificationSchema })
   }, { attempts: 3 });
+  if (platform === "android" && session === authTokenGeneration) {
+    androidTripToken = enabled && result.enabled ? token : "";
+    registerTripUpdates();
+  }
+  return result;
 }
 
 // Guests only register the device after they choose to participate in Ask

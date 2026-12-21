@@ -7,7 +7,7 @@ import com.facebook.react.uimanager.ViewManager
 
 class FairFaresThemePackage : ReactPackage {
   override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-    listOf(FairFaresThemeModule(reactContext))
+    listOf(FairFaresThemeModule(reactContext), FairFaresTripBridge(reactContext))
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
     emptyList()

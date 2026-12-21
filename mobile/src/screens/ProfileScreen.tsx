@@ -498,7 +498,12 @@ export function ProfileScreen({
       // Test precisely the installation that initiated this action.  A
       // notification preference test should never spam an account's old
       // phones or make a broad test look like a confirmed delivery.
-      const result = await sendMobileNotificationTest("general", Platform.OS, getPushToken?.() || "");
+      const token = getPushToken?.()?.trim();
+      if (!token) {
+        Alert.alert("This device is not registered", "Allow notifications and reopen FairFares, then try again. No alert was sent.");
+        return;
+      }
+      const result = await sendMobileNotificationTest("general", Platform.OS, token);
       const queued = Number(result.queuedDevices || 0);
       if (!queued) {
         const simulatorPushLimitation = Platform.OS === "ios" && !Device.isDevice;
@@ -814,7 +819,7 @@ export function ProfileScreen({
                   accessibilityRole="button"
                   accessibilityLabel="Send a test notification to this device"
                 >
-                  {notificationTestSending ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.notificationTestButtonText}>Send test alert</Text>}
+                  {notificationTestSending ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.notificationTestButtonText}>Test this device</Text>}
                 </TouchableOpacity>
               ) : null}
               {notificationPreferencesError ? <Text style={styles.cardCopy}>Could not load notification preferences. Close and reopen Account to try again.</Text> : null}

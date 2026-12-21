@@ -62,6 +62,7 @@
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_BACKGROUND_LOCATION",
         "android.permission.CAMERA",
+        "android.permission.POST_PROMOTED_NOTIFICATIONS",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.READ_CONTACTS"
       ],
