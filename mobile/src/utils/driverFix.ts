@@ -5,15 +5,29 @@ export const driverLocationOptions = {
 
 type Fix = { timestamp: number; coords: { latitude: number; longitude: number } };
 
+// Keep native readings enabled at stops. Apply the 25 m threshold to uploads
+// so a fresh stationary fix can still reach viewers once a minute.
+function moved(a: Fix["coords"], b: Fix["coords"]) {
+  const radians = Math.PI / 180;
+  const halfLat = (a.latitude - b.latitude) * radians / 2;
+  const halfLon = (a.longitude - b.longitude) * radians / 2;
+  const h = Math.sin(halfLat) ** 2 + Math.cos(a.latitude * radians) *
+    Math.cos(b.latitude * radians) * Math.sin(halfLon) ** 2;
+  return h >= Math.sin(25 / (2 * 6371000)) ** 2;
+}
+
 // The foreground watcher and the native location task can both receive the
 // same fix. Limit sends, not GPS delivery, so a stoplight doesn't stop sharing.
 export function createDriverPublisher(send: (id: string, lat: number, lng: number, timestamp: number) => Promise<unknown>) {
-  let last: { id: string; time: number } | undefined;
+  let last: { id: string; time: number; coords: Fix["coords"] } | undefined;
   return async (id: string, fix: Fix) => {
     const now = Date.now();
     if (!Number.isFinite(fix.timestamp) || now - fix.timestamp > 30_000 || fix.timestamp > now + 5000) return;
-    if (last?.id === id && now >= last.time && now - last.time < driverLocationOptions.timeInterval) return;
-    const attempt = { id, time: now };
+    if (last?.id === id && now >= last.time) {
+      const elapsed = now - last.time;
+      if (elapsed < driverLocationOptions.timeInterval || (elapsed < 60_000 && !moved(last.coords, fix.coords))) return;
+    }
+    const attempt = { id, time: now, coords: fix.coords };
     last = attempt;
     try {
       await send(id, fix.coords.latitude, fix.coords.longitude, fix.timestamp);

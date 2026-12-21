@@ -12,7 +12,7 @@ import { SectionHeader } from "../components/SectionHeader";
 import { DateTimeField, todayLocalIso } from "../components/DateTimeField";
 import { isLightAppearance, theme } from "../theme";
 import { useResponsiveLayout } from "../utils/layout";
-import { BootstrapPayload, HousingActivityPost, RentalServiceBooking, RidePost } from "../types";
+import { BootstrapPayload } from "../types";
 import { pickCompressedImages } from "../utils/imageUpload";
 import { syncChatIdentityRecovery } from "../utils/chatRecovery";
 import { avatarInitials } from "../utils/text";
@@ -35,6 +35,26 @@ type Props = {
 };
 
 const SUPPORT_TOPICS = ["App problem", "Account", "Payment", "Housing", "Carpool", "Rental", "Safety"];
+function useAccountHistory<T>(userId: number | undefined, load: () => Promise<T[]>) {
+  const [attempt, retry] = useState(0);
+  const [result, setResult] = useState<{ userId: number; attempt: number; rows: T[]; failed: boolean }>();
+  useEffect(() => {
+    if (!userId) {
+      setResult(undefined);
+      return;
+    }
+    let cancelled = false;
+    void load().then(rows => {
+      if (!cancelled) setResult({ userId, attempt, rows, failed: false });
+    }, () => {
+      if (!cancelled) setResult({ userId, attempt, rows: [], failed: true });
+    });
+    return () => { cancelled = true; };
+  }, [userId, load, attempt]);
+  const current = result?.userId === userId && result?.attempt === attempt ? result : undefined;
+  return { rows: current?.rows ?? [], loading: Boolean(userId && !current), failed: current?.failed, retry: () => retry(n => n + 1) };
+}
+
 type AccountHistorySection = "housing" | "carpool" | "rentals";
 type CarpoolHistoryView = "listings" | "requests";
 type CharacterCreatorTab = "look" | "photo" | "scene";
@@ -93,9 +113,12 @@ export function ProfileScreen({
   const saving = Boolean(savingMode);
   const [profileDirty, setProfileDirty] = useState(false);
   const draftUserIdRef = useRef<number | null>(null);
-  const [rideActivity, setRideActivity] = useState<RidePost[]>([]);
-  const [housingActivity, setHousingActivity] = useState<HousingActivityPost[]>([]);
-  const [rentalActivity, setRentalActivity] = useState<RentalServiceBooking[]>([]);
+  const carpool = useAccountHistory(user?.id, getRideActivity);
+  const housing = useAccountHistory(user?.id, getHousingActivity);
+  const rentals = useAccountHistory(user?.id, getRentalBookings);
+  const rideActivity = carpool.rows;
+  const housingActivity = housing.rows;
+  const rentalActivity = rentals.rows;
   const [historySection, setHistorySection] = useState<AccountHistorySection | null>(null);
   const [carpoolHistoryView, setCarpoolHistoryView] = useState<CarpoolHistoryView>("listings");
   const [reviewsOpen, setReviewsOpen] = useState(false);
@@ -116,7 +139,7 @@ export function ProfileScreen({
   const [notificationPreferenceSaving, setNotificationPreferenceSaving] = useState<keyof MobileNotificationPreferences | null>(null);
   const [notificationTestSending, setNotificationTestSending] = useState(false);
   const [systemAlertsEnabled, setSystemAlertsEnabled] = useState<boolean | null>(null);
-  const [accountActivityLoading, setAccountActivityLoading] = useState(Boolean(user));
+  const history = historySection === "housing" ? housing : historySection === "rentals" ? rentals : carpool;
   const [historyOpeningId, setHistoryOpeningId] = useState("");
 
   useEffect(() => {
@@ -212,30 +235,6 @@ export function ProfileScreen({
     }, 250);
     return () => clearTimeout(timer);
   }, [mapProfile, chatPhoneDiscoverable, dateOfBirth, email, name, phone, profileDirty, user?.id]);
-
-  useEffect(() => {
-    let cancelled = false;
-    async function loadAccountActivity() {
-      if (!user) {
-        setRideActivity([]);
-        setHousingActivity([]);
-        setRentalActivity([]);
-        setAccountActivityLoading(false);
-        return;
-      }
-      setAccountActivityLoading(true);
-      const [activityResult, housingResult, rentalResult] = await Promise.allSettled([getRideActivity(), getHousingActivity(), getRentalBookings()]);
-      if (cancelled) return;
-      setRideActivity(activityResult.status === "fulfilled" ? activityResult.value : []);
-      setHousingActivity(housingResult.status === "fulfilled" ? housingResult.value : []);
-      setRentalActivity(rentalResult.status === "fulfilled" ? rentalResult.value : []);
-      setAccountActivityLoading(false);
-    }
-    void loadAccountActivity();
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id]);
 
   const displayName = user?.name || "FairFares Guest";
   const accountEmailBadge = user?.isVerified ? `${t("email")} ✓` : `${t("email")} · ${t("optional")}`;
@@ -677,16 +676,6 @@ export function ProfileScreen({
             })}
           </View>
         </View>
-        <TouchableOpacity style={[styles.card, isLight && styles.flatLightCard]} onPress={() => setReviewsOpen(true)} accessibilityRole="button">
-          <View style={styles.profileDetailsHeader}>
-            <View style={styles.profileDetailsHeaderCopy}>
-              <Text style={styles.cardTitle}>{language === "te" ? "నా రేటింగ్‌లు, సమీక్షలు" : "My ratings & reviews"}</Text>
-              <Text style={styles.profileDetailsSummary}>{language === "te" ? "ప్రయాణాలు, చిట్టి, ఇతర సభ్యుల నుంచి మీకు వచ్చిన రేటింగ్‌లు" : "See ratings you received from rides, Chitthi and other interactions."}</Text>
-            </View>
-            <Text style={styles.profileDetailsChevron}>›</Text>
-          </View>
-        </TouchableOpacity>
-        {reviewsOpen && <MemberRatingsSheet userId={user.id} memberName={user.name} visible onClose={() => setReviewsOpen(false)} />}
         <View style={[styles.card, isLight && styles.flatLightCard]}>
           <TouchableOpacity
             style={styles.profileDetailsHeader}
@@ -761,6 +750,18 @@ export function ProfileScreen({
           <Text style={styles.menuChevron}>›</Text>
         </TouchableOpacity>
       ) : null}
+      {user ? (<>
+        <TouchableOpacity style={[styles.card, isLight && styles.flatLightCard]} onPress={() => setReviewsOpen(true)} accessibilityRole="button">
+          <View style={styles.profileDetailsHeader}>
+            <View style={styles.profileDetailsHeaderCopy}>
+              <Text style={styles.cardTitle}>{language === "te" ? "నా రేటింగ్‌లు, సమీక్షలు" : "My ratings & reviews"}</Text>
+              <Text style={styles.profileDetailsSummary}>{language === "te" ? "ప్రయాణాలు, చిట్టి, ఇతర సభ్యుల నుంచి మీకు వచ్చిన రేటింగ్‌లు" : "See ratings you received from rides, Chitthi and other interactions."}</Text>
+            </View>
+            <Text style={styles.profileDetailsChevron}>›</Text>
+          </View>
+        </TouchableOpacity>
+        {reviewsOpen && <MemberRatingsSheet userId={user.id} memberName={user.name} visible onClose={() => setReviewsOpen(false)} />}
+      </>) : null}
       {user ? (
         <TouchableOpacity style={styles.logoutButton} onPress={onLogout}>
           <Text style={styles.logoutText}>{t("logOut")}</Text>
@@ -842,17 +843,26 @@ export function ProfileScreen({
                     : rideActivity.filter((ride) => !(ride.activityRole === "MINE" && ride.role === "DRIVER")).length;
                   return (
                     <TouchableOpacity key={view} style={[styles.historyTab, active && styles.historyTabActive]} onPress={() => setCarpoolHistoryView(view)} accessibilityRole="tab" accessibilityState={{ selected: active }}>
-                      <Text style={[styles.historyTabText, active && styles.historyTabTextActive]}>{view === "listings" ? "Listings" : "Requests"} · {count}</Text>
+                      <Text style={[styles.historyTabText, active && styles.historyTabTextActive]}>{view === "listings" ? "Listings" : "Requests"}{!history.loading && !history.failed ? ` · ${count}` : ""}</Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
             ) : null}
             <ScrollView style={styles.historyScroll} contentContainerStyle={styles.historyContent} showsVerticalScrollIndicator={false}>
-              {accountActivityLoading ? (
+              {history.loading ? (
                 <View style={styles.historyLoading} accessibilityRole="progressbar">
                   <ActivityIndicator size="large" color={theme.colors.brand} />
-                  <Text style={styles.historyLoadingText}>Loading your {historySection === "housing" ? "listings" : historySection === "rentals" ? "rentals" : "carpool activity"}…</Text>
+                  <Text style={styles.historyLoadingText}>{historySection === "housing" || (historySection === "carpool" && carpoolHistoryView === "listings")
+                    ? (language === "te" ? "మీ లిస్టింగ్‌లు లోడ్ అవుతున్నాయి…" : "Loading your listings…")
+                    : historySection === "rentals" ? "Loading your rentals…" : "Loading your requests…"}</Text>
+                </View>
+              ) : history.failed ? (
+                <View style={styles.historyLoading}>
+                  <Text style={styles.historyLoadingText}>{language === "te" ? "వివరాలు లోడ్ కాలేదు." : "Couldn’t load your activity."}</Text>
+                  <TouchableOpacity accessibilityRole="button" onPress={history.retry}>
+                    <Text style={styles.historyEditText}>{language === "te" ? "మళ్లీ ప్రయత్నించండి" : "Try again"}</Text>
+                  </TouchableOpacity>
                 </View>
               ) : <>
               <Text style={styles.historySectionTitle}>Current · {currentHistoryItems.length}</Text>

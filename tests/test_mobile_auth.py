@@ -1449,7 +1449,9 @@ class MobileAuthTest(unittest.TestCase):
             with app.db() as con:
                 saved = con.execute("SELECT phone, chat_phone_discoverable FROM users WHERE id = ?", (user_id,)).fetchone()
             self.assertEqual(saved["phone"], "+919876543210")
-            self.assertEqual(int(saved["chat_phone_discoverable"]), 1)
+            # Completing a profile must preserve an existing opt-out.
+            self.assertIs(payload["user"]["chatPhoneDiscoverable"], False)
+            self.assertEqual(int(saved["chat_phone_discoverable"]), 0)
         finally:
             server.shutdown()
             server.server_close()
@@ -1599,7 +1601,7 @@ class MobileAuthTest(unittest.TestCase):
             self.assertTrue(completed["token"])
             self.assertEqual(completed["user"]["phone"], "+19375550198")
             self.assertFalse(completed["user"]["phoneVerified"])
-            self.assertNotIn("chatPhoneDiscoverable", completed["user"])
+            self.assertIs(completed["user"]["chatPhoneDiscoverable"], True)
             with app.db() as con:
                 consented_user = con.execute("SELECT * FROM users WHERE email = ?", ("social@example.com",)).fetchone()
             self.assertTrue(consented_user["consented_at"])
@@ -2352,6 +2354,10 @@ class MobileAuthTest(unittest.TestCase):
             self.assertEqual(int(con.execute("SELECT promo_push_opt_in FROM users WHERE id = ?", (user_id,)).fetchone()[0]), 1)
             self.assertEqual(int(con.execute("SELECT marketing_enabled FROM mobile_notification_preferences WHERE user_id = ?", (user_id,)).fetchone()[0]), 1)
 
+    @staticmethod
+    def accept_test_push(tokens, title, body, data):
+        return {token: {"status": "ACCEPTED", "ticketId": "test-ticket"} for token in tokens}
+
     def test_signed_in_notification_self_test_covers_each_device_without_exposing_tokens(self):
         with app.db() as con:
             con.execute(
@@ -2382,7 +2388,7 @@ class MobileAuthTest(unittest.TestCase):
                 method="POST",
                 headers={"Content-Type": "application/json", "Authorization": "Bearer two-device-token"},
             )
-            with mock.patch.object(app, "process_mobile_push_outbox"):
+            with mock.patch.object(app, "send_expo_push", side_effect=self.accept_test_push):
                 with urllib.request.urlopen(request, timeout=5) as response:
                     self.assertEqual(response.status, 202)
                     payload = json.loads(response.read().decode("utf-8"))
@@ -2408,7 +2414,7 @@ class MobileAuthTest(unittest.TestCase):
                 status_payload = json.loads(response.read().decode("utf-8"))
             self.assertTrue(status_payload["ok"])
             self.assertEqual(len(status_payload["devices"]), 2)
-            self.assertEqual({device["status"] for device in status_payload["devices"]}, {"PENDING"})
+            self.assertEqual({device["status"] for device in status_payload["devices"]}, {"ACCEPTED"})
             self.assertNotIn("ExpoPushToken", json.dumps(status_payload))
         finally:
             server.shutdown()
@@ -2437,11 +2443,12 @@ class MobileAuthTest(unittest.TestCase):
                         method="POST",
                         headers={"Content-Type": "application/json", "Authorization": "Bearer notification-owner-token"},
                     )
-                    with mock.patch.object(app, "process_mobile_push_outbox"):
+                    with mock.patch.object(app, "send_expo_push", side_effect=self.accept_test_push):
                         with urllib.request.urlopen(request, timeout=5) as response:
                             self.assertEqual(response.status, 202)
                             payload = json.loads(response.read().decode("utf-8"))
                     self.assertEqual(payload["category"], category)
+                    self.assertEqual([d["status"] for d in payload["deliveries"]], ["ACCEPTED"])
                     with app.db() as con:
                         queued = con.execute(
                             "SELECT data_json FROM mobile_push_outbox WHERE user_id = ? ORDER BY id DESC LIMIT 1",

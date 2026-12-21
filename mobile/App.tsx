@@ -3428,7 +3428,6 @@ function FairFaresApp() {
         appearance={effectiveColorScheme === "light" ? "light" : "dark"}
         user={data?.user || null}
         city={hasSearchedHousingLocation ? city : (discoveryLocation || data?.location.city || city)}
-        cars={cars}
         testimonials={data?.testimonials || []}
         onRequireLogin={() => setLoginOpen(true)}
         onRequireSignup={() => { setAuthMessage(""); setAuthMode("signup"); setLoginOpen(true); }}

@@ -1,4 +1,4 @@
-import { pickupLabels, usablePickupFix } from "../utils/ridePickup";
+import { pickupLabels, resolvePickupPosition, usablePickupFix, withinPickupDeadline } from "../utils/ridePickup";
 import { listingError, type ListingStep } from "../utils/rideListing";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +26,7 @@ import { deviceAddressCityLabel, explicitUsState, locationCountryCodeFromLabel }
 import { requestUserLocationPermission } from "../utils/locationPermission";
 import { driverWatchOptions, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { pickCompressedImages, takeCompressedCameraImage } from "../utils/imageUpload";
+import { canReviewTrip } from "../utils/completedRide";
 import { useLanguage } from "../i18n";
 
 type Props = {
@@ -172,10 +173,10 @@ const roomTypes: Array<{ label: string; category: string; icon: ImageSourcePropT
   { label: "Paying Guest", category: "paying_guest", icon: appAssets.bed }
 ];
 const housingIntentCards = [
-  { value: "need_place", icon: "house", title: "I need a place", subtitle: "Find rooms and homes", accent: "#f6b34d" },
-  { value: "need_roommates", icon: "people", title: "I need roommates", subtitle: "Find people to share with", accent: "#4ad99b" },
-  { value: "have_place", icon: "house", title: "I have a place", subtitle: "List a room or property", accent: "#67a9ff" },
-  { value: "ride_need", icon: "car", title: "I need a ride", subtitle: "Find or offer a ride", accent: "#ff8d73" }
+  { value: "need_place", icon: require("../../assets/housing-needs/find-place.png"), title: "I need a place", subtitle: "Find rooms and homes", accent: "#f6b34d" },
+  { value: "need_roommates", icon: require("../../assets/housing-needs/roommates.png"), title: "I need roommates", subtitle: "Find people to share with", accent: "#4ad99b" },
+  { value: "have_place", icon: require("../../assets/housing-needs/list-property.png"), title: "I have a place", subtitle: "List a room or property", accent: "#67a9ff" },
+  { value: "ride_need", icon: require("../../assets/housing-needs/find-ride.png"), title: "I need a ride", subtitle: "Find or offer a ride", accent: "#ff8d73" }
 ] as const;
 
 const housingSearchPhrases = ["Search housing", "City or area"];
@@ -738,6 +739,7 @@ export function HousingScreen({
   // back into the owner's screen while the server catches up.
   const locallyRemovedRideIdsRef = useRef<Set<string>>(new Set());
   const [driverLocationByRideId, setDriverLocationByRideId] = useState<Record<string, DriverLocationStatus>>({});
+  const [rideLoadState, setRideLoadState] = useState<"loading" | "ready" | "failed">("loading");
   const [rideActivityBusy, setRideActivityBusy] = useState(false);
   const [rideBusy, setRideBusy] = useState(false);
   const [ridePlanBusy, setRidePlanBusy] = useState(false);
@@ -753,7 +755,10 @@ export function HousingScreen({
   const [ridePopularPlaces, setRidePopularPlaces] = useState<RidePlaceSuggestion[]>([]);
   const [failedRidePopularImages, setFailedRidePopularImages] = useState<Record<string, boolean>>({});
   const [currentRideLocation, setCurrentRideLocation] = useState<CurrentRideLocation | null>(null);
-  const [currentRideLocationBusy, setCurrentRideLocationBusy] = useState(false);
+  const [pickupStage, setPickupStage] = useState<"gps" | "address" | null>(null);
+  const currentRideLocationBusy = pickupStage !== null;
+  const pickupEditorInFlight = useRef<number | null>(null);
+  const lastPickupAddress = useRef<CurrentRideLocation & { resolvedAt: number } | null>(null);
   const [currentRideLocationError, setCurrentRideLocationError] = useState("");
   const [selectedRideChoice, setSelectedRideChoice] = useState("");
   const [rideRatingDetailsTarget, setRideRatingDetailsTarget] = useState<{ id: number; name: string } | null>(null);
@@ -1523,10 +1528,12 @@ export function HousingScreen({
   }
 
   async function useCurrentRideLocationForOrigin() {
-    const revision = ++pickupRevision.current;
     const editor = rideEditorRequestRef.current;
+    if (pickupEditorInFlight.current === editor) return;
+    pickupEditorInFlight.current = editor;
+    const revision = ++pickupRevision.current;
     const active = () => revision === pickupRevision.current && editor === rideEditorRequestRef.current;
-    setCurrentRideLocationBusy(true);
+    setPickupStage("gps");
     setCurrentRideLocationError("");
     try {
       const permitted = await requestUserLocationPermission({
@@ -1536,24 +1543,35 @@ export function HousingScreen({
       });
       if (!active()) return;
       if (!permitted) throw new Error();
-      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      const position = await resolvePickupPosition(
+        () => Location.getLastKnownPositionAsync({ maxAge: 10000, requiredAccuracy: 25 }),
+        () => Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }),
+        active
+      );
       if (!active()) return;
+      if (!position) throw new Error("GPS timeout");
       const { latitude, longitude, accuracy } = position.coords;
       if (!usablePickupFix(position.timestamp, accuracy) || !hasRideCoordinates(latitude, longitude)) {
-        setCurrentRideLocationError("Location is approximate. Enable precise location, retry or enter a pickup.");
+        setCurrentRideLocationError(t("pickupImprecise"));
         return;
       }
       const coords = { latitude, longitude };
-      const [address] = await Location.reverseGeocodeAsync(coords).catch(() => []);
-      if (!active()) return;
-      const city = deviceAddressCityLabel(address);
-      const { area, detail } = pickupLabels(address, city);
-      if (!area) {
-        setCurrentRideLocationError("Could not identify this area. Enter a pickup or try again.");
-        return;
+      let pickup = lastPickupAddress.current;
+      if (!pickup || pickup.coords.latitude !== latitude || pickup.coords.longitude !== longitude ||
+          Date.now() - pickup.resolvedAt > 30000) {
+        setPickupStage("address");
+        const addresses = await withinPickupDeadline(Location.reverseGeocodeAsync(coords), 3500);
+        if (!active()) return;
+        const address = addresses?.[0];
+        const city = deviceAddressCityLabel(address);
+        const { area, detail } = pickupLabels(address, city);
+        if (!area) throw new Error("Address unavailable");
+        const display = detail === city ? `GPS · ±${Math.ceil(accuracy ?? 0)} m · ${area}` : detail;
+        pickup = { label: area, detail: display, coords, resolvedAt: Date.now() };
+        lastPickupAddress.current = pickup;
       }
-      const display = detail === city ? `GPS · ±${Math.ceil(accuracy ?? 0)} m · ${area}` : detail;
-      setCurrentRideLocation({ label: area, detail: display, coords });
+      const area = pickup.label;
+      setCurrentRideLocation(pickup);
       selectedRideLabelsRef.current.origin = area;
       selectedRideSuggestionRef.current = area;
       setRideForm(current => ({
@@ -1561,15 +1579,19 @@ export function HousingScreen({
         privatePoints: (current.privatePoints ?? 0) | 1
       }));
     } catch {
-      if (active()) setCurrentRideLocationError("Could not detect your current location. Enter a pickup or try again.");
+      if (active()) setCurrentRideLocationError(t("pickupUnavailable"));
     } finally {
-      if (revision === pickupRevision.current) setCurrentRideLocationBusy(false);
+      if (revision === pickupRevision.current) {
+        pickupEditorInFlight.current = null;
+        setPickupStage(null);
+      }
     }
   }
 
   function cancelPickupDetection() {
     pickupRevision.current += 1;
-    setCurrentRideLocationBusy(false);
+    pickupEditorInFlight.current = null;
+    setPickupStage(null);
     setCurrentRideLocationError("");
   }
 
@@ -1637,9 +1659,10 @@ export function HousingScreen({
     try {
       const activity = await getRideActivity({ force });
       if (read !== rideActivityRead.current) return;
+      setRideLoadState("ready");
       setRideActivityRows(activity.filter((ride) => !locallyRemovedRideIdsRef.current.has(ride.id)));
     } catch {
-      // Keep known booking states during transient network failures.
+      if (read === rideActivityRead.current) setRideLoadState("failed");
     } finally {
       if (read === rideActivityRead.current) setRideActivityBusy(false);
     }
@@ -1682,19 +1705,32 @@ export function HousingScreen({
   useEffect(() => {
     rideActivityRead.current += 1;
     setRideActivityRows([]);
+    setRideLoadState("loading");
     setRideActivityBusy(false);
   }, [data?.user?.id]);
+
+  // Start after the account reset above so the initial response remains valid.
+  useEffect(() => {
+    if (!rideOwnerOpen || !data?.user) return;
+    setRideLoadState("loading");
+    void refreshRideActivity(true);
+  }, [rideOwnerOpen, rideOwnerOpenToken, data?.user?.id]);
 
   useEffect(() => {
     const viewingChoices = ridePlannerOpen && ridePlannerStage === "choices";
     if ((!rideOwnerOpen && !viewingChoices) || !data?.user) return;
-    if (viewingChoices) void refreshRideActivity(true);
+    if (viewingChoices && !rideOwnerOpen) void refreshRideActivity(true);
+  }, [rideOwnerOpen, ridePlannerOpen, ridePlannerStage, data?.user?.id]);
+
+  useEffect(() => {
+    if (!data?.user || (!rideOwnerOpen && !(ridePlannerOpen && ridePlannerStage === "choices"))) return;
     // Requests, acceptances, and arrival changes may originate on the other
     // member's device. Refresh the open driver/rider workspace so both sides
     // see the same state without closing and reopening it.
+    if (rideActivityBusy) return;
     const interval = setInterval(() => void refreshRideActivity(), 15_000);
     return () => clearInterval(interval);
-  }, [rideOwnerOpen, ridePlannerOpen, ridePlannerStage, data?.user?.id]);
+  }, [rideOwnerOpen, ridePlannerOpen, ridePlannerStage, data?.user?.id, rideActivityBusy]);
 
   function openRideOwnerTracker() {
     if (rideOwnerOpenTarget === "workspace") {
@@ -1704,11 +1740,9 @@ export function HousingScreen({
     setMode("ride");
     setRideOwnerRequestsAfterListing(false);
     setRideOwnerStatusFilter(rideOwnerOpenTarget === "listings" ? "Listed" : "Request");
+    setRideLoadState("loading");
     setRideOwnerOpen(true);
     onBottomTabsHiddenChange?.(true);
-    // Owner screens are mutation-heavy (edit/delete/accept). Always open
-    // against the server state rather than a navigation cache.
-    void refreshRideActivity(true);
   }
 
   function openQuickLink(key: (typeof quickLinks)[number]["key"]) {
@@ -2534,7 +2568,7 @@ export function HousingScreen({
 
   async function submitRideFeedback(ride: RidePost, score: number, tags: string[] = []) {
     try {
-      await rateCompletedRide(ride.id, score, "", tags);
+      await rateCompletedRide(ride.id, score, "", tags, false, ride.ownerUserId);
       await refreshRideActivity();
       Alert.alert("Thanks for your feedback", tags.includes("UNSAFE") ? "Your concern was sent privately to FairFares for review." : "Your rating has been saved.");
     } catch (error) {
@@ -2681,15 +2715,21 @@ export function HousingScreen({
               </View>
             </View>
 
-            {rideActivityBusy && !rideActivityRows.length ? (
+            {rideLoadState === "loading" && !visibleRequestRows.length ? (
               <View style={styles.rideOwnerLoadingCard} accessibilityRole="progressbar">
                 <ActivityIndicator size="large" color={theme.colors.brand} />
-                <Text style={styles.rideOwnerLoadingTitle}>Loading your carpool…</Text>
-                <Text style={styles.rideOwnerLoadingCopy}>{ownerTarget === "requests" ? "Checking your rider requests." : "Checking your carpool activity."}</Text>
+                <Text style={styles.rideOwnerLoadingTitle}>{ownerTarget === "listings"
+                  ? (language === "te" ? "మీ లిస్టింగ్‌లు లోడ్ అవుతున్నాయి…" : "Loading your listings…")
+                  : (language === "te" ? "మీ అభ్యర్థనలు లోడ్ అవుతున్నాయి…" : "Loading your requests…")}</Text>
               </View>
-            ) : null}
-
-
+            ) : rideLoadState === "failed" && !visibleRequestRows.length ? (
+              <View style={styles.rideOwnerLoadingCard}>
+                <Text style={styles.rideOwnerLoadingTitle}>{language === "te" ? "వివరాలు లోడ్ కాలేదు." : "Couldn’t load your carpool activity."}</Text>
+                <TouchableOpacity accessibilityRole="button" onPress={() => { setRideLoadState("loading"); void refreshRideActivity(true); }}>
+                  <Text style={styles.rideOwnerLoadingCopy}>{language === "te" ? "మళ్లీ ప్రయత్నించండి" : "Try again"}</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
             <View style={styles.rideOwnerCard}>
               <View style={styles.rideOwnerSectionHeading}><Image source={appAssets.navActivity} style={styles.rideOwnerSectionIcon} resizeMode="contain" /><Text style={styles.rideOwnerSectionTitle}>{trackerTitle}</Text></View>
               {rideActivityBusy ? <Text style={styles.rideOwnerEmptyText}>Refreshing ride activity...</Text> : null}
@@ -2820,7 +2860,7 @@ export function HousingScreen({
                             </TouchableOpacity>
                           </>
                         ) : null}
-                        {isRiderTrip && status === "COMPLETED" && !ride.myRating ? (
+                        {isRiderTrip && canReviewTrip(ride, Number(data?.user?.id)) && !ride.myRating ? (
                           <TouchableOpacity style={styles.rideOwnerAcceptButton} onPress={() => requestRideFeedback(ride)} disabled={rideActivityBusy}>
                             <Text style={styles.rideOwnerActionText}>★ Rate your ride</Text>
                           </TouchableOpacity>
@@ -2885,6 +2925,7 @@ export function HousingScreen({
                 </View>
               )}
             </View>
+            )}
           </ScrollView>
         </SafeAreaView>
       </Modal>
@@ -3345,6 +3386,9 @@ export function HousingScreen({
   function renderRentalCarsOnly() {
     return (
       <>
+        <View style={[styles.carRateNote, isLight && styles.carRateNoteLight]}>
+          <Text style={[styles.carRateNoteTitle, { color: isLight ? "#B91C1C" : "#FF7474" }]}>{t("rentalIndiaNotice")}</Text>
+        </View>
         <RentalPromoCarousel onPress={searchRentalCars} />
         <View style={[styles.carSearchPanel, isLight && styles.carSearchPanelLight]}>
           <Text style={styles.carSearchTitle}>Search rental cars</Text>
@@ -3752,17 +3796,19 @@ export function HousingScreen({
 
               {(!listingRide || showingListingRoutePage) ? <TouchableOpacity
                 style={styles.rideCurrentLocationPrimary}
+                disabled={currentRideLocationBusy}
+                accessibilityState={{ busy: currentRideLocationBusy }}
                 onPress={() => {
                   setRideFocusedField("destination");
                   void useCurrentRideLocationForOrigin();
                 }}
                 accessibilityRole="button"
               >
-                <Text style={styles.rideCurrentLocationPrimaryIcon}>⌖</Text>
+                {currentRideLocationBusy ? <ActivityIndicator size="small" color={theme.colors.brand} style={{ width: 30 }} /> : <Text style={styles.rideCurrentLocationPrimaryIcon}>⌖</Text>}
                 <View style={styles.rideCurrentLocationPrimaryCopy}>
                   <Text style={styles.rideCurrentLocationPrimaryTitle}>{pickupDetail ? t("yourLocation") : t("useYourCurrentLocation")}</Text>
                   <Text style={styles.rideCurrentLocationPrimaryMeta} numberOfLines={3}>
-                    {currentRideLocationBusy ? t("detectingAddress") : pickupDetail || t("tapDetectAddress")}
+                    {pickupStage === "gps" ? t("findingPickup") : pickupStage === "address" ? t("detectingAddress") : currentRideLocationError || pickupDetail || t("tapDetectAddress")}
                   </Text>
                 </View>
               </TouchableOpacity> : null}
@@ -4035,7 +4081,6 @@ export function HousingScreen({
               ) : null}
 
               {(showingListingRoutePage || !listingRide) ? <View style={styles.rideSuggestionList}>
-                {currentRideLocationError ? <Text style={styles.rideSuggestionHelp}>{currentRideLocationError}</Text> : null}
                 {!showingRideLocalSuggestions ? <Text style={styles.rideSuggestionHelp}>{t("rideSuggestionHelp")}</Text> : null}
                 {!listingRide ? (
                   <>
@@ -4332,9 +4377,9 @@ export function HousingScreen({
   function viewSuccessfulRideListing() {
     setRideListingSuccess(null);
     setRideOwnerRequestsAfterListing(true);
+    setRideLoadState("loading");
     setRideOwnerOpen(true);
     onBottomTabsHiddenChange?.(true);
-    void refreshRideActivity();
   }
 
   function renderRideListingSuccess() {
@@ -4573,39 +4618,6 @@ export function HousingScreen({
     );
   }
 
-  function renderHousingIntentIcon(type: "house" | "people" | "car", color: string) {
-    if (type === "people") {
-      return (
-        <View style={styles.intentPeopleIcon}>
-          <View style={[styles.intentPersonHead, styles.intentPersonHeadLeft, { backgroundColor: color }]} />
-          <View style={[styles.intentPersonHead, styles.intentPersonHeadRight, { backgroundColor: color }]} />
-          <View style={[styles.intentPersonBody, styles.intentPersonBodyLeft, { backgroundColor: color }]} />
-          <View style={[styles.intentPersonBody, styles.intentPersonBodyRight, { backgroundColor: color }]} />
-        </View>
-      );
-    }
-    if (type === "car") {
-      return (
-        <View style={styles.intentCarSolidIcon}>
-          <View style={[styles.intentCarSolidTop, { borderBottomColor: color }]} />
-          <View style={[styles.intentCarSolidBody, { backgroundColor: color }]} />
-          <View style={[styles.intentCarSolidLight, styles.intentCarSolidLightLeft]} />
-          <View style={[styles.intentCarSolidLight, styles.intentCarSolidLightRight]} />
-          <View style={[styles.intentCarSolidWheel, styles.intentCarSolidWheelLeft]} />
-          <View style={[styles.intentCarSolidWheel, styles.intentCarSolidWheelRight]} />
-        </View>
-      );
-    }
-    return (
-      <View style={styles.intentHouseIcon}>
-        <View style={[styles.intentHouseRoof, { borderBottomColor: color }]} />
-        <View style={[styles.intentHouseBody, { backgroundColor: color }]}>
-          <View style={styles.intentHouseDoor} />
-        </View>
-      </View>
-    );
-  }
-
   return (
     <>
     <Modal visible={rideEditorLoading} transparent animationType="fade" statusBarTranslucent onRequestClose={() => undefined}>
@@ -4731,9 +4743,7 @@ export function HousingScreen({
                 accessibilityRole="button"
                 accessibilityLabel={intentCopy.title}
               >
-                <View style={[styles.housingIntentIconBubble, { backgroundColor: `${item.accent}20` }]}>
-                  {renderHousingIntentIcon(item.icon, item.accent)}
-                </View>
+                <Image source={item.icon} style={styles.housingIntentIcon} resizeMode="contain" accessible={false} />
                 <View style={styles.housingIntentCopy}>
                   <Text style={styles.housingIntentTitle} numberOfLines={2}>{intentCopy.title}</Text>
                   <Text style={styles.housingIntentSubtitle} numberOfLines={2}>{intentCopy.subtitle}</Text>
@@ -5419,27 +5429,7 @@ const styles = StyleSheet.create({
   housingIntentGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", rowGap: 10 },
   housingIntentCard: { width: "48.3%", minHeight: 118, borderRadius: 18, borderWidth: 1, borderColor: "rgba(136, 213, 174, .18)", padding: 12, overflow: "hidden", backgroundColor: "#14211b" },
   housingIntentCardActive: { transform: [{ scale: 0.985 }] },
-  housingIntentIconBubble: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center", transform: [{ scale: 0.72 }], marginBottom: 3 },
-  intentHouseIcon: { width: 37, height: 36, alignItems: "center", justifyContent: "flex-end" },
-  intentHouseRoof: { position: "absolute", top: 1, width: 0, height: 0, borderLeftWidth: 15, borderRightWidth: 15, borderBottomWidth: 14, borderLeftColor: "transparent", borderRightColor: "transparent" },
-  intentHouseBody: { width: 23, height: 17, borderTopLeftRadius: 3, borderTopRightRadius: 3, borderBottomLeftRadius: 2, borderBottomRightRadius: 2, alignItems: "center", justifyContent: "flex-end" },
-  intentHouseDoor: { width: 7, height: 10, borderTopLeftRadius: 3, borderTopRightRadius: 3, backgroundColor: "rgba(255,255,255,0.75)" },
-  intentPeopleIcon: { width: 40, height: 35 },
-  intentPersonHead: { position: "absolute", top: 1, width: 12, height: 12, borderRadius: 6 },
-  intentPersonHeadLeft: { left: 4 },
-  intentPersonHeadRight: { right: 4 },
-  intentPersonBody: { position: "absolute", bottom: 1, width: 17, height: 15, borderTopLeftRadius: 9, borderTopRightRadius: 9, borderBottomLeftRadius: 4, borderBottomRightRadius: 4 },
-  intentPersonBodyLeft: { left: 1 },
-  intentPersonBodyRight: { right: 1 },
-  intentCarSolidIcon: { width: 42, height: 31 },
-  intentCarSolidTop: { position: "absolute", left: 8, top: 1, width: 18, height: 0, borderLeftWidth: 5, borderRightWidth: 5, borderBottomWidth: 9, borderLeftColor: "transparent", borderRightColor: "transparent" },
-  intentCarSolidBody: { position: "absolute", left: 2, right: 2, top: 9, height: 12, borderRadius: 4 },
-  intentCarSolidLight: { position: "absolute", top: 13, width: 4, height: 3, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.82)" },
-  intentCarSolidLightLeft: { left: 6 },
-  intentCarSolidLightRight: { right: 6 },
-  intentCarSolidWheel: { position: "absolute", bottom: 0, width: 6, height: 6, borderRadius: 3, backgroundColor: "#07153f" },
-  intentCarSolidWheelLeft: { left: 7 },
-  intentCarSolidWheelRight: { right: 7 },
+  housingIntentIcon: { width: 34, height: 34, marginBottom: 3 },
   housingIntentCopy: { marginTop: "auto", paddingRight: 24 },
   housingIntentTitle: { color: "#f4fbf7", fontSize: 14, lineHeight: 18, fontWeight: "800", letterSpacing: -0.15, flexShrink: 1 },
   housingIntentSubtitle: { color: "#9bb5a8", fontSize: 10, lineHeight: 13, marginTop: 2, fontWeight: "600", flexShrink: 1 },

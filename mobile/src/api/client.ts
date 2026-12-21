@@ -486,6 +486,9 @@ async function request<T>(path: string, init: RequestInit = {}, options: Request
     // 502 without application CORS headers. Browsers surface that as a network
     // TypeError, so remote idempotent GETs need a slightly longer retry window.
     const attempts = options.attempts || (method === "GET" ? (EXPLICIT_API_URL ? 4 : 2) : 1);
+    const liveLocation = path.split("?", 1)[0] === "/api/mobile/rides/driver-location";
+    const retryDelay = (attempt: number) => ([500, 1250, 2500][attempt] || 2500)
+      + (liveLocation ? Math.floor(Math.random() * 750) : 0);
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const attemptStartedAt = Date.now();
       const controller = new AbortController();
@@ -500,6 +503,11 @@ async function request<T>(path: string, init: RequestInit = {}, options: Request
       try {
         const response = await fetch(`${baseUrl}${path}`, { ...init, headers, signal: controller.signal });
         const text = await response.text();
+        // A busy proxy may return HTML or no body. Retry before JSON parsing.
+        if (liveLocation && [502, 503, 504].includes(response.status) && attempt + 1 < attempts) {
+          await wait(retryDelay(attempt));
+          continue;
+        }
         const parseStartedAt = Date.now();
         let payload: T & { error?: string; message?: string };
         try {
@@ -595,7 +603,7 @@ async function request<T>(path: string, init: RequestInit = {}, options: Request
         lastError = controller.signal.aborted
           ? `Request timed out after ${timeoutMs} ms`
           : error instanceof Error ? error.message : String(error);
-        if (attempt + 1 < attempts) await wait([500, 1250, 2500][attempt] || 2500);
+        if (attempt + 1 < attempts) await wait(retryDelay(attempt));
       } finally {
         clearTimeout(timeout);
       }
@@ -1105,11 +1113,12 @@ export async function reportMobileRideIssue(rideId: string, category: "SAFETY" |
 }
 
 export async function updateRideDriverLocation(rideId: string, latitude: number, longitude: number, capturedAtMs: number) {
+  // Retry once with the original capture time. The server ignores older fixes.
   const result = await request<{ ok: boolean; ignored?: boolean; location?: { latitude: number; longitude: number; status: string } }>("/api/mobile/rides/driver-location", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rideId, latitude, longitude, capturedAtMs })
-  });
+  }, { attempts: 2 });
   // The OS can deliver driver fixes while the map screen is closed.
   if (lockTrip?.id === rideId && lockTrip.status === "EN_ROUTE" && Date.now() - (lockTrip.fetched || 0) >= 15000) {
     await getRideDriverLocation(rideId).catch(() => undefined);
@@ -1172,11 +1181,11 @@ export async function getRidePickupContact(rideId: string) {
   );
 }
 
-export async function rateCompletedRide(rideId: string, score: number, comment = "", tags: string[] = [], publicComment = false) {
+export async function rateCompletedRide(rideId: string, score: number, comment = "", tags: string[] = [], publicComment = false, reviewedUserId?: number) {
   return request<{ ok: boolean; score: number }>("/api/mobile/rides/rating", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rideId, score, comment, tags, publicComment })
+    body: JSON.stringify({ rideId, score, comment, tags, publicComment, reviewedUserId })
   });
 }
 

@@ -1749,7 +1749,9 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertTrue(stale["stale"])
             self.assertIsNone(stale["trip"])
             expired_link = share(driver_token)[1]["token"]
-            self.assertNotIn("point", follow(expired_link)[1])
+            last_known = follow(expired_link)[1]
+            self.assertEqual(last_known["point"], [39.7, -104.9])
+            self.assertGreaterEqual(last_known["age"], 300)
             with app.db() as con:
                 con.execute("UPDATE trip_shares SET expires_at=0 WHERE owner_id=?", (self.driver_id,))
             self.assertEqual(follow(expired_link)[0], 404)
@@ -1948,11 +1950,31 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             rows = self.request_json(server, "GET", "/api/mobile/rides/activity", "feedback-rider")[1]["rides"]
             return next(row for row in rows if row["id"] == first["public_id"])
 
+        with app.db() as con:
+            con.execute("INSERT INTO sessions(token,user_id) VALUES ('feedback-driver', ?)", (self.driver_id,))
+        finished = rider_activity()
+        self.assertEqual(finished["reviewViewerId"], self.rider_id)
+        self.assertEqual(finished["activityRole"], "MINE")
+        self.assertEqual(finished["ownerUserId"], self.driver_id)
+        self.assertEqual(finished["acceptedDriverRideId"], offer["public_id"])
+        driver_rows = self.request_json(server, "GET", "/api/mobile/rides/activity", "feedback-driver")[1]["rides"]
+        driver_copy = next(row for row in driver_rows if row["id"] == first["public_id"])
+        self.assertEqual(driver_copy["reviewViewerId"], self.driver_id)
+        self.assertEqual(driver_copy["activityRole"], "DRIVER_NOTIFICATION")
+        self.assertEqual(driver_copy["ownerUserId"], self.rider_id)
+        for row in (driver_copy, finished):
+            self.assertEqual(row["role"], "RIDER")
+            self.assertEqual(row["type"], "CARPOOL_REQUEST")
+        rating_path = "/api/mobile/rides/rating"
+        driver_rating = {"rideId": first["public_id"], "score": 4, "reviewedUserId": self.driver_id}
+        self.assertEqual(self.request_json(server, "POST", rating_path, "feedback-driver", driver_rating)[0], 409)
+        driver_rating["reviewedUserId"] = self.rider_id
+        self.assertEqual(self.request_json(server, "POST", rating_path, "feedback-driver", driver_rating)[0], 200)
         finished = rider_activity()
         self.assertEqual(finished["dispatchStatus"], "COMPLETED")
         self.assertTrue(finished["dispatchRespondedAt"])
         self.assertFalse(finished["myRating"])
-        payload = {"rideId": first["public_id"], "score": 5, "comment": "Private trip note"}
+        payload = {"rideId": first["public_id"], "score": 5, "comment": "Private trip note", "reviewedUserId": self.driver_id}
         self.assertEqual(self.request_json(server, "POST", "/api/mobile/rides/rating", "feedback-rider", payload)[0], 200)
         self.assertEqual(rider_activity()["myRating"], 5)
         self.assertEqual(self.request_json(server, "POST", "/api/mobile/rides/rating", "feedback-rider", payload)[0], 409)
@@ -1960,9 +1982,22 @@ class RideCarpoolMatchingTest(unittest.TestCase):
 
         with app.db() as con:
             con.execute("INSERT INTO sessions(token,user_id) VALUES ('second-rider', ?)", (rider_two_id,))
-            con.execute("""INSERT INTO user_ratings
-                (reviewer_user_id, reviewed_user_id, context_type, context_public_id, score, comment)
-                VALUES (?, ?, 'CHAT', 'conversation', 3, 'Helpful reply')""", (self.rider_id, self.driver_id))
+            note = con.execute("SELECT comment, public_comment FROM ride_ratings WHERE rater_user_id=? AND rated_user_id=?",
+                               (self.rider_id, self.driver_id)).fetchone()
+            self.assertEqual((note["comment"], note["public_comment"]), ("Private trip note", 0))
+            chat = con.execute("INSERT INTO chat_conversations(public_id) VALUES ('conversation')").lastrowid
+            for member in (self.rider_id, self.driver_id):
+                con.execute("INSERT INTO chat_participants(conversation_id,user_id) VALUES (?,?)", (chat, member))
+                con.execute("INSERT INTO chat_messages(conversation_id,sender_id,message_text) VALUES (?,?,'Hello')", (chat, member))
+        chat_rating = {"reviewedUserId": self.driver_id, "contextType": "CHAT", "contextId": "conversation",
+                       "score": 3, "comment": "Helpful reply"}
+        code, result = self.request_json(server, "POST", "/api/mobile/user-rating", "feedback-rider", chat_rating)
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["summary"]["count"], 2)
+        self.assertEqual(self.request_json(server, "POST", "/api/mobile/user-rating", "feedback-rider", chat_rating)[0], 409)
+        rider_profile = self.request_json(server, "GET", f"/api/mobile/member-ratings?user_id={self.rider_id}")[1]
+        self.assertEqual(rider_profile["summary"]["count"], 1)
+        self.assertEqual(rider_profile["reviews"][0]["score"], 4)
         second_rating = {"rideId": second["public_id"], "score": 4, "comment": "Smooth ride", "publicComment": True}
         self.assertEqual(self.request_json(server, "POST", "/api/mobile/rides/rating", "second-rider", second_rating)[0], 200)
         path = f"/api/mobile/member-ratings?user_id={self.driver_id}"

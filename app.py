@@ -12,6 +12,7 @@ import shutil
 import smtplib
 import sqlite3
 from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 import base64
@@ -3476,13 +3477,13 @@ class FairFaresConnection(sqlite3.Connection):
             self.close()
 
 
-def db(busy_timeout_ms: int | None = None) -> sqlite3.Connection:
+def db(busy_timeout_ms: int | None = None, *, factory=FairFaresConnection) -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     # Do not let one contended SQLite writer pin an HTTP worker for the mobile
     # client's entire 30-second timeout. Normal writes complete in milliseconds;
     # callers receive a retryable 503 when the database remains busy.
     busy_timeout_ms = max(25, busy_timeout_ms if busy_timeout_ms is not None else positive_int_env("FAIRFARES_DB_BUSY_TIMEOUT_MS", 5000))
-    connection = sqlite3.connect(DB_PATH, factory=FairFaresConnection, timeout=busy_timeout_ms / 1000)
+    connection = sqlite3.connect(DB_PATH, factory=factory, timeout=busy_timeout_ms / 1000)
     connection.row_factory = sqlite3.Row
     connection.execute(f"PRAGMA busy_timeout = {busy_timeout_ms}")
     # SQLite does not enforce declared relationships unless this is enabled on
@@ -3493,6 +3494,28 @@ def db(busy_timeout_ms: int | None = None) -> sqlite3.Connection:
     # request connection: those PRAGMAs can contend with an active transaction
     # and make otherwise read-only endpoints wait behind a writer.
     return connection
+
+
+_http_worker = threading.local()
+
+
+def init_http_worker() -> None:
+    _http_worker.tracking = None
+
+
+def tracking_db() -> sqlite3.Connection:
+    """Reuse SQLite schema and prepared statements only on HTTP pool threads.
+
+    Each non-nested with block still commits or rolls back independently.
+    Other threads and tests retain the usual close-on-exit behavior.
+    """
+    if not hasattr(_http_worker, "tracking"):
+        return db()
+    cached = _http_worker.tracking
+    if cached is None or cached[0] != DB_PATH:
+        cached = (DB_PATH, db(factory=sqlite3.Connection))
+        _http_worker.tracking = cached
+    return cached[1]
 
 
 def schedule_session_last_seen_touch(session_token: str) -> None:
@@ -3546,7 +3569,41 @@ class FairFaresHTTPServer(ThreadingHTTPServer):
 
     allow_reuse_address = True
     daemon_threads = True
-    request_queue_size = positive_int_env("FAIRFARES_HTTP_BACKLOG", 512)
+    request_queue_size = positive_int_env("FAIRFARES_HTTP_BACKLOG", 1024)
+
+    def __init__(self, *args, **kwargs):
+        workers = positive_int_env("FAIRFARES_HTTP_WORKERS", 16)
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="http", initializer=init_http_worker)
+        # The OS may cap listen() far below the configured backlog. Drain it
+        # promptly without starting a thread for every accepted connection.
+        self._capacity = threading.BoundedSemaphore(
+            workers + positive_int_env("FAIRFARES_HTTP_PENDING", 1024)
+        )
+        self.chat_wait_slots = threading.BoundedSemaphore(workers // 2)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._capacity.acquire(blocking=False):
+            try:
+                request.setblocking(False)
+                request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nRetry-After: 1\r\n"
+                                b"Connection: close\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            request.settimeout(30)
+            job = self._pool.submit(self.process_request_thread, request, client_address)
+        except Exception:
+            self._capacity.release()
+            raise
+        job.add_done_callback(lambda _: self._capacity.release())
+
+    def server_close(self):
+        super().server_close()
+        self._pool.shutdown(wait=True)
 
 
 def list_db_backups() -> list[Path]:
@@ -4181,6 +4238,22 @@ def api_rate_limit_retry_after(
         while len(_API_RATE_LIMIT_BUCKETS) > API_RATE_LIMIT_MAX_BUCKETS:
             _API_RATE_LIMIT_BUCKETS.popitem(last=False)
         return retry_after
+
+
+def credit_verified_driver_fix(client_ip: str) -> None:
+    """Charge half an IP token for a committed fix on an assigned active ride.
+
+    A carrier NAT may serve hundreds of drivers. Reserve a full token before
+    authentication so failed and ignored attempts still pay the full cost.
+    The session bucket never receives credit.
+    """
+    scope, capacity, _ = API_WRITE_RATE_LIMITS["/api/mobile/rides/driver-location"]
+    key = (f"{scope}:ip", "ip:" + client_ip)
+    with _API_RATE_LIMIT_LOCK:
+        bucket = _API_RATE_LIMIT_BUCKETS.get(key)
+        if bucket:
+            tokens, updated_at = bucket
+            _API_RATE_LIMIT_BUCKETS[key] = (min(capacity * 8, tokens + 0.5), updated_at)
 
 
 def application_secret() -> str:
@@ -19698,7 +19771,7 @@ def notify_ride_driver_proximity(dispatch_id: int, driver_latitude: float, drive
     """
     if not dispatch_id or not valid_ride_coordinate_pair(driver_latitude, driver_longitude):
         return
-    with db() as con:
+    with tracking_db() as con:
         dispatch = con.execute(
             """
             SELECT notifications.id, notifications.status, notifications.journey_phase,
@@ -19732,7 +19805,7 @@ def notify_ride_driver_proximity(dispatch_id: int, driver_latitude: float, drive
     # immediately stale "10 minutes away" push and record both milestones.
     threshold = 5 if eta_minutes <= 5 else 10
     timestamp_column = "driver_eta_5_notified_at" if threshold == 5 else "driver_eta_10_notified_at"
-    with db() as con:
+    with tracking_db() as con:
         if threshold == 5:
             claimed = con.execute(
                 """
@@ -19779,7 +19852,7 @@ def notify_driver_arrival_check(dispatch_id: int, driver_latitude: float, driver
     """
     if not dispatch_id or not valid_ride_coordinate_pair(driver_latitude, driver_longitude):
         return
-    with db() as con:
+    with tracking_db() as con:
         dispatch = con.execute(
             """
             SELECT notifications.id, notifications.status, notifications.journey_phase, notifications.driver_user_id,
@@ -19810,7 +19883,7 @@ def notify_driver_arrival_check(dispatch_id: int, driver_latitude: float, driver
     # can confirm an arrival.
     if eta_minutes <= 0 or eta_minutes > 1:
         return
-    with db() as con:
+    with tracking_db() as con:
         claimed = con.execute(
             """
             UPDATE ride_dispatch_notifications
@@ -32282,7 +32355,16 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             self.api_chat_message_info(parsed)
             return
         if parsed.path == "/api/chat/events":
-            self.api_chat_events(parsed)
+            slots = getattr(self.server, "chat_wait_slots", None)
+            if slots is None:
+                self.api_chat_events(parsed)
+            elif slots.acquire(blocking=False):
+                try:
+                    self.api_chat_events(parsed)
+                finally:
+                    slots.release()
+            else:
+                self.api_chat_events(parsed, allow_wait=False)
             return
         if parsed.path == "/api/chat/notification-avatar":
             self.api_chat_notification_avatar(parsed)
@@ -32853,7 +32935,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             form[key] = str(payload_text).strip()
         return form, files
 
-    def current_user(self) -> sqlite3.Row | None:
+    def current_user(self, *, tracking: bool = False) -> sqlite3.Row | None:
         tokens: list[str] = []
         header = self.headers.get("Cookie", "")
         # Browsers can retain both a legacy domain cookie and a newer host-only
@@ -32874,7 +32956,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return None
         authenticated_session_token = ""
         should_touch = False
-        with db() as con:
+        with (tracking_db() if tracking else db()) as con:
             idle_cutoff = f"-{SESSION_IDLE_TIMEOUT_DAYS} days"
             absolute_cutoff = f"-{SESSION_ABSOLUTE_TIMEOUT_DAYS} days"
             placeholders = ", ".join("?" for _ in tokens)
@@ -34591,7 +34673,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             }
         )
 
-    def api_chat_events(self, parsed: urllib.parse.ParseResult) -> None:
+    def api_chat_events(self, parsed: urllib.parse.ParseResult, *, allow_wait: bool = True) -> None:
         """Authenticated held request for near-real-time chat delivery.
 
         The existing HTTP server cannot safely accept WebSocket upgrades. This
@@ -34628,7 +34710,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 (conversation_id, current_user_id),
             ).fetchall()
 
-        deadline = time.monotonic() + wait_seconds
+        deadline = time.monotonic() + (wait_seconds if allow_wait else 0)
         messages: list[sqlite3.Row] = []
         receipts: list[dict[str, object]] = []
         typing: list[dict[str, object]] = []
@@ -47813,6 +47895,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 payload["myRating"] = ratings_by_notification.get(int(row_value(row, "dispatch_notification_id") or 0), 0)
                 rides.append(payload)
         for item in rides:
+            if item.get("dispatchStatus") == "COMPLETED" and item.get("type") == "CARPOOL_REQUEST":
+                # Incoming requests also carry role=RIDER on the driver's copy.
+                # Bind feedback to the authenticated viewer and the other participant.
+                item["reviewViewerId"] = user_id
             if item.get("dispatchStatus") == "IN_PROGRESS" or (
                 item.get("dispatchPhase") == "DROPOFF" and item.get("dispatchStatus") in {"EN_ROUTE", "ARRIVED"}
             ):
@@ -48030,6 +48116,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             driver_user_id = int(row_value(dispatch, "driver_user_id") or 0)
             rater_role = "RIDER" if user_id == rider_user_id else "DRIVER"
             rated_user_id = driver_user_id if rater_role == "RIDER" else rider_user_id
+            if not rated_user_id or rated_user_id == user_id or (
+                "reviewedUserId" in payload and payload["reviewedUserId"] != rated_user_id
+            ):
+                self.send_json({"ok": False, "error": "Check the other trip participant and try again."}, 409)
+                return
             try:
                 con.execute(
                     """
@@ -48199,7 +48290,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.send_json({"ok": True, "score": score, "summary": summary})
 
     def api_mobile_update_ride_driver_location(self) -> None:
-        user = self.current_user()
+        user = self.current_user(tracking=True)
         if not user:
             self.send_json({"ok": False, "login_required": True, "error": "Login is required to share driver location."}, 401)
             return
@@ -48223,7 +48314,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         captured_at = datetime.fromtimestamp(min(now, captured_ms / 1000), timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         user_id = int(row_value(user, "id") or 0)
-        with db() as con:
+        with tracking_db() as con:
             dispatch = con.execute(
                 """
                 SELECT notifications.id, notifications.status, notifications.journey_phase, notifications.driver_ride_post_id, notifications.request_ride_post_id
@@ -48278,6 +48369,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 ).fetchall()
                 if int(row_value(row, "id") or 0) > 0
             ]
+        credit_verified_driver_fix(self.client_ip())
         # Road ETA is only meaningful after the driver actively begins the
         # trip. This queues, at most, the 10- and 5-minute milestones for
         # the one pickup currently being approached.
@@ -48485,21 +48577,21 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if status != "IN_PROGRESS" and phase != "ONBOARD":
             label = ("Arrived at " if status == "ARRIVED" else "Heading to ") + ("destination" if phase == "DROPOFF" else "pickup")
         result = {"ok": True, "status": label}
-        if (row["driver"] or phase in ("DROPOFF", "ONBOARD")) and row["age"] is not None and 0 <= row["age"] <= 90:
+        if (row["driver"] or phase in ("DROPOFF", "ONBOARD")) and row["age"] is not None and 0 <= row["age"]:
             if row["driver_lat"] is not None and row["driver_lng"] is not None:
                 result["point"] = [round(float(row[key]), 3) for key in ("driver_lat", "driver_lng")]
                 result["age"] = row["age"]
         self.send_json(result, headers=headers)
 
     def api_mobile_ride_driver_location(self, parsed: urllib.parse.ParseResult) -> None:
-        user = self.current_user()
+        user = self.current_user(tracking=True)
         if not user:
             self.send_json({"ok": False, "login_required": True, "error": "Login is required to view driver location."}, 401)
             return
         query = urllib.parse.parse_qs(parsed.query)
         ride_public_id = clean_text_value((query.get("rideId") or query.get("ride_id") or [""])[0], 40)
         user_id = int(row_value(user, "id") or 0)
-        with db() as con:
+        with tracking_db() as con:
             dispatch = con.execute(
                 """
                 SELECT notifications.*, requests.user_id AS rider_user_id,

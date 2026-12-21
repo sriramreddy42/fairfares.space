@@ -31,7 +31,7 @@ const COUNTRY_NAMES: Record<string, string> = {
 };
 
 const LOCATION_COUNTRY_HINTS: Record<string, string[]> = {
-  IN: ["india", "hyderabad", "telangana", "mumbai", "delhi", "bengaluru", "bangalore", "chennai", "kolkata", "pune", "ahmedabad", "jaipur", "gurugram", "gurgaon", "noida"],
+  IN: ["india", "kamareddy", "nizamabad", "hyderabad", "telangana", "mumbai", "delhi", "bengaluru", "bangalore", "chennai", "kolkata", "pune", "ahmedabad", "jaipur", "gurugram", "gurgaon", "noida"],
   US: ["usa", "united states", "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware", "florida", "georgia", "illinois", "new jersey", "new york", "texas", "washington", "denver", "san francisco", "san diego", "san antonio", "chicago", "dallas", "seattle", "miami"],
   CA: ["canada", "toronto", "vancouver", "montreal", "calgary", "ottawa", "edmonton"],
 };

@@ -19,7 +19,10 @@ async function refresh(){
     if(!response.ok)throw Error();
     const trip=await response.json();
     title.textContent=trip.status;
-    info.textContent=trip.point?'Approximate position · '+trip.age+' seconds old at last check.':'No recent location shared.';
+    const delayed=trip.age>90;
+    const age=trip.age<60?trip.age+' seconds':Math.floor(trip.age/60)+' min';
+    info.textContent=trip.point?(delayed?'Last known approximate location':'Approximate location')+' · Updated '+age+' ago.':'No location shared yet.';
+    map.textContent=delayed?'Open last known location ↗':'Open approximate location ↗';
     info.textContent+=' Checking every 15 seconds.';
     if(trip.point){map.href='https://maps.google.com/?q='+trip.point.join(',');map.hidden=false}
   }catch{map.hidden=true;title.textContent='Reconnecting…';info.textContent='Checking for an update shortly.'}

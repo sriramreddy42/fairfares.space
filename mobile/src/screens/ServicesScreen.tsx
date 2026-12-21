@@ -1,3 +1,4 @@
+import { useLanguage } from "../i18n";
 import React, { useEffect, useMemo, useState } from "react";
 import * as WebBrowser from "expo-web-browser";
 import {
@@ -105,6 +106,8 @@ export function ServicesScreen({
   editBookingAction = "manage",
   onEditBookingOpened,
 }: Props) {
+  const { t } = useLanguage();
+  const isLight = isLightAppearance(useColorScheme());
   const layout = useResponsiveLayout();
   const [bookings, setBookings] = useState<RentalServiceBooking[]>([]);
   const [view, setView] = useState<ServicesView>("grid");
@@ -509,7 +512,8 @@ export function ServicesScreen({
                 <Text style={styles.backButtonText}>‹ Services</Text>
               </TouchableOpacity>
               <Text style={styles.eyebrow}>Services</Text>
-              <Text style={styles.title}>Rental Cars</Text>
+              <Text style={styles.title}>{t("carRental")}</Text>
+              <Text style={[styles.subtitle, { color: isLight ? "#B91C1C" : "#FF7474" }]}>{t("rentalIndiaNotice")}</Text>
               <Text style={styles.subtitle}>Select a booking, then manage changes, cancellation, invoice, or trip details.</Text>
             </View>
 

@@ -11,7 +11,7 @@ export function RiderFeedback({ rows, userId, onRated }: {
 }) {
   const { language } = useLanguage();
   const te = language === "te";
-  const ride = recentRiderTrip(rows);
+  const ride = recentRiderTrip(rows, userId);
   const key = userId && ride ? `ride-feedback:${userId}:${ride.id}` : "";
   const [visibleKey, show] = useState("");
   const [score, select] = useState(0);
@@ -38,7 +38,7 @@ export function RiderFeedback({ rows, userId, onRated }: {
     if (!score || busy || !ride) return;
     setBusy(true);
     try {
-      await rateCompletedRide(ride.id, score, comment.trim(), [], publish);
+      await rateCompletedRide(ride.id, score, comment.trim(), [], publish, ride.ownerUserId);
       dismiss();
       onRated(ride.id, score);
     } catch {
@@ -52,8 +52,8 @@ export function RiderFeedback({ rows, userId, onRated }: {
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 20 }}>
       <View style={{ backgroundColor: "#192420", borderRadius: 22, padding: 20, gap: 12, alignItems: "center" }}>
         <Text style={{ color: "#75e0b3", fontWeight: "700" }}>{te ? "ప్రయాణం పూర్తయింది" : "Trip completed"}</Text>
-        <Text style={{ color: "white", fontSize: 21, fontWeight: "700", textAlign: "center" }}>{te ? "మీ ప్రయాణం ఎలా ఉంది?" : "How was your ride?"}</Text>
-        <Text style={{ color: "#dae5df", textAlign: "center" }}>{ride.acceptedDriverName || ride.ownerName}{"\n"}{ride.origin} → {ride.destination}</Text>
+        <Text style={{ color: "white", fontSize: 21, fontWeight: "700", textAlign: "center" }}>{te ? "మీ డ్రైవర్‌కు రేటింగ్ ఇవ్వండి" : "Rate your driver"}</Text>
+        <Text style={{ color: "#dae5df", textAlign: "center" }}>{ride.acceptedDriverName}{"\n"}{ride.origin} → {ride.destination}</Text>
         <View style={{ flexDirection: "row" }}>{[1,2,3,4,5].map(n =>
           <TouchableOpacity key={n} accessibilityRole="button" accessibilityState={{ selected: n === score }} accessibilityLabel={te ? `5లో ${n}` : `${n} out of 5`} disabled={busy} onPress={() => select(n)} style={{ width: 44, minHeight: 44 }}>
             <Text style={{ color: n <= score ? "#ffce60" : "#9eaba6", fontSize: 34, textAlign: "center" }}>{n <= score ? "★" : "☆"}</Text>

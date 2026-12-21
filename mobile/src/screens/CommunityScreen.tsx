@@ -1,3 +1,4 @@
+import { riderMapRoute } from "../utils/riderMap";
 import { RiderFeedback } from "../components/RiderFeedback";
 import { TripSafety } from "../components/TripSafety";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
@@ -21,7 +22,7 @@ import {
   updateCommunityAnswer, updateCommunityPost, updateCommunityPostStatus, updateMobileProfile, uploadCommunityVideo, respondToRideDispatch, updateRideDriverLocation, getRidePickupSequence, getRidePickupContact,
 } from "../api/client";
 import type { ChatLinkPreview, FairFaresContact, RidePickupSequenceItem } from "../api/client";
-import { BootstrapPayload, Car, Community, CommunityAnswer, CommunityPost, FairFaresUser, HousingActivityPost, HousingPost, RentalServiceBooking, RidePost } from "../types";
+import { BootstrapPayload, Community, CommunityAnswer, CommunityPost, FairFaresUser, HousingActivityPost, HousingPost, RentalServiceBooking, RidePost } from "../types";
 import { UserAvatar } from "../components/UserAvatar";
 import { EmbeddedRideMap } from "../components/RideMap";
 import { appAssets } from "../assets";
@@ -45,7 +46,6 @@ import { useLanguage } from "../i18n";
 type Props = {
   user: FairFaresUser | null;
   city: string;
-  cars: Car[];
   testimonials?: BootstrapPayload["testimonials"];
   onRequireLogin: () => void;
   onRequireSignup: () => void;
@@ -70,11 +70,6 @@ type Props = {
 };
 
 const categories = ["ALL", "GENERAL", "NEED_ROOMMATE", "NEED_PLACE", "HAVE_PLACE", "CARPOOL_RIDE"] as const;
-const popularTopics = [
-  { value: "HOUSING", image: require("../../assets/ask-topic-housing.png"), title: "Housing", subtitle: "Ask or share", color: "#d8edff" },
-  { value: "RIDES", image: require("../../assets/ask-topic-carpool.png"), title: "Carpool", subtitle: "Find or offer", color: "#d9ffe7" },
-  { value: "RENTALS", image: require("../../assets/ask-topic-rental.png"), title: "Car Rental", subtitle: "Find a car", color: "#ffeadb" },
-] as const;
 const communityHeroPoster = require("../../assets/ask-community-logo-transparent.png");
 const mintGreenCarOutline = require("../../assets/mint-green-car-outline.png");
 const mutualFriendsDiscoveryArtwork = require("../../assets/discover-mutual-friends-map.png");
@@ -212,22 +207,6 @@ function emptyCommunityPostForm() {
   };
 }
 
-function postFieldExamples(category: CommunityPost["category"], language: "en" | "te") {
-  const isTelugu = language === "te";
-  switch (category) {
-    case "NEED_PLACE":
-      return isTelugu ? { title: "దగ్గర్లో రూమ్ కావాలి", body: "మీకు కావాల్సిన ఏరియా, ఎప్పటి నుంచి కావాలి, బడ్జెట్, ఇంకా మీ అవసరాలు రాయండి." } : { title: "Looking for a room near downtown", body: "Include your preferred area, move-in date, budget, and what you are looking for." };
-    case "NEED_ROOMMATE":
-      return isTelugu ? { title: "ఆగస్టు నుంచి రూమ్‌మేట్ కావాలి", body: "ఏరియా, బడ్జెట్, ఎప్పటి నుంచి, మీకు కావాల్సిన రూమ్‌మేట్ గురించి రాయండి." } : { title: "Looking for a roommate from August", body: "Share the area, budget, move-in date, and the kind of roommate you hope to find." };
-    case "HAVE_PLACE":
-      return isTelugu ? { title: "కాలేజ్ దగ్గర ప్రైవేట్ రూమ్ ఉంది", body: "ఏరియా, నెల అద్దె, ఎప్పటి నుంచి అందుబాటులో ఉంది, రూమ్ రకం, ఎవరికి సరిపోతుందో రాయండి." } : { title: "Private room available near campus", body: "Include the area, monthly rent, available date, room type, and who it would suit." };
-    case "CARPOOL_RIDE":
-      return isTelugu ? { title: "Aurora నుంచి Denverకి రైడ్ కావాలి", body: "ఎక్కడి నుంచి వెళ్తున్నారు, ఎక్కడికి వెళ్తున్నారు, ఎప్పుడు వెళ్లాలో రాయండి." } : { title: "Ride needed from Aurora to Denver", body: "Include where you are leaving from, where you are going, and when you need to travel." };
-    default:
-      return isTelugu ? { title: "దగ్గర్లో మంచి సలహాలు కావాలి", body: "మీ ప్రశ్న వివరంగా రాయండి. అప్పుడు ఉపయోగపడే సమాధానాలు వస్తాయి." } : { title: "Looking for local recommendations", body: "Explain your question and include the details people need to give you a useful answer." };
-  }
-}
-
 type CommunityFeedSnapshot = {
   posts: CommunityPost[];
   nationalPosts: CommunityPost[];
@@ -244,7 +223,6 @@ type CommunityFeedRow =
   | { key: string; kind: "national-heading" }
   | { key: string; kind: "national-more" }
   | { key: string; kind: "testimonial" }
-  | { key: string; kind: "rental" }
   | { key: string; kind: "empty" };
 
 type CommunityActionNotice = {
@@ -574,18 +552,6 @@ function communityFeedSnapshotKey(userId: number, city: string, category: string
 
 function absoluteUrl(value: string) {
   return absoluteAssetUrl(value);
-}
-
-function monthlyRentalRange(price: number | string) {
-  const daily = Math.round(Number(price || 0));
-  const dailyLow = Math.max(25, daily - 5);
-  const dailyHigh = Math.max(dailyLow, daily + 5);
-  const discountedDailyLow = Math.max(1, Math.round(dailyLow * 0.7));
-  const discountedDailyHigh = Math.max(discountedDailyLow, Math.round(dailyHigh * 0.7));
-  return {
-    dailyLow: discountedDailyLow,
-    dailyHigh: discountedDailyHigh,
-  };
 }
 
 function relativeTime(value: string) {
@@ -954,7 +920,7 @@ function SharedLinkCard({ url }: { url: string }) {
   );
 }
 
-export function CommunityScreen({ user, city, cars, testimonials = [], onRequireLogin, onRequireSignup, onRequestGuestNotifications, onOpenHousing, onOpenRides, onOpenRentalCars, onOpenRentalBooking, onOpenGas, gasPriceRefreshKey = 0, onOpenCommunity, onOpenUserChat, onProfileUpdated, onBottomTabsHiddenChange, onBottomTabsCompactChange, bottomTabsCompact = false, appearance, initialPostId = "", onInitialPostOpened, initialHousingMatchRequest, onInitialHousingMatchOpened }: Props) {
+export function CommunityScreen({ user, city, testimonials = [], onRequireLogin, onRequireSignup, onRequestGuestNotifications, onOpenHousing, onOpenRides, onOpenRentalCars, onOpenRentalBooking, onOpenGas, gasPriceRefreshKey = 0, onOpenCommunity, onOpenUserChat, onProfileUpdated, onBottomTabsHiddenChange, onBottomTabsCompactChange, bottomTabsCompact = false, appearance, initialPostId = "", onInitialPostOpened, initialHousingMatchRequest, onInitialHousingMatchOpened }: Props) {
   const { language, setLanguage, t } = useLanguage();
   const tr = (en: string, te: string) => language === "te" ? te : en;
   const layout = useResponsiveLayout();
@@ -964,7 +930,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   // labels to the available device width rather than truncating the last tab.
   // Match the familiar Uber-style category rail: generous icon/label pairs
   // that scroll horizontally instead of compressing every title to fit.
-  const topicIconSize = viewportWidth < 380 ? 28 : 32;
+  const topicIconSize = viewportWidth < 380 ? 32 : 36;
   const topicLabelSize = viewportWidth < 380 ? 14 : 16;
   const safeAreaInsets = useSafeAreaInsets();
   const notificationDockMotion = useRef(new Animated.Value(bottomTabsCompact ? 1 : 0)).current;
@@ -1087,7 +1053,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const [locationResolving, setLocationResolving] = useState(false);
   const [lowestGasPrice, setLowestGasPrice] = useState<number | null>(null);
   const [gasPreviewCoordinates, setGasPreviewCoordinates] = useState<{ latitude: number; longitude: number } | null>(null);
-  const [category, setCategory] = useState<string>("ALL");
+  const category: string = "ALL";
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const [selectedGroup, setSelectedGroup] = useState("");
@@ -1224,9 +1190,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     return () => subscription.remove();
   }, []);
   const lastFeedScrollOffset = useRef(0);
-  const pullReveal = useRef(new Animated.Value(0)).current;
-  const askPullAnimation = useRef<Animated.CompositeAnimation | null>(null);
-
   const heroEntrance = useRef(new Animated.Value(0)).current;
   const gasIconScale = useRef(new Animated.Value(1)).current;
   const gasIconShake = useRef(new Animated.Value(0)).current;
@@ -1271,7 +1234,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     setHousingMoveMonth("");
   }, [listingCity, housingCurrentCity, form.category]);
   const [postValidation, setPostValidation] = useState<{ title?: string; body?: string }>({});
-  const fieldExamples = postFieldExamples(form.category, language);
   const composerLinkPreviewUrl = useMemo(() => communityLinkPreviewUrl(form.linkUrl, form.body), [form.linkUrl, form.body]);
   const composerLinkIsFromField = Boolean(form.linkUrl.trim());
   const [publishing, setPublishing] = useState(false);
@@ -1330,11 +1292,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   const manualFeedCity = useRef(false);
   const feedCityStorageKey = `fairfares.ask.feed-city.${Number(user?.id || 0) || "guest"}`;
   useEffect(() => { if (!detail) setPhotoViewer(null); }, [detail]);
-  const lowestRental = useMemo(() => cars.reduce<Car | null>((lowest, car) => {
-    const price = Number(car.daily_price);
-    if (!Number.isFinite(price) || price <= 0 || !car.image_url) return lowest;
-    return !lowest || price < Number(lowest.daily_price) ? car : lowest;
-  }, null), [cars]);
   const communityReviews = useMemo(() => {
     const usable = testimonials.filter((item) => Number(item.rating || 0) >= 4 && String(item.message || "").trim().length > 0);
     return usable.length ? usable.slice(0, 8) : [communityReviewFallback];
@@ -1920,58 +1877,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     const timer = setTimeout(() => setDeferHousingMatchPill(false), 10_000);
     return () => clearTimeout(timer);
   }, [actionNotice?.id, housingMatches.length, housingMatchesOpen]);
-
-  const finishAskPull = useCallback(() => {
-    // Hold only at full reveal, regardless of where the finger lifted.
-    askPullAnimation.current?.stop();
-    const animation = Animated.sequence([
-      Animated.timing(pullReveal, {
-        toValue: 1,
-        duration: 160,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.delay(3000),
-      Animated.timing(pullReveal, {
-        toValue: 0,
-        duration: 240,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]);
-    askPullAnimation.current = animation;
-    animation.start(() => {
-      if (askPullAnimation.current === animation) askPullAnimation.current = null;
-    });
-  }, [pullReveal]);
-
-  const askPullResponder = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponderCapture: (_event, gesture) => lastFeedScrollOffset.current <= 0
-      && gesture.dy > 9 && Math.abs(gesture.dy) > Math.abs(gesture.dx) * 1.25,
-    onPanResponderGrant: () => {
-      askPullAnimation.current?.stop();
-      pullReveal.stopAnimation();
-    },
-    onPanResponderMove: (_event, gesture) => {
-      pullReveal.setValue(Math.max(0, Math.min(1, gesture.dy / 110)));
-    },
-    onPanResponderRelease: finishAskPull,
-    onPanResponderTerminate: finishAskPull,
-    onPanResponderTerminationRequest: () => true,
-  }), [finishAskPull, pullReveal]);
-
-  useEffect(() => {
-    const subscription = AppState.addEventListener("change", state => {
-      if (state !== "active") {
-        askPullAnimation.current?.stop();
-        pullReveal.setValue(0);
-      }
-    });
-    return () => {
-      subscription.remove();
-      askPullAnimation.current?.stop();
-    };
-  }, [pullReveal]);
 
   const handleFeedScroll = useCallback((offset: number) => {
     const currentOffset = Math.max(0, offset);
@@ -3618,28 +3523,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     );
   };
 
-  const renderLowestRental = () => lowestRental ? (
-    <TouchableOpacity
-      key={`rental-${lowestRental.id}`}
-      style={styles.rentalFeatureCard}
-      activeOpacity={0.9}
-      onPress={onOpenRentalCars}
-      accessibilityRole="button"
-      accessibilityLabel={language === "te" ? `${lowestRental.name}. నెలవారీ తగ్గింపుతో రోజుకు ${monthlyRentalRange(lowestRental.daily_price).dailyLow} నుంచి ${monthlyRentalRange(lowestRental.daily_price).dailyHigh} డాలర్లు. అద్దె కార్లు చూడండి` : `Lowest-priced monthly rental car, ${lowestRental.name}, ${monthlyRentalRange(lowestRental.daily_price).dailyLow} to ${monthlyRentalRange(lowestRental.daily_price).dailyHigh} dollars per day after the monthly discount. View rental cars`}
-    >
-      <Image source={{ uri: absoluteUrl(lowestRental.image_url) }} style={styles.rentalFeatureImage} resizeMode="cover" />
-      <View style={styles.rentalFeatureContent}>
-        <View style={styles.rentalFeatureTopline}><Text style={styles.rentalFeatureEyebrow}>{tr("LOWEST CAR RENTAL", "తక్కువ ధరలో కారు")}</Text><Text style={styles.rentalFeatureBadge}>{tr("CAR RENTAL", "అద్దె కారు")}</Text></View>
-        <Text style={styles.rentalFeatureTitle} numberOfLines={1}>{lowestRental.name || `${lowestRental.brand} ${lowestRental.model}`}</Text>
-        <Text style={styles.rentalFeatureLocation} numberOfLines={1}>{lowestRental.location || tr("Available in the USA", "అమెరికాలో అందుబాటులో ఉంది")}</Text>
-        <View style={styles.rentalFeatureBottom}>
-          <View style={styles.rentalFeaturePricing}><Text style={styles.rentalFeaturePrice}>${monthlyRentalRange(lowestRental.daily_price).dailyLow}–${monthlyRentalRange(lowestRental.daily_price).dailyHigh}<Text style={styles.rentalFeaturePerDay}>{tr(" / day", " / రోజు")}</Text></Text><Text style={styles.rentalFeatureDiscountedDaily}>{tr("30% monthly-rate discount applied", "నెలవారీ అద్దెపై 30% తగ్గింపు వర్తించింది")}</Text></View>
-          <View style={styles.rentalFeatureAction}><Text style={styles.rentalFeatureActionText}>{tr("View rental", "వివరాలు చూడండి")}</Text><Text style={styles.rentalFeatureArrow}>›</Text></View>
-        </View>
-      </View>
-    </TouchableOpacity>
-  ) : null;
-
   const renderCommunityReview = () => <CommunityReviewCard reviews={communityReviews} city={city} isLight={isLight} />;
 
   const renderLocalMore = () => {
@@ -3677,16 +3560,14 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       rows.push({ key: "community-testimonial", kind: "testimonial" });
     }
     if (!selectedGroup) {
-      nationalPosts.forEach((post, index) => {
+      nationalPosts.forEach((post) => {
         rows.push({ key: `national-${post.id}`, kind: "post", post });
-        if (index === 2 && lowestRental) rows.push({ key: "lowest-rental", kind: "rental" });
       });
-      if (nationalPosts.length < 3 && lowestRental) rows.push({ key: "lowest-rental", kind: "rental" });
       if (nationalHasMore) rows.push({ key: "national-more", kind: "national-more" });
     }
     if (!posts.length && !nationalPosts.length) rows.push({ key: "feed-empty", kind: "empty" });
     return rows;
-  }, [category, communityInsertIndex, localHasMore, lowestRental, nationalHasMore, nationalPosts, posts, selectedGroup]);
+  }, [category, communityInsertIndex, localHasMore, nationalHasMore, nationalPosts, posts, selectedGroup]);
 
   // The detail sheet is intentionally stateful, but opening a comment must not
   // replace FlatList's render callback. On iOS that made every visible card
@@ -3697,7 +3578,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     renderCommunityReview: () => React.ReactElement;
     renderLocalMore: () => React.ReactElement;
     renderNationalMore: () => React.ReactElement;
-    renderLowestRental: () => React.ReactElement | null;
     groupSuggestionCity: string;
     acrossCountryName: string;
   } | null>(null);
@@ -3707,7 +3587,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     renderCommunityReview,
     renderLocalMore,
     renderNationalMore,
-    renderLowestRental,
     groupSuggestionCity,
     acrossCountryName,
   };
@@ -3722,7 +3601,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     if (item.kind === "national-more") return context.renderNationalMore();
     if (item.kind === "national-heading") return <View style={styles.nationalSectionHead}><View><Text style={styles.nationalEyebrow}>DISCOVER MORE</Text><Text style={styles.nationalTitle}>Across {context.acrossCountryName === "India" ? "India" : "the USA"}</Text><Text style={styles.nationalBody}>Active public posts from FairFares communities nationwide.</Text></View><Text style={styles.nationalIcon}>{context.acrossCountryName === "India" ? "🇮🇳" : "🇺🇸"}</Text></View>;
     if (item.kind === "testimonial") return context.renderCommunityReview();
-    if (item.kind === "rental") return context.renderLowestRental();
     return <Text style={styles.feedEndNote}>{t("firstPostNear", { city: context.groupSuggestionCity.split(",", 1)[0] || t("yourCity") })}</Text>;
   }, []);
 
@@ -3848,8 +3726,9 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
   // Do not let a previous simulator/device location in another city turn this
   // compact pickup map into a world map. A real on-trip driver may be away
   // from the rider, but never thousands of miles from their confirmed route.
-  const activeRideLiveDriverIsRelevant = Boolean(activeRideLiveDriverPoint && activeRideDriverStart
-    && rideMapDistanceMiles(activeRideLiveDriverPoint, activeRideDriverStart) <= Math.max(250, activeRidePickup ? rideMapDistanceMiles(activeRidePickup, activeRideDriverStart) + 50 : 0));
+  const routeAnchor = activeRideDriverStart ?? activeRidePickup;
+  const activeRideLiveDriverIsRelevant = Boolean(activeRideLiveDriverPoint && routeAnchor
+    && rideMapDistanceMiles(activeRideLiveDriverPoint, routeAnchor) <= Math.max(250, activeRidePickup ? rideMapDistanceMiles(activeRidePickup, routeAnchor) + 50 : 0));
   const hasActiveRideDriverLocation = Boolean(activeRideLiveDriverPoint && activeRideLiveDriverIsRelevant);
   const activeDriverLocationFresh = hasActiveRideDriverLocation && Number(activeRideMapDriverLocation?.ageSeconds ?? Infinity) <= 90;
   // A rider's point is always their agreed pickup point — never their moving
@@ -3971,18 +3850,21 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     const frame = requestAnimationFrame(() => activeRideJourneyRef.current?.scrollTo({ x: 0, animated: true }));
     return () => cancelAnimationFrame(frame);
   }, [activeRideJourneyKey]);
-  const activeRideMapOrigin = hasActiveRideDriverLocation ? activeRideLiveDriverPoint
-    : activeAskRideIsDriver ? activeRideDriverStart : null;
-  // Driver view: current driver position → each agreed pickup → offered trip
-  // destination. Rider view: driver position → that rider's fixed pickup.
+  const riderRoute = activeAskRideIsDriver ? null : riderMapRoute(
+    liveTrip, activeRideIsDropoff, activeRidePickup,
+    rideMapPoint(activeAskRide?.originLat, activeAskRide?.originLng),
+    activeRideDriverStart, hasActiveRideDriverLocation ? activeRideLiveDriverPoint : null
+  );
+  const activeRideMapOrigin = activeAskRideIsDriver
+    ? (hasActiveRideDriverLocation ? activeRideLiveDriverPoint : activeRideDriverStart)
+    : riderRoute?.origin;
+  const mapOriginLabel = hasActiveRideDriverLocation
+    ? activeDriverLocationFresh ? tr("Driver", "డ్రైవర్") : tr("Last driver location", "డ్రైవర్ చివరి స్థానం")
+    : riderRoute?.kind === "pickup" ? tr("Your pickup", "మీ పికప్") : tr("Driver start", "డ్రైవర్ ప్రారంభ స్థలం");
   const activeRideMapDestination = activeAskRideIsDriver
     ? activeRideRemainingStops[activeRideRemainingStops.length - 1] || activeRidePickup
     : activeRidePickup;
-  const activeRideCanRenderMap = Boolean(
-    activeRideMapOrigin
-    && activeRideMapDestination
-    && (activeAskRideIsDriver || hasActiveRideDriverLocation)
-  );
+  const activeRideCanRenderMap = Boolean(activeRideMapOrigin && activeRideMapDestination);
   const activeRidePickupWaypoints = useMemo(() => {
     if (!activeAskRideIsDriver) return [];
     const stops = activeRideRemainingStops.slice(0, -1);
@@ -4018,8 +3900,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
     return () => clearInterval(timer);
   }, [activeRideMapStatusKey, activeRideMapStatusItems.length]);
   const activeRideMapStatus = activeRideMapStatusItems[activeRideMapStatusIndex % activeRideMapStatusItems.length] || activeRideStatusText;
-  const activeRideShowingEta = Boolean((activeRideEtaLabel && activeRideMapStatus === travelStatus)
-    || ["ARRIVED", "CANCELLED", "RIDER_CANCELLED"].includes(activeRideStatus));
   const activeRideRouteLabel = activeAskRide
     ? `${shortRideLocation(activeAskRide.origin || "Pickup")} → ${shortRideLocation(activeAskRide.destination || "Destination")}`
     : "";
@@ -4057,11 +3937,10 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       void Linking.openURL(url).catch(() => onOpenRides("activity", activeAskRide?.id));
       return;
     }
-    // Do not send a rider to the driver's historic route-start coordinate.
-    // Omitting origin makes Maps use the rider's current device location while
-    // the destination remains the live driver point (or their agreed pickup
-    // if sharing has not started yet).
-    const destination = hasActiveRideDriverLocation ? activeRideLiveDriverPoint || activeRideMapDestination : activeRideMapDestination;
+    // After boarding, route to the rider's destination even when the
+    // driver's phone is reporting from inside the same vehicle.
+    const destination = !activeRideIsDropoff && activeRideStatus === "EN_ROUTE" && activeDriverLocationFresh
+      ? activeRideLiveDriverPoint || activeRideMapDestination : activeRideMapDestination;
     const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(pointText(destination))}&travelmode=driving`;
     void Linking.openURL(url).catch(() => onOpenRides("activity", activeAskRide?.id));
   };
@@ -4274,7 +4153,6 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       removeClippedSubviews={Platform.OS === "android"}
       onViewableItemsChanged={onFeedViewableItemsChanged}
       viewabilityConfig={feedVideoViewabilityConfig}
-      {...askPullResponder.panHandlers}
       contentContainerStyle={[styles.content, isLight && styles.contentLight, { maxWidth: layout.contentMaxWidth, paddingTop: safeAreaInsets.top + 12, paddingBottom: layout.navClearance }]}
       bounces={false}
       alwaysBounceVertical={false}
@@ -4283,19 +4161,11 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
       refreshControl={<RefreshControl refreshing={refreshing} tintColor={theme.colors.brand} progressViewOffset={Platform.OS === "android" ? safeAreaInsets.top + 92 : 0} onRefresh={() => { setRefreshing(true); setActionNoticeRefreshKey((current) => current + 1); void load(true); }} />}
       ListHeaderComponent={<>
       <View style={styles.heroPosterFrame} accessibilityLabel="Ask Community">
-        <Animated.View style={[styles.askPullTrack, {
-          transform: [{ translateY: pullReveal.interpolate({ inputRange: [0, 1], outputRange: [-78, 0] }) }],
+        <Animated.View style={[styles.askLogoSlot, {
+          opacity: heroEntrance.interpolate({ inputRange: [0, 0.45, 1], outputRange: [0.25, 0.9, 1] }),
+          transform: [{ translateY: heroEntrance.interpolate({ inputRange: [0, 1], outputRange: [64, 0] }) }],
         }]}>
-          <View style={styles.pullRentalPromo} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            <Text style={[styles.pullRentalPromoScript, language === "te" && styles.rentalPromoTeluguLead]} numberOfLines={1} adjustsFontSizeToFit>{t("rentalPromoLead")}</Text>
-            <Text style={[styles.pullRentalPromoOffer, language === "te" && styles.rentalPromoTeluguEnd]} numberOfLines={1} adjustsFontSizeToFit>{t("rentalPromoEnd")}</Text>
-          </View>
-          <Animated.View style={[styles.askLogoSlot, {
-            opacity: heroEntrance.interpolate({ inputRange: [0, 0.45, 1], outputRange: [0.25, 0.9, 1] }),
-            transform: [{ translateY: heroEntrance.interpolate({ inputRange: [0, 1], outputRange: [64, 0] }) }],
-          }]}>
-            <Image source={communityHeroPoster} style={styles.heroPoster} resizeMode="contain" />
-          </Animated.View>
+          <Image source={communityHeroPoster} style={styles.heroPoster} resizeMode="contain" />
         </Animated.View>
       </View>
       <View style={[styles.quickComposer, isLight && styles.quickComposerLight]}>
@@ -4303,19 +4173,43 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
         <TactilePressable style={[styles.composerPrompt, isLight && styles.composerPromptLight]} onPress={openComposer} accessibilityRole="button" accessibilityLabel={t("writeSomething")}><Text style={[styles.composerPromptText, isLight && styles.textSecondaryLight]}>{t("writeSomething")}</Text></TactilePressable>
         <TactilePressable style={styles.composerAsk} onPress={openComposer} pressScale={0.94} accessibilityRole="button" accessibilityLabel={t("ask")}><Text style={styles.composerAskText}>＋ {t("ask")}</Text></TactilePressable>
       </View>
-      <View style={styles.popularTopicsSection}><View style={styles.sectionRow}><Text style={[styles.sectionTitle, isLight && styles.textPrimaryLight]}>{t("popularTopics")}</Text><TouchableOpacity onPress={() => { setSelectedGroup(""); setCategory("ALL"); }}><Text style={styles.manageLink}>{t("viewAll")}  ›</Text></TouchableOpacity></View><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.topicGrid, styles.topicGridOffset]}>{popularTopics.map((item) => { const topicTitle = item.value === "HOUSING" ? t("housing") : item.value === "RIDES" ? t("carpool") : t("carRental"); const topicSubtitle = item.value === "HOUSING" ? t("askOrShare") : item.value === "RIDES" ? t("findOrOffer") : t("findCar"); return <TactilePressable accessibilityRole="button" accessibilityLabel={`${topicTitle}. ${topicSubtitle}`} key={item.value} pressScale={0.94} style={[styles.topicCard, styles.topicCardHorizontal, isLight && styles.topicCardLight, !isLight && styles.topicCardDark, category === item.value && styles.topicSelected]} onPress={() => { if (item.value === "HOUSING") { onOpenHousing(); return; } if (item.value === "RIDES") { onOpenRides(); return; } if (item.value === "RENTALS") { onOpenRentalCars(); return; } }}><View style={[styles.topicInlineLabel, styles.topicInlineLabelHorizontal]}><Text style={[styles.topicInlineIcon, styles.topicInlineIconHorizontal, { fontSize: topicIconSize, lineHeight: topicIconSize + 4 }]}>{item.value === "HOUSING" ? "🏠" : item.value === "RIDES" ? "🚙" : "🚕"}</Text><Text style={[styles.topicTitle, styles.topicTitleHorizontal, { fontSize: topicLabelSize }, category === item.value && styles.topicTitleSelected]} numberOfLines={1}>{topicTitle}</Text></View></TactilePressable>; })}</ScrollView></View>
+      <View style={styles.topicGrid}>
+        {([
+          { key: "housing", hint: "askOrShare", icon: require("../../assets/ask-topics/fairfares-housing.png"), open: () => onOpenHousing() },
+          { key: "carpool", hint: "findOrOffer", icon: require("../../assets/ask-topics/fairfares-carpool.png"), open: () => onOpenRides() },
+          { key: "carRental", hint: "findCar", icon: require("../../assets/ask-topics/fairfares-car-rental.png"), open: onOpenRentalCars },
+        ] as const).map(({ key, hint, icon, open }) => (
+          <TactilePressable key={key} accessibilityRole="button"
+            accessibilityLabel={`${t(key)}. ${t(hint)}`}
+            pressScale={0.94} style={[styles.topicCard, styles.topicCardHorizontal, isLight ? styles.topicCardLight : styles.topicCardDark]}
+            onPress={open}>
+            <View style={[styles.topicInlineLabel, styles.topicInlineLabelHorizontal]}>
+              <Image source={icon} style={{ width: topicIconSize, height: topicIconSize }} resizeMode="contain" accessible={false} />
+              <Text style={[styles.topicTitle, styles.topicTitleHorizontal, { fontSize: topicLabelSize }]} numberOfLines={1} adjustsFontSizeToFit>{t(key)}</Text>
+            </View>
+          </TactilePressable>
+        ))}
+      </View>
       <View style={[styles.feedControls, styles.feedControlsCompact, isLight && styles.feedControlsLight]}><TouchableOpacity style={[styles.feedLocationButton, styles.feedLocationButtonCompact]} onPress={() => { setCityDraft(groupSuggestionCity); setCityPickerOpen(true); }} accessibilityRole="button" accessibilityLabel={groupSuggestionCity ? t("changeFeedCity", { city: groupSuggestionCity }) : t("useCurrentLocation")}><View><Text style={[styles.relevanceTitle, styles.relevanceTitleCompact, isLight && styles.textPrimaryLight]}>{groupSuggestionCity ? groupSuggestionCity.split(",", 1)[0] : t("chooseLocation")} <Text style={styles.cityChevron}>⌄</Text></Text><Text style={[styles.relevanceSubtitle, isLight && styles.textSecondaryLight]}>{category !== "ALL" ? categoryLabels[category] : locationResolving && !groupSuggestionCity ? t("findingCurrentCity") : groupSuggestionCity ? t("localPosts") : t("useCurrentLocation")}</Text></View></TouchableOpacity><TouchableOpacity style={[styles.languageQuickToggle, isLight && styles.languageQuickToggleLight]} onPress={() => setLanguage(language === "en" ? "te" : "en")} accessibilityRole="button" accessibilityLabel={language === "en" ? t("switchToTelugu") : t("switchToEnglish")}><Text style={styles.languageQuickToggleText}>{language === "en" ? "తె" : "EN"}</Text></TouchableOpacity></View>
       {activeAskRide ? <View style={styles.activeRideAskCompact} accessibilityLabel={`Active trip. ${activeRideStatusText}`}>
         {liveTrip && <TripSafety rideId={activeAskRide.id} />}
         {activeRideCanRenderMap ? <View style={styles.activeRideAskMapShell}><TouchableOpacity style={styles.activeRideAskMap} onPress={openActiveRideMap} activeOpacity={0.9} accessibilityRole="button" accessibilityLabel={tr("Open route in Maps", "మ్యాప్‌లో దారి చూడండి")}>
-          <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${activeAskRide.dispatchPhase}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={activeRideMapOrigin!} destination={activeRideMapDestination!} originLabel={activeAskRideIsDriver ? tr("Driver", "డ్రైవర్") : hasActiveRideDriverLocation ? tr("Driver", "డ్రైవర్") : tr("Driver start", "డ్రైవర్ ప్రారంభ స్థలం")} destinationLabel={activeAskRideIsDriver ? tr("Route destination", "గమ్యం") : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")} waypoints={activeRidePickupWaypoints} tight interactive={false} />
+          <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${activeAskRide.dispatchPhase}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={activeRideMapOrigin!} destination={activeRideMapDestination!} preview={Boolean(riderRoute && riderRoute.kind !== "driver")} originLabel={mapOriginLabel} destinationLabel={activeAskRideIsDriver ? tr("Route destination", "గమ్యం") : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")} waypoints={activeRidePickupWaypoints} tight interactive={false} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,.72)", "rgba(0,0,0,.20)", "rgba(0,0,0,0)"]} style={styles.activeRideAskMapTopFade} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,.18)", "rgba(0,0,0,.78)"]} style={styles.activeRideAskMapBottomFade} />
-          <View pointerEvents="none" style={[styles.activeRideAskMapStatus, activeRideShowingEta && styles.activeRideAskMapStatusEta, activeRideStatus === "ARRIVED" && styles.activeRideAskMapStatusArrived, activeAskRideIsDriver && styles.driverMapStatus]}><Text style={[styles.activeRideAskMapStatusText, activeRideShowingEta && styles.activeRideAskMapStatusEtaText, activeRideStatus === "ARRIVED" && styles.activeRideAskMapStatusArrivedText]}>{activeRideMapStatus}</Text></View>
+          <View pointerEvents="none" style={styles.activeRideMapHeader}>
+            <View style={styles.activeRideAskMapStatus}>
+              <Text style={styles.activeRideAskMapStatusText} numberOfLines={2}>{activeRideMapStatus}</Text>
+            </View>
+            <View style={styles.activeRideAskMapOpen}>
+              <Text style={styles.activeRideAskOpenMaps} numberOfLines={1} adjustsFontSizeToFit>{tr("Open route map ↗", "మ్యాప్ తెరవండి ↗")}</Text>
+            </View>
+          </View>
           {activeRideStatus === "ARRIVED" && !activeAskRideIsDriver && activeRidePhase === "PICKUP" && activeAskRide.pickupPin ? <View pointerEvents="none" style={styles.activeRideAskPickupPin}><Text style={styles.activeRideAskPickupPinLabel}>{tr("PICKUP PIN", "పికప్ పిన్")}</Text><Text style={styles.activeRideAskPickupPinValue}>{activeAskRide.pickupPin}</Text></View> : null}
-          <View pointerEvents="none" style={[styles.activeRideAskMapOpen, activeAskRideIsDriver && styles.driverMapOpen]}><Text style={styles.activeRideAskOpenMaps} numberOfLines={1} adjustsFontSizeToFit>{tr("Open route map ↗", "మ్యాప్ తెరవండి ↗")}</Text></View>
           <View pointerEvents="none" style={[styles.activeRideAskMapMetaRow, activeAskRideIsDriver && styles.driverMapStop]}>
-            <Text style={styles.activeRideAskDistance} numberOfLines={1} adjustsFontSizeToFit>{activeDriverPickupLabel || activeRideRouteLabel}</Text>
+            <View style={activeAskRideIsDriver ? styles.driverMapStopBadge : styles.riderMapRoute}>
+              <Text style={styles.activeRideAskDistance} numberOfLines={1} adjustsFontSizeToFit>{activeDriverPickupLabel || activeRideRouteLabel}</Text>
+            </View>
           </View>
         </TouchableOpacity></View> : <TouchableOpacity style={styles.activeRideSummary} onPress={openActiveRideMap} accessibilityRole="button" accessibilityLabel={tr("Open pickup directions", "పికప్‌కు దారి చూడండి")}>
           <View style={styles.activeRideSummaryCopy}>
@@ -4401,10 +4295,9 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
             {activeRideEtaLabel ? <Text style={styles.activeRideJourneyNextEta}>{tr(`${activeRideEtaLabel} away`, `ఇంకా ${activeRideEtaLabel}`)}</Text> : null}
           </View> : null}
         </View> : null}
-      </View> : null}
-      {listing || !activeAskRide ? <View style={styles.peopleDiscoveryTeaser}>
+      </View> : <View style={styles.peopleDiscoveryTeaser}>
         <View pointerEvents="none" style={styles.peopleDiscoverySheen}>{peopleDiscoverySheenStops.map((color, index) => <View key={`ride-notice-sheen-${index}`} style={[styles.peopleDiscoverySheenStop, { backgroundColor: color }]} />)}</View>
-        {!liveTrip ? <TouchableOpacity onPress={() => onOpenRides("ride")} accessibilityRole="button" activeOpacity={0.88}>
+        <TouchableOpacity onPress={() => onOpenRides("ride")} accessibilityRole="button" activeOpacity={0.88}>
           <View style={styles.peopleDiscoveryIntro}>
             <View style={styles.peopleDiscoveryCopy}>
               <Text style={styles.peopleDiscoveryCardEyebrow}>{tr("YOUR RIDES", "మీ ప్రయాణాలు")}</Text>
@@ -4426,9 +4319,9 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
               </View>
             ))}
           </View> : null}
-        </TouchableOpacity> : null}
+        </TouchableOpacity>
         {listing ? <>
-          {!liveTrip && <View style={styles.peopleDiscoveryDivider} />}
+          <View style={styles.peopleDiscoveryDivider} />
           <TouchableOpacity style={styles.listedRideSchedule} accessibilityRole="button" onPress={() => onOpenRides("listings", listing.ride.id)}>
             <View style={styles.peopleDiscoveryCopy}>
               <Text style={styles.listedRideRequests}>{t("tripListed")} · {listing.day} · {language === "te" ? listingTime.replace(/ AM$/i, " పూ.").replace(/ PM$/i, " సా.") : listingTime}</Text>
@@ -4440,7 +4333,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
             <Text style={styles.listedRideRequests}>{tr(`${listing.requests.length} pending ${listing.requests.length === 1 ? "request" : "requests"}`, `పెండింగ్ అభ్యర్థనలు: ${listing.requests.length}`)} ›</Text>
           </TouchableOpacity> : null}
         </> : null}
-        {scheduledRidePreview && !activeAskRide ? <>
+        {scheduledRidePreview ? <>
           <View style={styles.peopleDiscoveryDivider} />
           <TouchableOpacity accessibilityRole="button" style={styles.listedRideSchedule} onPress={() => onOpenRides("activity", scheduledRidePreview.id)}>
             <View style={styles.peopleDiscoveryCopy}>
@@ -4450,15 +4343,13 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
             <Text style={styles.peopleDiscoveryActionArrow}>›</Text>
           </TouchableOpacity>
         </> : null}
-        {!liveTrip ? <>
-          <View style={styles.peopleDiscoveryDivider} />
-          <TouchableOpacity accessibilityRole="button" style={styles.peopleDiscoveryAction} onPress={() => onOpenRides("ride")}>
-            <Text style={styles.peopleDiscoveryActionIcon}>⌾</Text>
-            <Text style={styles.peopleDiscoveryActionText}>{t("seeAllRides")}</Text>
-            <Text style={styles.peopleDiscoveryActionArrow}>›</Text>
-          </TouchableOpacity>
-        </> : null}
-      </View> : null}
+        <View style={styles.peopleDiscoveryDivider} />
+        <TouchableOpacity accessibilityRole="button" style={styles.peopleDiscoveryAction} onPress={() => onOpenRides("ride")}>
+          <Text style={styles.peopleDiscoveryActionIcon}>⌾</Text>
+          <Text style={styles.peopleDiscoveryActionText}>{t("seeAllRides")}</Text>
+          <Text style={styles.peopleDiscoveryActionArrow}>›</Text>
+        </TouchableOpacity>
+      </View>}
       </>}
       ListEmptyComponent={loading ? <ActivityIndicator style={styles.loader} color={theme.colors.brand} size="large" /> : null}
       ListFooterComponent={selectedGroup && localHasMore ? renderLocalMore() : null}
@@ -4806,13 +4697,13 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           </View>
         </View> : null}
         <View style={styles.fieldGroup}>
-          <View style={styles.fieldHeader}><Text style={styles.fieldLabel}>{t("postTitle")} <Text style={styles.fieldRequired}>{t("required")}</Text></Text><Text style={styles.fieldHint}>{t("postTitleHint")}</Text></View>
-          <TextInput style={[styles.titleInput, postValidation.title && styles.fieldInputInvalid]} value={form.title} onChangeText={(title) => updatePostTextField("title", title)} maxLength={140} placeholder={fieldExamples.title} placeholderTextColor={theme.colors.muted} accessibilityLabel="Post title" accessibilityHint={postValidation.title || "Use at least 6 characters."} />
+          <Text style={styles.fieldLabel}>{t("postTitle")} <Text style={styles.fieldRequired}>*</Text></Text>
+          <TextInput style={[styles.titleInput, postValidation.title && styles.fieldInputInvalid]} value={form.title} onChangeText={(title) => updatePostTextField("title", title)} maxLength={140} placeholder={tr("What’s your question?", "మీ ప్రశ్న ఏమిటి?")} placeholderTextColor={theme.colors.muted} accessibilityLabel={`${t("postTitle")}, ${t("required")}`} accessibilityHint={postValidation.title || "Use at least 6 characters."} />
           {postValidation.title ? <Text style={styles.fieldError}>{postValidation.title}</Text> : null}
         </View>
         <View style={styles.fieldGroup}>
-          <View style={styles.fieldHeader}><Text style={styles.fieldLabel}>{t("details")} <Text style={styles.fieldRequired}>{t("required")}</Text></Text><Text style={styles.fieldHint}>{t("postDetailsHint")}</Text></View>
-          <TextInput style={[styles.bodyInput, postValidation.body && styles.fieldInputInvalid]} value={form.body} onChangeText={(body) => updatePostTextField("body", body)} multiline maxLength={3000} textAlignVertical="top" placeholder={fieldExamples.body} placeholderTextColor={theme.colors.muted} accessibilityLabel="Post details" accessibilityHint={postValidation.body || "Use at least 12 characters."} />
+          <Text style={styles.fieldLabel}>{t("details")} <Text style={styles.fieldRequired}>*</Text></Text>
+          <TextInput style={[styles.bodyInput, postValidation.body && styles.fieldInputInvalid]} value={form.body} onChangeText={(body) => updatePostTextField("body", body)} multiline maxLength={3000} textAlignVertical="top" placeholder={tr("Add details…", "వివరాలు రాయండి…")} placeholderTextColor={theme.colors.muted} accessibilityLabel={`${t("details")}, ${t("required")}`} accessibilityHint={postValidation.body || "Use at least 12 characters."} />
           {postValidation.body ? <Text style={styles.fieldError}>{postValidation.body}</Text> : null}
         </View>
         <View style={styles.counter}><Text style={styles.counterText}>{form.body.length}/3000</Text></View>
@@ -4855,7 +4746,7 @@ export function CommunityScreen({ user, city, cars, testimonials = [], onRequire
           <Text style={styles.guestBenefitsIntro}>Register once to unlock the full community.</Text>
           <View style={styles.guestBenefit}><Text style={styles.guestBenefitIcon}>💬</Text><View><Text style={styles.guestBenefitTitle}>Unlimited community comments and replies</Text><Text style={styles.guestBenefitBody}>Keep talking with posters and local members.</Text></View></View>
           <View style={styles.guestBenefit}><Text style={styles.guestBenefitIcon}>🏠</Text><View><Text style={styles.guestBenefitTitle}>List your property or find a home</Text><Text style={styles.guestBenefitBody}>Post a place, request housing, or find roommates.</Text></View></View>
-          <View style={styles.guestBenefit}><Text style={styles.guestBenefitIcon}>🚗</Text><View><Text style={styles.guestBenefitTitle}>Cheap car rentals and shared rides</Text><Text style={styles.guestBenefitBody}>Find affordable cars and carpools near you.</Text></View></View>
+          <View style={styles.guestBenefit}><Text style={styles.guestBenefitIcon}>🚗</Text><View><Text style={styles.guestBenefitTitle}>{t("carpool")}</Text><Text style={styles.guestBenefitBody}>{t("findOrOffer")}</Text></View></View>
           <TouchableOpacity style={styles.guestBenefitsPrimary} onPress={() => beginGuestAuth("signup")}><Text style={styles.guestBenefitsPrimaryText}>Create free account</Text></TouchableOpacity>
           <TouchableOpacity style={styles.guestBenefitsSecondary} onPress={() => beginGuestAuth("login")}><Text style={styles.guestBenefitsSecondaryText}>Already registered? Log in</Text></TouchableOpacity>
         </View>
@@ -4986,19 +4877,16 @@ const styles = StyleSheet.create({
   activeRideAskMap: { zIndex: 1, height: 240, overflow: "hidden", borderRadius: 18, backgroundColor: "#253231" },
   activeRideAskMapTopFade: { position: "absolute", zIndex: 2, left: 0, right: 0, top: 0, height: 58 },
   activeRideAskMapBottomFade: { position: "absolute", zIndex: 2, left: 0, right: 0, bottom: 0, height: 78 },
-  activeRideAskMapStatus: { position: "absolute", zIndex: 3, left: 10, top: 10, maxWidth: "53%", borderRadius: 14, backgroundColor: "rgba(5,18,13,.84)", paddingHorizontal: 10, paddingVertical: 6, shadowColor: "#000", shadowOpacity: .32, shadowRadius: 7, shadowOffset: { width: 0, height: 3 }, elevation: 5 },
-  driverMapStatus: { top: "10%", left: 14, right: 14, maxWidth: undefined, alignItems: "center" },
-  driverMapOpen: { top: undefined, bottom: 30, maxWidth: 114, minHeight: 26, justifyContent: "center" },
-  driverMapStop: { bottom: 30, right: 132, minHeight: 26, paddingHorizontal: 8, borderRadius: 13, backgroundColor: "rgba(5,18,13,.84)" },
+  activeRideMapHeader: { position: "absolute", zIndex: 3, left: 10, right: 10, top: 10, flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 6 },
+  activeRideAskMapStatus: { flexShrink: 1, minWidth: 0, borderRadius: 14, backgroundColor: "rgba(5,18,13,.84)", paddingHorizontal: 9, paddingVertical: 6 },
+  driverMapStop: { bottom: 30, right: 132 },
+  riderMapRoute: { flex: 1, minWidth: 0 },
+  driverMapStopBadge: { flexShrink: 1, maxWidth: "100%", justifyContent: "center", minHeight: 26, paddingHorizontal: 8, borderRadius: 13, backgroundColor: "rgba(5,18,13,.84)" },
   activeRideAskMapStatusText: { color: "#f0fff7", fontSize: 12, lineHeight: 16, fontWeight: "900" },
-  activeRideAskMapStatusEta: { left: 22, right: 22, top: "42%", maxWidth: undefined, alignItems: "center", borderRadius: 18, backgroundColor: "rgba(20,22,24,.56)", paddingHorizontal: 18, paddingVertical: 11, shadowColor: "#000", shadowOpacity: .56, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 8 },
-  activeRideAskMapStatusEtaText: { color: "#ffffff", fontSize: 22, lineHeight: 27, fontWeight: "900", letterSpacing: -.35 },
-  activeRideAskMapStatusArrived: { left: 16, right: 16, top: "42%", maxWidth: "100%", alignItems: "center", borderRadius: 18, backgroundColor: "rgba(20,22,24,.56)", paddingHorizontal: 18, paddingVertical: 11, shadowColor: "#000", shadowOpacity: .56, shadowRadius: 14, shadowOffset: { width: 0, height: 6 }, elevation: 8 },
-  activeRideAskMapStatusArrivedText: { width: "100%", color: "#ffffff", fontSize: 21, lineHeight: 26, fontWeight: "900", letterSpacing: -.25, textAlign: "center" },
   activeRideAskPickupPin: { position: "absolute", zIndex: 4, left: 0, right: 0, top: "62%", alignItems: "center", justifyContent: "center" },
   activeRideAskPickupPinLabel: { color: "rgba(238,255,247,.82)", fontSize: 8, lineHeight: 10, letterSpacing: 1.35, fontWeight: "900", textShadowColor: "rgba(0,0,0,.8)", textShadowRadius: 4 },
   activeRideAskPickupPinValue: { color: "#ffffff", fontSize: 20, lineHeight: 24, letterSpacing: 3, fontWeight: "900", textShadowColor: "rgba(0,0,0,.82)", textShadowRadius: 5 },
-  activeRideAskMapOpen: { position: "absolute", zIndex: 3, right: 10, top: 14, borderRadius: 13, backgroundColor: "rgba(5,18,13,.72)", paddingHorizontal: 7, paddingVertical: 4 },
+  activeRideAskMapOpen: { maxWidth: "46%", borderRadius: 14, backgroundColor: "rgba(5,18,13,.84)", paddingHorizontal: 8, paddingVertical: 6 },
   activeRideAskDriverBadge: { position: "absolute", zIndex: 3, right: 10, bottom: 10, flexDirection: "row", alignItems: "center", gap: 7, borderRadius: 18, backgroundColor: "rgba(5,18,13,.90)", paddingLeft: 4, paddingRight: 4, paddingVertical: 4, shadowColor: "#000", shadowOpacity: .46, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 7 },
   activeRideAskDriverAvatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: "#bdebd8", borderWidth: 1.5, borderColor: "#eafff5" },
   activeRideAskDriverAvatarImage: { borderRadius: 15 },
@@ -5076,7 +4964,7 @@ const styles = StyleSheet.create({
   activeRideAskCancelAction: { backgroundColor: "rgba(36,20,22,.90)" },
   activeRideAskCancelText: { color: "#ff8a8a", fontSize: 11, fontWeight: "900" },
   activeRideAskMapMetaRow: { position: "absolute", zIndex: 3, left: 10, right: 138, bottom: 12, flexDirection: "row", alignItems: "center" },
-  activeRideAskDistance: { flex: 1, minWidth: 0, color: "#f0fff7", fontSize: 12, lineHeight: 16, fontWeight: "900", textShadowColor: "rgba(0,0,0,.82)", textShadowRadius: 4 },
+  activeRideAskDistance: { minWidth: 0, color: "#f0fff7", fontSize: 12, lineHeight: 16, fontWeight: "900", textShadowColor: "rgba(0,0,0,.82)", textShadowRadius: 4 },
   activeRideAskOpenMaps: { color: "#8cf3c2", fontSize: 12, lineHeight: 16, fontWeight: "900", textShadowColor: "rgba(0,0,0,.82)", textShadowRadius: 4 },
   driverPinModalBackdrop: { flex: 1, justifyContent: "center", padding: 24, backgroundColor: "rgba(0,0,0,.72)" },
   driverPinModalCard: { borderRadius: 26, backgroundColor: "rgba(28,33,37,.985)", borderWidth: 1, borderColor: "rgba(215,228,235,.18)", paddingHorizontal: 24, paddingTop: 23, paddingBottom: 20, shadowColor: "#000", shadowOpacity: .7, shadowRadius: 28, shadowOffset: { width: 0, height: 13 }, elevation: 16 },
@@ -5446,22 +5334,6 @@ const styles = StyleSheet.create({
   gasPreviewCard: { minHeight: 66, marginTop: 10, marginHorizontal: 1, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", borderRadius: 17, borderWidth: 1, borderColor: "rgba(30,202,147,0.28)", backgroundColor: "rgba(12,47,37,0.74)" },
   gasPreviewCardLight: { backgroundColor: "#ffffff", borderColor: "rgba(15,23,42,0.06)", shadowColor: "#14251f", shadowOpacity: 0.10, shadowRadius: 12, shadowOffset: { width: 0, height: 5 }, elevation: 4 },
   gasPreviewIcon: { width: 42, height: 42, position: "relative", alignItems: "center", justifyContent: "center", overflow: "visible" }, gasPreviewGlyphLayer: { ...StyleSheet.absoluteFillObject, alignItems: "center", justifyContent: "center" }, gasPreviewGlyph: { fontSize: 26 }, gasPreviewCopy: { flex: 1, minWidth: 0, paddingHorizontal: 11 }, gasPreviewTitle: { color: "#f5f7f6", fontSize: 14, fontWeight: "800" }, gasPreviewTitleLight: { color: "#151719" }, gasPreviewSubtitle: { color: theme.colors.muted, fontSize: 10, marginTop: 3 }, gasPreviewPriceBlock: { alignItems: "flex-end", marginLeft: 6 }, gasPreviewPrice: { color: "#16b981", fontSize: 17, fontWeight: "900", letterSpacing: -0.3 }, gasPreviewPriceLabel: { color: theme.colors.muted, fontSize: 8, fontWeight: "600", marginTop: 1 }, gasPreviewChevron: { color: "#f5f7f6", fontSize: 27, marginLeft: 8 }, gasPreviewChevronLight: { color: "#151719" },
-  rentalFeatureCard: { minHeight: 220, borderRadius: 18, overflow: "hidden", borderWidth: 1, borderColor: "#796029", backgroundColor: theme.colors.panel, shadowColor: "#000", shadowOpacity: .18, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 3 },
-  rentalFeatureImage: { width: "100%", height: 142, backgroundColor: theme.colors.panel2 },
-  rentalFeatureContent: { paddingHorizontal: 14, paddingVertical: 12, gap: 4 },
-  rentalFeatureTopline: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  rentalFeatureEyebrow: { flexShrink: 1, color: "#e8b743", fontSize: 9, fontWeight: "900", letterSpacing: .8 },
-  rentalFeatureBadge: { color: "#f1c75c", backgroundColor: "#302711", borderRadius: 999, paddingHorizontal: 8, paddingVertical: 4, fontSize: 8, fontWeight: "900" },
-  rentalFeatureTitle: { color: theme.colors.text, fontSize: 19, lineHeight: 24, fontWeight: "800" },
-  rentalFeatureLocation: { color: theme.colors.muted, fontSize: 11 },
-  rentalFeatureBottom: { marginTop: 3, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
-  rentalFeaturePricing: { flex: 1, minWidth: 0, gap: 2 },
-  rentalFeaturePrice: { color: "#68d78f", fontSize: 20, fontWeight: "900" },
-  rentalFeaturePerDay: { color: theme.colors.muted, fontSize: 11, fontWeight: "700" },
-  rentalFeatureDiscountedDaily: { color: "#b6c4be", fontSize: 10, lineHeight: 16, fontWeight: "700" },
-  rentalFeatureAction: { minHeight: 34, flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 11, borderRadius: 999, borderWidth: 1, borderColor: "#796029" },
-  rentalFeatureActionText: { color: "#f1d27f", fontSize: 11, fontWeight: "800" },
-  rentalFeatureArrow: { color: "#f1d27f", fontSize: 20, lineHeight: 21 },
   cityPickerBackdrop: { flex: 1, justifyContent: "center", padding: 18, backgroundColor: "rgba(0,0,0,.72)" }, cityPickerCard: { maxHeight: "78%", gap: 12, padding: 18, borderRadius: 22, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel }, cityPickerHeader: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }, cityPickerTitle: { color: theme.colors.text, fontSize: 19, fontWeight: "800" }, cityPickerSubtitle: { color: theme.colors.muted, fontSize: 11, marginTop: 4 }, cityPickerClose: { color: theme.colors.soft, fontSize: 28, lineHeight: 28 }, cityPickerInput: { minHeight: 50, borderRadius: 14, borderWidth: 1, borderColor: "#386753", backgroundColor: theme.colors.panel2, color: theme.colors.text, paddingHorizontal: 14, fontSize: 15 }, cityPickerLoader: { marginVertical: 4 }, cityPickerResults: { maxHeight: 250 }, cityPickerOption: { minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderBottomWidth: 1, borderBottomColor: theme.colors.line, paddingHorizontal: 4 }, cityPickerOptionText: { color: theme.colors.text, fontSize: 14, fontWeight: "700" }, cityPickerOptionArrow: { color: theme.colors.brand, fontSize: 23 }, cityPickerUseTyped: { minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 12, backgroundColor: "#173b2d" }, cityPickerUseTypedText: { color: "#a9f2d2", fontWeight: "800" }, currentLocationButton: { minHeight: 44, alignItems: "center", justifyContent: "center" }, currentLocationText: { color: theme.colors.brand, fontWeight: "800" },
   relocationPlannerBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,.48)" }, relocationPlannerSheet: { gap: 11, padding: 20, paddingBottom: 30, borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: theme.colors.panel }, relocationPlannerSheetLight: { backgroundColor: "#ffffff" }, relocationPlannerHeader: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }, relocationPlannerHeaderCopy: { flex: 1, minWidth: 0 }, relocationPlannerTitle: { color: theme.colors.text, fontSize: 20, fontWeight: "900" }, relocationPlannerSubtitle: { color: theme.colors.muted, fontSize: 12, lineHeight: 17, marginTop: 3 }, relocationPlannerClose: { color: theme.colors.soft, fontSize: 29, lineHeight: 31 }, relocationPlannerLabel: { color: theme.colors.muted, fontSize: 10, fontWeight: "900", letterSpacing: .5, textTransform: "uppercase" }, relocationPlannerInput: { minHeight: 48, borderRadius: 13, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel2, color: theme.colors.text, paddingHorizontal: 13, fontSize: 15 }, relocationPlannerInputLight: { backgroundColor: "#f5f7f8" }, relocationPlannerOption: { minHeight: 42, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderBottomWidth: 1, borderBottomColor: theme.colors.line, paddingHorizontal: 5 }, relocationPlannerOptionText: { color: theme.colors.text, fontSize: 13, fontWeight: "800" }, relocationPlannerOptionArrow: { color: theme.colors.brand, fontSize: 21 }, relocationReasonChoices: { flexDirection: "row", flexWrap: "wrap", gap: 7 }, relocationReasonChoice: { minHeight: 33, justifyContent: "center", paddingHorizontal: 10, borderRadius: 17, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel2 }, relocationReasonChoiceSelected: { borderColor: theme.colors.brand, backgroundColor: "rgba(32, 201, 135, 0.16)" }, relocationReasonChoiceText: { color: theme.colors.muted, fontSize: 11, fontWeight: "800" }, relocationReasonChoiceTextSelected: { color: theme.colors.green }, relocationPlannerFields: { flexDirection: "row", gap: 9 }, relocationPlannerField: { flex: 1, minWidth: 0, gap: 5 }, relocationPlannerPrivacy: { color: theme.colors.muted, fontSize: 10, lineHeight: 14 }, relocationPlannerSave: { minHeight: 48, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: theme.colors.brand, marginTop: 3 }, relocationPlannerSaveText: { color: "#06291e", fontSize: 14, fontWeight: "900" },
   housingSearchAction: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 11, paddingHorizontal: 13, paddingVertical: 10, borderRadius: 15, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel }, housingSearchIcon: { width: 42, height: 42, borderRadius: 13, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.brand }, housingSearchIconText: { color: "#06291e", fontSize: 28, lineHeight: 31, fontWeight: "800" }, housingSearchCopy: { flex: 1 }, housingSearchTitle: { color: theme.colors.text, fontSize: 15, fontWeight: "900" }, housingSearchBody: { color: theme.colors.muted, fontSize: 10, lineHeight: 14, marginTop: 3 }, housingSearchArrow: { color: theme.colors.brand, fontSize: 30, fontWeight: "300" },
@@ -5469,18 +5341,13 @@ const styles = StyleSheet.create({
   inlineCommunities: { marginVertical: 10, paddingVertical: 16, gap: 9, borderRadius: 19, borderWidth: 1, borderColor: "rgba(255,255,255,.09)", backgroundColor: "#181818", shadowColor: "#000", shadowOpacity: .28, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 5, overflow: "hidden" }, inlineCommunityHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16 }, inlineCommunityEyebrow: { color: theme.colors.brand, fontSize: 9, fontWeight: "900", letterSpacing: .8 }, inlineCommunityTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "900", marginTop: 2 }, inlineCommunitySwipe: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, minHeight: 31, borderRadius: 999, backgroundColor: "#242424" }, inlineCommunitySwipeText: { color: theme.colors.muted, fontSize: 10, fontWeight: "800" }, inlineCommunitySwipeArrow: { color: theme.colors.brand, fontSize: 20, fontWeight: "900", marginTop: -1 }, inlineCommunityBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, paddingHorizontal: 16 }, inlineCommunityRail: { paddingHorizontal: 16, gap: 10 }, inlineCommunityCard: { width: 140, minHeight: 170, padding: 11, borderRadius: 15, borderWidth: 1, borderColor: "rgba(255,255,255,.07)", backgroundColor: "#242424", alignItems: "center", shadowColor: "#000", shadowOpacity: .24, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 3 }, inlineCommunityPhoto: { width: 54, height: 54, borderRadius: 27, marginBottom: 7, backgroundColor: "#171717" }, inlineCommunityPhotoImage: { borderRadius: 27 }, inlineCommunityPhotoGlyph: { fontSize: 25 }, inlineCommunityName: { color: theme.colors.text, fontSize: 12, lineHeight: 14, fontWeight: "900", minHeight: 28, textAlign: "center" }, inlineCommunityMeta: { color: theme.colors.muted, fontSize: 9, marginTop: 2, maxWidth: "100%" }, inlineCommunityMembers: { color: theme.colors.muted, fontSize: 9, fontWeight: "700", marginTop: 2, marginBottom: 7 }, inlineJoinButton: { width: "100%", minHeight: 31, alignItems: "center", justifyContent: "center", borderRadius: 999, backgroundColor: theme.colors.brand, paddingHorizontal: 11 }, inlineJoinedButton: { borderWidth: 1, borderColor: "rgba(255,255,255,.10)", backgroundColor: "#181818" }, inlineJoinText: { color: "#06291e", fontSize: 11, fontWeight: "900" }, inlineJoinedText: { color: theme.colors.text },
   hero: { minHeight: 136, gap: 11, padding: 16, paddingTop: 23, backgroundColor: "#071e1b", borderWidth: 1, borderColor: "#17604e", borderRadius: 28, overflow: "hidden" }, heroTop: { width: "100%", flexDirection: "row", alignItems: "center", gap: 12 }, heroMark: { width: 92, height: 70, justifyContent: "center" }, askBadge: { width: 82, height: 55, borderRadius: 28, alignItems: "center", justifyContent: "center", backgroundColor: "#ef3e42", transform: [{ rotate: "-5deg" }], shadowColor: "#000", shadowOpacity: .25, shadowRadius: 5, shadowOffset: { width: 0, height: 3 } }, askBadgeText: { color: "#fff", fontSize: 29, fontStyle: "italic", fontWeight: "900" }, chatBubbles: { position: "absolute", right: 0, top: -5 }, chatBubbleBlue: { color: "#e8fff7", backgroundColor: "#16a878", borderRadius: 14, overflow: "hidden", paddingHorizontal: 8, paddingVertical: 3, fontSize: 9 }, chatBubbleGold: { alignSelf: "flex-end", marginTop: -1, color: "#fff7d1", backgroundColor: "#f0a800", borderRadius: 9, overflow: "hidden", paddingHorizontal: 5, fontSize: 7 }, heroCopy: { flex: 1 }, communityTag: { alignSelf: "flex-start", minWidth: 150, height: 43, flexDirection: "row", alignItems: "center", justifyContent: "center", paddingHorizontal: 13, backgroundColor: "#fff5cf", borderWidth: 2, borderColor: "#e9aa20", borderRadius: 10, transform: [{ rotate: "-2deg" }], shadowColor: "#000", shadowOpacity: .22, shadowRadius: 4, shadowOffset: { width: 0, height: 2 } }, communityTagTail: { position: "absolute", left: -5, bottom: -4, width: 12, height: 12, backgroundColor: "#fff5cf", borderLeftWidth: 2, borderBottomWidth: 2, borderColor: "#e9aa20", transform: [{ rotate: "-20deg" }] }, communityTagDot: { position: "absolute", right: 6, color: "#e9aa20", fontSize: 7 }, heroCommunity: { color: "#082b62", fontSize: 24, lineHeight: 30, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -0.4 }, eyebrow: { ...theme.typography.eyebrow, color: "#72d9ae" }, title: { color: "#fff", fontSize: 31, lineHeight: 36, fontWeight: "800" }, subtitle: { width: "100%", color: "#f2faf7", fontSize: 14, lineHeight: 20, marginTop: 2, paddingHorizontal: 4 }, askButton: { backgroundColor: theme.colors.brand, borderRadius: 999, paddingHorizontal: 14, minHeight: 38, justifyContent: "center" }, askButtonText: { color: "#06291e", fontWeight: "800", fontSize: 14 },
   heroPosterFrame: { width: "100%", height: 78, overflow: "hidden" },
-  askPullTrack: { width: "100%", height: 156 },
   askLogoSlot: { height: 78, alignItems: "center", justifyContent: "center" }, heroPoster: { width: "58%", height: 68 },
-  pullRentalPromo: { height: 78, alignItems: "center", justifyContent: "center", overflow: "hidden" },
-  rentalPromoTeluguLead: { fontFamily: Platform.OS === "ios" ? "System" : "sans-serif", fontSize: 26, lineHeight: 38, letterSpacing: 0 },
-  rentalPromoTeluguEnd: { fontSize: 17, lineHeight: 26, marginTop: 0, letterSpacing: 0 },
-  pullRentalPromoScript: { color: "rgba(247,255,252,.88)", fontSize: 38, lineHeight: 46, includeFontPadding: false, fontFamily: Platform.select({ ios: "Bradley Hand", android: "cursive", default: "serif" }), fontWeight: "700", letterSpacing: -1.1, textShadowColor: "rgba(255,255,255,.42)", textShadowRadius: 7, textShadowOffset: { width: 0, height: 1 } }, pullRentalPromoOffer: { color: "rgba(222,255,241,.88)", fontSize: 14, lineHeight: 18, includeFontPadding: false, fontWeight: "900", letterSpacing: .35, marginTop: -4, textShadowColor: "rgba(19,187,132,.70)", textShadowRadius: 9, textShadowOffset: { width: 0, height: 2 } },
   actionNoticeOverlay: { position: "absolute", left: 0, right: 0, zIndex: 20, alignItems: "center" }, actionNotice: { width: "78%", maxWidth: 310, flexDirection: "row", alignItems: "center", borderRadius: 13, borderWidth: 1, borderColor: "#484c4a", backgroundColor: "#1b1d1c", paddingLeft: 7, paddingRight: 4, overflow: "hidden", shadowColor: "#000", shadowOpacity: .46, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 11 }, actionNoticeLight: { backgroundColor: "#ffffff", borderColor: "#d5e6df" }, actionNoticeDark: { backgroundColor: "#1b1d1c", borderColor: "#484c4a", shadowColor: "#000000" }, actionNoticeTap: { flex: 1, minWidth: 0, height: 40, flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 5 }, actionNoticeIcon: { width: 27, height: 27, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#d9fae9" }, actionNoticeIconText: { color: "#087052", fontSize: 13, lineHeight: 16, fontWeight: "800" }, actionNoticeTitle: { flex: 1, minWidth: 0, color: "#10211c", fontSize: 13, lineHeight: 17, fontWeight: "800" }, actionNoticeClose: { width: 30, height: 38, alignItems: "center", justifyContent: "center" }, actionNoticeCloseText: { color: "#c4cbc7", fontSize: 27, lineHeight: 28, fontWeight: "300" },
   actionNoticeTitleDark: { color: "#edf8f2" }, actionNoticeBodyDark: { color: "#a9bcb4" },
-  topicGrid: { flexDirection: "row", alignItems: "stretch", paddingTop: 9, paddingHorizontal: 4, paddingRight: 24, borderBottomWidth: 1, borderBottomColor: theme.colors.line }, topicCard: { minWidth: 94, minHeight: 86, paddingHorizontal: 8, alignItems: "center", justifyContent: "center", backgroundColor: "transparent", borderBottomWidth: 3, borderBottomColor: "transparent" }, topicSelected: { borderBottomColor: theme.colors.soft, transform: [{ scale: 0.98 }] }, topicInlineLabel: { alignItems: "center", justifyContent: "center", gap: 4 }, topicInlineIcon: { fontSize: 34, lineHeight: 38, flexShrink: 0 }, topicImage: { width: 0, height: 0, marginBottom: 0 }, topicTitle: { color: theme.colors.muted, fontWeight: "600", textAlign: "center", letterSpacing: -0.14 }, topicSubtitle: { display: "none" }, tipCard: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 13, borderRadius: 18, paddingHorizontal: 17, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line }, tipIcon: { fontSize: 25 }, tipTitle: { color: theme.colors.text, fontWeight: "700", fontSize: 16 }, tipBody: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, marginTop: 3 }, tipArrow: { color: theme.colors.soft, fontSize: 38, fontWeight: "300" },
+  topicGrid: { flexDirection: "row", alignItems: "stretch", paddingTop: 9, paddingHorizontal: 4, borderBottomWidth: 1, borderBottomColor: theme.colors.line }, topicCard: { minWidth: 94, minHeight: 86, paddingHorizontal: 8, alignItems: "center", justifyContent: "center", backgroundColor: "transparent", borderBottomWidth: 3, borderBottomColor: "transparent" }, topicSelected: { borderBottomColor: theme.colors.soft, transform: [{ scale: 0.98 }] }, topicInlineLabel: { alignItems: "center", justifyContent: "center", gap: 4 }, topicImage: { width: 0, height: 0, marginBottom: 0 }, topicTitle: { color: theme.colors.muted, fontWeight: "600", textAlign: "center", letterSpacing: -0.14 }, topicSubtitle: { display: "none" }, tipCard: { minHeight: 68, flexDirection: "row", alignItems: "center", gap: 13, borderRadius: 18, paddingHorizontal: 17, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line }, tipIcon: { fontSize: 25 }, tipTitle: { color: theme.colors.text, fontWeight: "700", fontSize: 16 }, tipBody: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, marginTop: 3 }, tipArrow: { color: theme.colors.soft, fontSize: 38, fontWeight: "300" },
   needGrid: { flexDirection: "row", flexWrap: "wrap", gap: 9 }, needOption: { width: "48%", minHeight: 76, flexDirection: "row", alignItems: "center", gap: 9, padding: 12, borderRadius: 15, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel }, needIcon: { fontSize: 22 }, needText: { flex: 1, color: theme.colors.soft, fontWeight: "800", fontSize: 13 },
   searchRow: { flexDirection: "row", gap: 8 }, searchInput: { flex: 1, minHeight: 48, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 15, backgroundColor: theme.colors.panel, color: theme.colors.text, paddingHorizontal: 14 }, searchButton: { minHeight: 48, justifyContent: "center", paddingHorizontal: 16, borderRadius: 15, backgroundColor: theme.colors.brand }, searchButtonText: { color: "#06291e", fontWeight: "800" },
-  chips: { gap: 8, paddingRight: 12 }, chip: { borderWidth: 1, borderColor: theme.colors.line, borderRadius: 999, paddingHorizontal: 14, minHeight: 38, justifyContent: "center", marginRight: 8, backgroundColor: theme.colors.panel }, chipActive: { backgroundColor: "#d8fff0", borderColor: "#d8fff0" }, chipText: { color: theme.colors.soft, fontWeight: "700", fontSize: 13 }, chipTextActive: { color: "#093525" }, popularTopicsSection: { marginTop: 10, paddingTop: 2 }, sectionRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" }, sectionTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "800" }, manageLink: { color: theme.colors.brand, fontWeight: "800", fontSize: 13 }, groups: { gap: 7, paddingTop: 7, paddingRight: 8 }, groupCard: { width: 96, minHeight: 78, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 14, padding: 9, gap: 3 }, groupActive: { borderColor: theme.colors.brand, backgroundColor: "#14271f" }, groupEmoji: { fontSize: 20 }, groupPhoto: { width: 24, height: 24, borderRadius: 8 }, groupName: { color: theme.colors.text, fontWeight: "800", fontSize: 11 }, groupCount: { color: theme.colors.muted, fontSize: 9 }, feedHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 }, feedHint: { color: theme.colors.muted, fontSize: 11 }, loader: { marginVertical: 50 },
+  chips: { gap: 8, paddingRight: 12 }, chip: { borderWidth: 1, borderColor: theme.colors.line, borderRadius: 999, paddingHorizontal: 14, minHeight: 38, justifyContent: "center", marginRight: 8, backgroundColor: theme.colors.panel }, chipActive: { backgroundColor: "#d8fff0", borderColor: "#d8fff0" }, chipText: { color: theme.colors.soft, fontWeight: "700", fontSize: 13 }, chipTextActive: { color: "#093525" }, groups: { gap: 7, paddingTop: 7, paddingRight: 8 }, groupCard: { width: 96, minHeight: 78, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 14, padding: 9, gap: 3 }, groupActive: { borderColor: theme.colors.brand, backgroundColor: "#14271f" }, groupEmoji: { fontSize: 20 }, groupPhoto: { width: 24, height: 24, borderRadius: 8 }, groupName: { color: theme.colors.text, fontWeight: "800", fontSize: 11 }, groupCount: { color: theme.colors.muted, fontSize: 9 }, feedHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 4 }, feedHint: { color: theme.colors.muted, fontSize: 11 }, loader: { marginVertical: 50 },
   postCard: { backgroundColor: theme.colors.panel, borderColor: theme.colors.line, borderWidth: 1, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 15, gap: 12, shadowColor: "#000", shadowOpacity: .10, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 2 }, postHead: { flexDirection: "row", alignItems: "center", gap: 10 }, avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: theme.colors.panel2 }, avatarImage: { borderRadius: 22 }, avatarInitials: { color: theme.colors.soft, fontSize: 14, fontWeight: "900" }, postAuthor: { flex: 1, minWidth: 0 }, author: { color: theme.colors.text, fontWeight: "900", fontSize: 15 }, meta: { color: theme.colors.muted, fontSize: 11, marginTop: 2 }, postTitle: { color: theme.colors.text, fontSize: 19, lineHeight: 25, fontWeight: "800" }, postBody: { color: theme.colors.soft, fontSize: 14, lineHeight: 21 }, imageRow: { gap: 5 }, postImage: { width: 255, height: 175, borderRadius: 12, backgroundColor: theme.colors.panel2 }, composerLinkPreview: { gap: 7, paddingTop: 2 }, composerLinkPreviewHead: { minHeight: 24, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }, composerLinkPreviewTitle: { color: theme.colors.text, fontSize: 12, fontWeight: "900" }, composerLinkPreviewHint: { color: theme.colors.muted, fontSize: 10, marginTop: 1 }, composerLinkRemove: { color: theme.colors.brand, fontSize: 11, fontWeight: "900", paddingVertical: 6, paddingLeft: 12 }, linkCard: { minHeight: 92, flexDirection: "row", alignItems: "center", gap: 11, borderWidth: 1, borderColor: theme.colors.line, backgroundColor: theme.colors.panel2, borderRadius: 14, padding: 9, overflow: "hidden" }, linkPreviewImage: { width: 74, height: 74, borderRadius: 10, backgroundColor: theme.colors.panel }, linkPreviewPlaceholder: { width: 74, height: 74, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.panel }, linkPreviewPlaceholderText: { color: theme.colors.brand, fontSize: 28 }, linkContent: { flex: 1, minWidth: 0, gap: 4 }, linkLabel: { color: theme.colors.text, fontWeight: "800", fontSize: 13, lineHeight: 17 }, linkDescription: { color: theme.colors.muted, fontSize: 10, lineHeight: 14 }, linkSource: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }, linkFavicon: { width: 15, height: 15, borderRadius: 3 }, linkFaviconFallback: { width: 15, height: 15, borderRadius: 3, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.panel }, linkFaviconFallbackText: { color: theme.colors.brand, fontSize: 9 }, linkUrl: { flex: 1, color: theme.colors.muted, fontSize: 10 }, linkChevron: { color: theme.colors.brand, fontSize: 26, marginRight: 2 }, latestComment: { flexDirection: "row", alignItems: "flex-start", gap: 9 }, latestCommentAvatar: { width: 31, height: 31, borderRadius: 16, backgroundColor: theme.colors.panel2 }, latestCommentInitials: { color: theme.colors.soft, fontSize: 9, fontWeight: "900" }, latestCommentBubble: { flex: 1, minHeight: 46, borderRadius: 13, backgroundColor: theme.colors.panel2, paddingHorizontal: 11, paddingVertical: 8 }, latestCommentAuthor: { color: theme.colors.text, fontSize: 11, fontWeight: "900" }, latestCommentBody: { color: theme.colors.soft, fontSize: 12, lineHeight: 17, marginTop: 2 }, addCommentPrompt: { minHeight: 40, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 11, borderRadius: 12, borderWidth: 1, borderStyle: "dashed", borderColor: theme.colors.line }, addCommentIcon: { color: theme.colors.brand, fontSize: 15 }, addCommentText: { color: theme.colors.muted, fontSize: 12, fontWeight: "700" }, postActions: { position: "relative", flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5, borderTopWidth: 1, borderTopColor: theme.colors.line, paddingTop: 10, overflow: "visible" }, postActionsCompact: { flexWrap: "nowrap", justifyContent: "space-between", gap: 0 }, compactPostAction: { flex: 1, minWidth: 0, marginLeft: 0, paddingHorizontal: 2, justifyContent: "center" }, reactionDismissLayer: { ...StyleSheet.absoluteFillObject, zIndex: 0, backgroundColor: "transparent" }, reactionControl: { position: "relative", zIndex: 30 }, reactionTray: { position: "absolute", left: 0, bottom: 40, height: 50, flexDirection: "row", alignItems: "center", gap: 2, paddingHorizontal: 7, borderRadius: 25, borderWidth: 1, borderColor: "#dedede", backgroundColor: "#fff", shadowColor: "#000", shadowOpacity: .24, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 24, zIndex: 50 }, reactionChoice: { width: 37, height: 42, alignItems: "center", justifyContent: "center" }, reactionChoiceEmoji: { fontSize: 24 }, reactionSummary: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 7, borderRadius: 9 }, compactReactionSummary: { minWidth: 0, justifyContent: "center", gap: 3, paddingHorizontal: 2 }, reactionSummaryEmoji: { fontSize: 16 }, reactionSummaryText: { color: theme.colors.soft, fontSize: 11, fontWeight: "800" }, reactionSummaryTextActive: { color: theme.colors.brand }, reactionTotal: { color: theme.colors.muted, fontSize: 10, fontWeight: "800" }, action: { backgroundColor: "transparent", borderRadius: 9, paddingHorizontal: 7, minHeight: 36, justifyContent: "center" }, iconAction: { width: 34, height: 34, borderRadius: 9, justifyContent: "center", alignItems: "center", backgroundColor: "transparent" }, actionActive: { backgroundColor: "rgba(24,184,132,.16)" }, actionText: { color: theme.colors.soft, fontSize: 11, fontWeight: "700" },
   activitySummary: { minHeight: 28, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: "rgba(145,145,150,.28)", paddingTop: 8 }, activitySummaryLight: { borderTopColor: "rgba(101,103,107,.16)" }, reactionBreakdown: { flex: 1, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }, answerReactionStats: { minHeight: 24, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 5 }, activityText: { color: theme.colors.soft, fontSize: 10, fontWeight: "700" }, commentCount: { color: theme.colors.muted, fontSize: 10, fontWeight: "700" }, footerIconAction: { minWidth: 58, height: 34, paddingHorizontal: 6, flexDirection: "row", gap: 4, borderRadius: 9, alignItems: "center", justifyContent: "center" }, footerIcon: { color: theme.colors.soft, fontSize: 20, lineHeight: 23 }, compactFooterIcon: { fontSize: 16, lineHeight: 19 }, footerShareIcon: { color: theme.colors.soft, fontSize: 19, fontWeight: "500", transform: [{ rotate: "-12deg" }] }, footerActionLabel: { color: theme.colors.soft, fontSize: 10, fontWeight: "800", flexShrink: 1 }, compactFooterActionLabel: { fontSize: 9 },
   postOpenArea: { gap: 12 },
@@ -5517,7 +5384,7 @@ const styles = StyleSheet.create({
   reactionSummaryIconOnly: { minWidth: 42, paddingHorizontal: 7, justifyContent: "center" },
   empty: { alignItems: "center", backgroundColor: theme.colors.panel, borderRadius: 22, borderWidth: 1, borderColor: theme.colors.line, padding: 30, gap: 8 }, emptyIcon: { fontSize: 36 }, emptyTitle: { color: theme.colors.text, fontSize: 18, fontWeight: "800" }, emptyBody: { color: theme.colors.muted, textAlign: "center", lineHeight: 20 }, emptyButton: { marginTop: 8, backgroundColor: theme.colors.brand, borderRadius: 999, paddingHorizontal: 18, paddingVertical: 11 }, emptyButtonText: { color: "#06291e", fontWeight: "800" },
   loadMore: { alignSelf: "center", borderWidth: 1, borderColor: "#315945", backgroundColor: "#10291f", borderRadius: 999, paddingHorizontal: 20, paddingVertical: 12 }, loadMoreText: { color: "#9be8c7", fontWeight: "800" },
-  modal: { flex: 1, backgroundColor: theme.colors.bg }, modalHead: { minHeight: 62, borderBottomWidth: 1, borderBottomColor: theme.colors.line, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }, cancel: { color: theme.colors.soft, fontSize: 15 }, modalTitle: { color: theme.colors.text, fontWeight: "800", fontSize: 16 }, publish: { color: theme.colors.brand, fontWeight: "800", fontSize: 15 }, danger: { color: theme.colors.accent, fontWeight: "800" }, disabled: { opacity: .45 }, form: { padding: 18, gap: 15, paddingBottom: 40 }, formLabel: { color: theme.colors.soft, fontWeight: "800", fontSize: 12, textTransform: "uppercase", letterSpacing: .5 }, formLabelOptional: { color: theme.colors.muted, fontWeight: "700", textTransform: "none", letterSpacing: 0 }, optionGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, option: { width: "48%", backgroundColor: theme.colors.panel, borderColor: theme.colors.line, borderWidth: 1, borderRadius: 14, padding: 13 }, optionActive: { backgroundColor: "#173b2d", borderColor: theme.colors.brand }, optionText: { color: theme.colors.soft, fontWeight: "700" }, optionTextActive: { color: "#a9f2d2" }, detailFields: { gap: 7 }, fieldGroup: { gap: 5 }, fieldHeader: { gap: 2 }, fieldLabel: { color: theme.colors.text, fontSize: 14, fontWeight: "900" }, fieldHint: { color: theme.colors.muted, fontSize: 12, lineHeight: 17 }, fieldRequired: { color: theme.colors.brand, fontSize: 11, fontWeight: "900", textTransform: "uppercase", letterSpacing: .2 }, fieldOptional: { color: theme.colors.muted, fontSize: 11, fontWeight: "800", textTransform: "uppercase", letterSpacing: .2 }, titleInput: { color: theme.colors.text, fontSize: 22, fontWeight: "800", borderBottomWidth: 1, borderBottomColor: theme.colors.line, paddingVertical: 13 }, bodyInput: { minHeight: 150, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 18, padding: 15, color: theme.colors.text, fontSize: 15, lineHeight: 22 }, fieldInputInvalid: { borderColor: "#dc2626", borderBottomColor: "#dc2626" }, fieldError: { color: "#dc2626", fontSize: 12, lineHeight: 16, fontWeight: "800" }, input: { minHeight: 50, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 15, paddingHorizontal: 14, color: theme.colors.text }, counter: { alignItems: "flex-end", marginTop: -10 }, counterText: { color: theme.colors.muted, fontSize: 11 }, attachmentPanel: { gap: 10, padding: 13, borderRadius: 17, borderWidth: 1, borderColor: "#315348", backgroundColor: "#111d19" }, attachmentTitle: { color: theme.colors.text, fontSize: 15, fontWeight: "900" }, attachmentOptional: { color: theme.colors.muted, fontSize: 11, fontWeight: "800", textTransform: "uppercase", letterSpacing: .2 }, attachmentHint: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, marginTop: 2 }, previewImage: { width: 105, height: 105, borderRadius: 15 }, removeImage: { position: "absolute", right: 5, top: 5, width: 25, height: 25, borderRadius: 13, backgroundColor: "rgba(0,0,0,.75)", alignItems: "center", justifyContent: "center" }, removeImageText: { color: "#fff", fontSize: 18 }, addPhoto: { flexDirection: "row", alignItems: "center", gap: 12, borderWidth: 1, borderStyle: "dashed", borderColor: "#3f6554", borderRadius: 14, padding: 13 }, addPhotoIcon: { color: theme.colors.brand, fontSize: 24 }, addPhotoCopy: { flex: 1, minWidth: 0 }, addPhotoTitle: { color: theme.colors.text, fontWeight: "800" }, addPhotoBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 15, marginTop: 2 }, addPhotoChevron: { color: theme.colors.brand, fontSize: 25 }, safety: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, backgroundColor: "#211f17", borderRadius: 14, padding: 13 },
+  modal: { flex: 1, backgroundColor: theme.colors.bg }, modalHead: { minHeight: 62, borderBottomWidth: 1, borderBottomColor: theme.colors.line, paddingHorizontal: 16, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }, cancel: { color: theme.colors.soft, fontSize: 15 }, modalTitle: { color: theme.colors.text, fontWeight: "800", fontSize: 16 }, publish: { color: theme.colors.brand, fontWeight: "800", fontSize: 15 }, danger: { color: theme.colors.accent, fontWeight: "800" }, disabled: { opacity: .45 }, form: { padding: 18, gap: 15, paddingBottom: 40 }, formLabel: { color: theme.colors.soft, fontWeight: "800", fontSize: 12, textTransform: "uppercase", letterSpacing: .5 }, formLabelOptional: { color: theme.colors.muted, fontWeight: "700", textTransform: "none", letterSpacing: 0 }, optionGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 }, option: { width: "48%", backgroundColor: theme.colors.panel, borderColor: theme.colors.line, borderWidth: 1, borderRadius: 14, padding: 13 }, optionActive: { backgroundColor: "#173b2d", borderColor: theme.colors.brand }, optionText: { color: theme.colors.soft, fontWeight: "700" }, optionTextActive: { color: "#a9f2d2" }, detailFields: { gap: 7 }, fieldGroup: { gap: 5 }, fieldHeader: { gap: 2 }, fieldLabel: { color: theme.colors.text, fontSize: 14, fontWeight: "900" }, fieldHint: { color: theme.colors.muted, fontSize: 12, lineHeight: 17 }, fieldRequired: { color: theme.colors.brand, fontSize: 11, fontWeight: "900", textTransform: "uppercase", letterSpacing: .2 }, fieldOptional: { color: theme.colors.muted, fontSize: 11, fontWeight: "800", textTransform: "uppercase", letterSpacing: .2 }, titleInput: { color: theme.colors.text, fontSize: 17, fontWeight: "600", borderBottomWidth: 1, borderBottomColor: theme.colors.line, paddingVertical: 13 }, bodyInput: { minHeight: 150, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 18, padding: 15, color: theme.colors.text, fontSize: 15, lineHeight: 22 }, fieldInputInvalid: { borderColor: "#dc2626", borderBottomColor: "#dc2626" }, fieldError: { color: "#dc2626", fontSize: 12, lineHeight: 16, fontWeight: "800" }, input: { minHeight: 50, backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 15, paddingHorizontal: 14, color: theme.colors.text }, counter: { alignItems: "flex-end", marginTop: -10 }, counterText: { color: theme.colors.muted, fontSize: 11 }, attachmentPanel: { gap: 10, padding: 13, borderRadius: 17, borderWidth: 1, borderColor: "#315348", backgroundColor: "#111d19" }, attachmentTitle: { color: theme.colors.text, fontSize: 15, fontWeight: "900" }, attachmentOptional: { color: theme.colors.muted, fontSize: 11, fontWeight: "800", textTransform: "uppercase", letterSpacing: .2 }, attachmentHint: { color: theme.colors.muted, fontSize: 11, lineHeight: 16, marginTop: 2 }, previewImage: { width: 105, height: 105, borderRadius: 15 }, removeImage: { position: "absolute", right: 5, top: 5, width: 25, height: 25, borderRadius: 13, backgroundColor: "rgba(0,0,0,.75)", alignItems: "center", justifyContent: "center" }, removeImageText: { color: "#fff", fontSize: 18 }, addPhoto: { flexDirection: "row", alignItems: "center", gap: 12, borderWidth: 1, borderStyle: "dashed", borderColor: "#3f6554", borderRadius: 14, padding: 13 }, addPhotoIcon: { color: theme.colors.brand, fontSize: 24 }, addPhotoCopy: { flex: 1, minWidth: 0 }, addPhotoTitle: { color: theme.colors.text, fontWeight: "800" }, addPhotoBody: { color: theme.colors.muted, fontSize: 11, lineHeight: 15, marginTop: 2 }, addPhotoChevron: { color: theme.colors.brand, fontSize: 25 }, safety: { color: theme.colors.muted, fontSize: 12, lineHeight: 18, backgroundColor: "#211f17", borderRadius: 14, padding: 13 },
   previewVideo: { width: 105, height: 105, borderRadius: 15, backgroundColor: "#10291f", alignItems: "center", justifyContent: "center", gap: 6 }, previewVideoIcon: { color: "#9be8c7", fontSize: 28 }, previewVideoText: { color: "#d8f5e7", fontSize: 12, fontWeight: "900" },
   detailContent: { padding: 14, gap: 14, paddingBottom: 45 }, answersTitle: { color: theme.colors.text, fontSize: 19, fontWeight: "800", marginTop: 6 }, answerCard: { backgroundColor: theme.colors.panel, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 18, padding: 15, gap: 11 }, answerAvatar: { width: 36, height: 36, borderRadius: 12, backgroundColor: theme.colors.panel2 }, accepted: { color: "#7ee2b8", fontSize: 12, fontWeight: "800" }, acceptedLight: { color: "#126b4c" }, answerBody: { color: theme.colors.soft, lineHeight: 21 }, answerActions: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }, answerAction: { color: theme.colors.muted, fontWeight: "700", fontSize: 12 }, acceptAction: { color: theme.colors.brand, fontWeight: "800", fontSize: 12 }, answerComposer: { backgroundColor: theme.colors.panel, borderRadius: 18, borderWidth: 1, borderColor: theme.colors.line, padding: 12, gap: 10 }, answerInput: { minHeight: 75, color: theme.colors.text, fontSize: 14, textAlignVertical: "top" }, sendAnswer: { alignSelf: "flex-end", backgroundColor: theme.colors.brand, borderRadius: 999, paddingHorizontal: 15, paddingVertical: 10 }, sendAnswerText: { color: "#06291e", fontWeight: "800" }, locked: { color: theme.colors.muted, textAlign: "center", padding: 18 },
   signInAnswer: { backgroundColor: "#10291f", borderWidth: 1, borderColor: "#315945", borderRadius: 18, padding: 18, alignItems: "center", gap: 4 }, signInAnswerTitle: { color: "#9be8c7", fontSize: 16, fontWeight: "800" }, signInAnswerBody: { color: theme.colors.muted, fontSize: 12, textAlign: "center" },
@@ -5542,10 +5409,9 @@ const styles = StyleSheet.create({
   inlineCommunitiesLight: { marginHorizontal: 0, borderColor: "rgba(255,255,255,0.72)", borderRadius: 20, backgroundColor: "rgba(255,255,255,0.90)", shadowColor: "#101828", shadowOpacity: 0.13, shadowRadius: 15, shadowOffset: { width: 0, height: 8 }, elevation: 5 },
   inlineCommunityCardLight: { borderColor: "rgba(255,255,255,0.62)", backgroundColor: "rgba(240,242,245,0.84)", shadowColor: "#101828", shadowOpacity: 0.08, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 2 },
   // Keep category choices in one short, Uber-like horizontal row.
-  topicCardHorizontal: { minWidth: 108, minHeight: 66, paddingHorizontal: 12, alignItems: "center", justifyContent: "center" },
-  topicInlineLabelHorizontal: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7 },
-  topicInlineIconHorizontal: { fontSize: 32, lineHeight: 36, flexShrink: 0 },
-  topicTitleHorizontal: { color: theme.colors.muted, fontWeight: "600", textAlign: "center", letterSpacing: -0.28 },
+  topicCardHorizontal: { flex: 1, minWidth: 0, minHeight: 66, paddingHorizontal: 4, alignItems: "center", justifyContent: "center" },
+  topicInlineLabelHorizontal: { maxWidth: "100%", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7 },
+  topicTitleHorizontal: { flexShrink: 1, color: theme.colors.muted, fontWeight: "600", textAlign: "center", letterSpacing: -0.28 },
   // Reference composition: a single inset card with a triangular people
   // cluster, one benefit sentence, and a compact map affordance.
   peopleDiscoveryReferenceFrame: { padding: 10, backgroundColor: "#101010", borderColor: "#2f2f2f", borderRadius: 16, shadowColor: "#000000", shadowOpacity: 0.38, shadowRadius: 14, shadowOffset: { width: 0, height: 7 }, elevation: 7 },
@@ -5601,7 +5467,6 @@ const styles = StyleSheet.create({
   textPrimaryLight: { color: "#151719" },
   textBodyLight: { color: "#1c1e21" },
   textSecondaryLight: { color: "#65676b" },
-  topicGridOffset: { marginLeft: -8, paddingLeft: 0 },
   relevanceTitleCompact: { fontSize: 17, lineHeight: 21, fontWeight: "700" },
   feedControlsCompact: { minHeight: 46 },
   feedLocationButtonCompact: { minHeight: 46 },

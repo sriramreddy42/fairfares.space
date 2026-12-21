@@ -7,15 +7,18 @@ export function completedAt(ride: RidePost) {
   return Date.parse(/(?:Z|[+-]\d\d:\d\d)$/i.test(iso) ? iso : iso + "Z") || 0;
 }
 
-export function canReviewTrip(ride: RidePost) {
-  return ride.dispatchStatus === "COMPLETED" &&
-    (ride.activityRole === "DRIVER_NOTIFICATION" || (ride.activityRole === "MINE" && ride.type === "CARPOOL_REQUEST"));
+export function canReviewTrip(ride: RidePost, userId: number) {
+  if (!userId || !ride.ownerUserId || ride.ownerUserId === userId) return false;
+  if (ride.reviewViewerId != null && ride.reviewViewerId !== userId) return false;
+  return ride.dispatchStatus === "COMPLETED" && ride.type === "CARPOOL_REQUEST" && ride.role === "RIDER" &&
+    (ride.activityRole === "DRIVER_NOTIFICATION" ||
+      (ride.activityRole === "MINE" && Boolean(ride.acceptedDriverRideId)));
 }
 
-export function recentRiderTrip(rows: RidePost[], now = Date.now()) {
+export function recentRiderTrip(rows: RidePost[], userId: number, now = Date.now()) {
   return rows.filter(ride => {
     const age = now - completedAt(ride);
-    return canReviewTrip(ride) && ride.activityRole === "MINE" && !ride.myRating &&
+    return canReviewTrip(ride, userId) && ride.activityRole === "MINE" && !ride.myRating &&
       age >= -60000 && age <= 24 * 3600000;
   }).sort((a, b) => completedAt(b) - completedAt(a))[0];
 }

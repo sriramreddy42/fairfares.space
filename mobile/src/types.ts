@@ -433,6 +433,7 @@ export type RidePost = {
   matchScore: number;
   createdAt: string;
   activityRole?: "MINE" | "DRIVER_NOTIFICATION";
+  reviewViewerId?: number;
   dispatchStatus?: string;
   /** Operational stop: pickup, onboard, or a fixed rider drop-off. */
   dispatchPhase?: "PICKUP" | "ONBOARD" | "DROPOFF" | string;

@@ -20,3 +20,30 @@ export function pickupLabels(address: Address | undefined, city: string) {
 export function usablePickupFix(timestamp: number, accuracy: number | null, now = Date.now()) {
   return Math.abs(now - timestamp) <= 30000 && accuracy != null && accuracy >= 0 && accuracy <= 100;
 }
+
+export async function withinPickupDeadline<T>(request: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), ms); })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type PickupPosition = { timestamp: number; coords: { accuracy: number | null } };
+
+export async function resolvePickupPosition<T extends PickupPosition>(
+  lastKnown: () => Promise<T | null>,
+  fresh: () => Promise<T>,
+  active: () => boolean
+) {
+  // Don't start a second GPS acquisition when the phone already has a recent precise fix.
+  const cached = await withinPickupDeadline(lastKnown().catch(() => null), 250);
+  if (!active()) return;
+  if (cached && usablePickupFix(cached.timestamp, cached.coords.accuracy) &&
+      Math.abs(Date.now() - cached.timestamp) <= 10000 && cached.coords.accuracy! <= 25) return cached;
+  return withinPickupDeadline(fresh(), 6000);
+}
