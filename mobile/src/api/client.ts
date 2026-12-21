@@ -1,3 +1,4 @@
+import { tripEta } from "../utils/tripEta";
 import { removeChatMediaDraft } from "../utils/chatMediaDrafts";
 import { BootstrapPayload, Car, ChatConversation, ChatGroupMember, ChatMessage, Community, CommunityPost, CommunityUserProfile, GasFuelType, GasPriceResponse, HousingActivityPost, HousingPost, RentalBooking, RentalCarListingInput, RentalQuote, RentalSearchInput, RentalServiceBooking, RideDispatchSummary, RideDriverProfile, RideInput, RidePost, RideType, ServiceItem, StaffPickupBooking } from "../types";
 import Constants from "expo-constants";
@@ -872,12 +873,12 @@ export async function getRideListing(rideId: string) {
   return payload.rides[0] || null;
 }
 
-let lockTrip: { id: string; phase?: string; status?: string; label: string; eta?: number; expires: number } | undefined;
+let lockTrip: { id: string; phase?: string; status?: string; label: string; eta?: number; expires: number; fetched?: number } | undefined;
 
 function publishLockTrip() {
   if (!lockTrip) return;
   const eta = lockTrip.expires > Date.now() ? lockTrip.eta : undefined;
-  NativeModules.FairFaresTripBridge?.sync(lockTrip.id, lockTrip.label + (eta ? " · " + eta + " min" : ""));
+  NativeModules.FairFaresTripBridge?.sync(lockTrip.id, lockTrip.label, eta || 0, eta ? lockTrip.expires : 0);
 }
 
 function syncLockScreen(rows: RidePost[]) {
@@ -891,7 +892,7 @@ function syncLockScreen(rows: RidePost[]) {
     : dropoff ? "Heading to destination" : "Heading to pickup";
   if (!active) {
     lockTrip = undefined;
-    NativeModules.FairFaresTripBridge?.sync("", "");
+    NativeModules.FairFaresTripBridge?.sync("", "", 0, 0);
     return;
   }
   if (lockTrip?.id !== active.id || lockTrip.phase !== active.dispatchPhase || lockTrip.status !== active.dispatchStatus) {
@@ -1104,11 +1105,16 @@ export async function reportMobileRideIssue(rideId: string, category: "SAFETY" |
 }
 
 export async function updateRideDriverLocation(rideId: string, latitude: number, longitude: number) {
-  return request<{ ok: boolean; location: { latitude: number; longitude: number; status: string } }>("/api/mobile/rides/driver-location", {
+  const result = await request<{ ok: boolean; location: { latitude: number; longitude: number; status: string } }>("/api/mobile/rides/driver-location", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rideId, latitude, longitude })
   });
+  // The OS can deliver driver fixes while the map screen is closed.
+  if (lockTrip?.id === rideId && lockTrip.status === "EN_ROUTE" && Date.now() - (lockTrip.fetched || 0) >= 15000) {
+    await getRideDriverLocation(rideId).catch(() => undefined);
+  }
+  return result;
 }
 
 export function manageTripShare(rideId: string, stop: boolean) {
@@ -1120,6 +1126,7 @@ export function manageTripShare(rideId: string, stop: boolean) {
 
 export async function getRideDriverLocation(rideId: string) {
   const current = lockTrip;
+  const started = Date.now();
   const result = await request<{
     ok: boolean;
     available: boolean;
@@ -1129,11 +1136,12 @@ export async function getRideDriverLocation(rideId: string) {
     location?: { latitude: number; longitude: number; updatedAt: string; ageSeconds: number };
     trip?: { distanceMiles: number; etaMinutes: number | null; source: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE" } | null;
   }>(`/api/mobile/rides/driver-location?rideId=${encodeURIComponent(rideId)}`);
-  if (current && current === lockTrip && current.id === rideId && current.status === "EN_ROUTE") {
-    const age = result.location?.ageSeconds ?? Infinity;
-    current.eta = result.status === current.status && result.phase === current.phase && age < 90
-      ? result.trip?.etaMinutes || undefined : undefined;
-    current.expires = Date.now() + Math.min(30, 90 - age) * 1000;
+  if (current && current === lockTrip && current.id === rideId && current.status === "EN_ROUTE"
+      && started >= (current.fetched || 0)) {
+    const eta = tripEta(current.status, current.phase, result, started);
+    current.fetched = started;
+    current.eta = eta?.minutes;
+    current.expires = eta?.expires || 0;
     publishLockTrip();
   }
   return result;
@@ -1164,11 +1172,11 @@ export async function getRidePickupContact(rideId: string) {
   );
 }
 
-export async function rateCompletedRide(rideId: string, score: number, comment = "", tags: string[] = []) {
+export async function rateCompletedRide(rideId: string, score: number, comment = "", tags: string[] = [], publicComment = false) {
   return request<{ ok: boolean; score: number }>("/api/mobile/rides/rating", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rideId, score, comment, tags })
+    body: JSON.stringify({ rideId, score, comment, tags, publicComment })
   });
 }
 
@@ -3451,8 +3459,8 @@ export type MemberRatingDetails = {
   reviews: Array<{ score: number; comment: string; createdAt: string; context: string }>;
 };
 
-export async function getMemberRatingDetails(userId: number) {
-  const payload = await request<{ ok: boolean } & MemberRatingDetails>(`/api/mobile/member-ratings?user_id=${encodeURIComponent(String(userId))}`);
+export async function getMemberRatingDetails(userId: number, offset = 0) {
+  const payload = await request<{ ok: boolean } & MemberRatingDetails>(`/api/mobile/member-ratings?user_id=${encodeURIComponent(String(userId))}&offset=${offset}`);
   return { summary: payload.summary, breakdown: payload.breakdown, reviews: payload.reviews };
 }
 

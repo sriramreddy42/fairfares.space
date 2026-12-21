@@ -1896,6 +1896,8 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, completed_request["public_id"], "ARRIVED")[0], 200)
         self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, completed_request["public_id"], "COMPLETED")[0], 200)
         with app.db() as con:
+            self.assertEqual(con.execute("SELECT status FROM ride_posts WHERE id=?", (offer["id"],)).fetchone()[0], "ACTIVE")
+            self.assertEqual(con.execute("SELECT status FROM ride_posts WHERE id=?", (completed_request["id"],)).fetchone()[0], "COMPLETED")
             second_active = con.execute(
                 "SELECT status, journey_phase, stop_order, dropoff_order FROM ride_dispatch_notifications WHERE request_ride_post_id = ?",
                 (int(remaining_request["id"]),),
@@ -1914,11 +1916,59 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(final_payload["ride"]["tripPassengerCount"], 2)
         self.assertEqual(final_payload["ride"]["tripExpectedContribution"], 50.0)
         with app.db() as con:
+            self.assertEqual(con.execute("SELECT status FROM ride_posts WHERE id=?", (offer["id"],)).fetchone()[0], "COMPLETED")
+            self.assertFalse(app.carpool_availability(con, [offer["public_id"]]))
             remaining_active = con.execute(
                 "SELECT COUNT(*) AS count FROM ride_dispatch_notifications WHERE driver_ride_post_id = ? AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')",
                 (int(offer["id"]),),
             ).fetchone()
         self.assertEqual(remaining_active["count"], 0)
+        with app.db() as con:
+            con.execute("INSERT INTO sessions(token,user_id) VALUES ('feedback-rider', ?)", (self.rider_id,))
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def rider_activity():
+            rows = self.request_json(server, "GET", "/api/mobile/rides/activity", "feedback-rider")[1]["rides"]
+            return next(row for row in rows if row["id"] == first["public_id"])
+
+        finished = rider_activity()
+        self.assertEqual(finished["dispatchStatus"], "COMPLETED")
+        self.assertTrue(finished["dispatchRespondedAt"])
+        self.assertFalse(finished["myRating"])
+        payload = {"rideId": first["public_id"], "score": 5, "comment": "Private trip note"}
+        self.assertEqual(self.request_json(server, "POST", "/api/mobile/rides/rating", "feedback-rider", payload)[0], 200)
+        self.assertEqual(rider_activity()["myRating"], 5)
+        self.assertEqual(self.request_json(server, "POST", "/api/mobile/rides/rating", "feedback-rider", payload)[0], 409)
+
+
+        with app.db() as con:
+            con.execute("INSERT INTO sessions(token,user_id) VALUES ('second-rider', ?)", (rider_two_id,))
+            con.execute("""INSERT INTO user_ratings
+                (reviewer_user_id, reviewed_user_id, context_type, context_public_id, score, comment)
+                VALUES (?, ?, 'CHAT', 'conversation', 3, 'Helpful reply')""", (self.rider_id, self.driver_id))
+        second_rating = {"rideId": second["public_id"], "score": 4, "comment": "Smooth ride", "publicComment": True}
+        self.assertEqual(self.request_json(server, "POST", "/api/mobile/rides/rating", "second-rider", second_rating)[0], 200)
+        path = f"/api/mobile/member-ratings?user_id={self.driver_id}"
+        code, details = self.request_json(server, "GET", path)
+        self.assertEqual(code, 200, details)
+        self.assertEqual(details["summary"]["count"], 3)
+        self.assertEqual(details["summary"]["average"], 4)
+        self.assertEqual(details["breakdown"]["5"], 1)
+        self.assertNotIn("Private trip note", str(details))
+        self.assertCountEqual([(r["context"], r["comment"]) for r in details["reviews"]],
+                              [("Chitthi", "Helpful reply"), ("Carpool ride", "Smooth ride"), ("Carpool ride", "")])
+        with app.db() as con:
+            con.executemany("""INSERT INTO user_ratings
+                (reviewer_user_id, reviewed_user_id, context_type, context_public_id, score, comment)
+                VALUES (?, ?, 'CHAT', ?, 5, ?)""",
+                [(self.rider_id, self.driver_id, str(n), f"Review {n}") for n in range(30)])
+        page1 = self.request_json(server, "GET", path)[1]["reviews"]
+        page2 = self.request_json(server, "GET", path + "&offset=30")[1]["reviews"]
+        self.assertEqual((len(page1), len(page2)), (30, 3))
+        self.assertEqual(len({row["comment"] for row in page1 + page2}), 33)
 
     @patch.object(app, "send_mobile_push_for_users")
     def test_cancelling_future_rider_replans_without_moving_active_pickup(self, _mock_push):
@@ -2474,6 +2524,43 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         code, body = self.request_json(server, "POST", path, "rider-date", booking)
         self.assertEqual(code, 201, body)
         self.assertEqual(body["dispatch"]["notifiedCount"], 1)
+
+    @patch.object(app, "road_route_totals", return_value=None)
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_device_pickup_is_private_until_confirmation(self, push, routes):
+        with app.db() as con:
+            con.executemany("INSERT INTO sessions(token,user_id) VALUES (?,?)",
+                            [("gps-driver", self.driver_id), ("gps-rider", self.rider_id)])
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        path = "/api/mobile/rides"
+        trip = {"city": "Denver, CO", "pickupTime": "8:00 AM", "pickupDate": "2099-08-04",
+                "privatePoints": 1, "origin": "Denver, CO", "originLat": 39.73921, "originLng": -104.99031,
+                "destination": "Colorado Springs, CO", "destinationLat": 38.8339, "destinationLng": -104.8214}
+        listing = dict(trip, rideType="CARPOOL_OFFER", seats=4, approvalRequired=True,
+                       roundTrip=True, returnTime="5:00 PM", vehicleMakeModel="Test Car", licensePlate="TEST123")
+        code, body = self.request_json(server, "POST", path, "gps-driver", listing)
+        self.assertEqual(code, 201, body)
+        self.assertEqual(body["ride"]["originLat"], trip["originLat"])
+        offers = self.request_json(server, "GET", path + "?type=CARPOOL_OFFER")[1]["rides"]
+        outbound = next(row for row in offers if row["id"] == body["ride"]["id"])
+        inbound = next(row for row in offers if row["id"] != outbound["id"])
+        self.assertEqual(outbound["originLat"], 39.74)
+        self.assertEqual(inbound["destinationLng"], -104.99)
+        request = dict(trip, rideType="CARPOOL_REQUEST", seats=1, selectedDriverOfferId=outbound["id"])
+        code, result = self.request_json(server, "POST", path, "gps-rider", request)
+        self.assertEqual(code, 201, result)
+        request_id = result["ride"]["id"]
+        def driver_view():
+            rows = self.request_json(server, "GET", path + "/activity", "gps-driver")[1]["rides"]
+            return next(row for row in rows if row["id"] == request_id)
+        self.assertEqual(driver_view()["originLat"], 39.74)
+        code, response = self.request_json(server, "POST", path + "/dispatch", "gps-driver",
+                                           {"rideId": request_id, "action": "ACCEPT"})
+        self.assertEqual(code, 200, response)
+        self.assertEqual(driver_view()["originLat"], trip["originLat"])
 
     def test_saved_search_must_fit_forward_segment(self):
         with app.db() as con:

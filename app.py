@@ -342,7 +342,7 @@ POST_RETURN_FEE_RULES = (
     ("Extra mileage", "PER_MILE", 0.15, "Mileage over agreed allowance", 50),
 )
 ASSET_VERSION = "20260811-navigation-detail-motion"
-BACKEND_RELEASE = "chitthi-durable-outbox-v11"
+BACKEND_RELEASE = "carpool-reviews-ios-91"
 DEFAULT_CORS_ALLOWED_ORIGINS = {
     "https://fairfares.onrender.com",
     "https://fairfare.space",
@@ -8668,6 +8668,7 @@ def init_db() -> None:
         # Structured ride feedback is deliberately stored separately from the
         # written review.  Safety reports remain private; only aggregated,
         # well-supported positive signals are eligible for public badges.
+        ensure_column(con, "ride_ratings", "public_comment", "public_comment INTEGER NOT NULL DEFAULT 0")
         ensure_column(con, "ride_ratings", "feedback_tags", "feedback_tags TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ask_community_posts", "details_json", "details_json TEXT NOT NULL DEFAULT '{}'")
         ensure_column(con, "ask_community_posts", "fulfillment_status", "fulfillment_status TEXT NOT NULL DEFAULT 'OPEN'")
@@ -8968,6 +8969,8 @@ def init_db() -> None:
         ensure_column(con, "ride_posts", "ride_type", "ride_type TEXT NOT NULL DEFAULT 'GENERAL_REQUEST'")
         ensure_column(con, "ride_posts", "rider_role", "rider_role TEXT NOT NULL DEFAULT 'RIDER'")
         ensure_column(con, "ride_posts", "title", "title TEXT NOT NULL DEFAULT ''")
+        # Bit 1 protects a GPS pickup. Bit 2 protects it on the return leg.
+        ensure_column(con, "ride_posts", "private_points", "private_points INTEGER NOT NULL DEFAULT 0")
         ensure_column(con, "ride_posts", "origin_label", "origin_label TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_posts", "origin_lat", "origin_lat REAL NOT NULL DEFAULT 0")
         ensure_column(con, "ride_posts", "origin_lng", "origin_lng REAL NOT NULL DEFAULT 0")
@@ -22852,6 +22855,7 @@ def mobile_ride_payload(
     owner_rating_summary: dict[str, object] | None = None,
     owner_profile_loaded: bool = False,
     ride_currency: tuple[str, str] | None = None,
+    share_points: bool = False,
 ) -> dict[str, object]:
     origin_point = origin_point or {}
     destination_point = destination_point or {}
@@ -22957,6 +22961,16 @@ def mobile_ride_payload(
         ),
         "createdAt": row_value(row, "created_at"),
     }
+    private_points = int(row_value(row, "private_points") or 0)
+    if private_points:
+        payload["privatePoints"] = private_points
+        if not (include_private_vehicle or share_points):
+            for bit, endpoint in ((1, "origin"), (2, "destination")):
+                if private_points & bit:
+                    for axis in ("Lat", "Lng"):
+                        key = endpoint + axis
+                        if payload[key] is not None:
+                            payload[key] = round(payload[key], 2)
     if include_private_vehicle:
         payload["licensePlate"] = row_value(row, "license_plate")
         payload["licenseState"] = row_value(row, "license_state")
@@ -23247,6 +23261,11 @@ def clone_carpool_offer_occurrence(
             row_value(template, "license_plate"), row_value(template, "license_state"), row_value(template, "preferences"), row_value(template, "notes"),
         ),
     )
+    private_points = int(row_value(template, "private_points") or 0)
+    if private_points:
+        if reverse_route:
+            private_points = ((private_points & 1) << 1) | ((private_points & 2) >> 1)
+        con.execute("UPDATE ride_posts SET private_points=? WHERE id=?", (private_points, cursor.lastrowid))
     return int(cursor.lastrowid or 0)
 
 
@@ -24020,7 +24039,18 @@ def apply_ride_dispatch_action(
                 # The current row was marked COMPLETED above, and no onboard
                 # riders remain.  Contributions are an agreed expectation,
                 # not a FairFares payment or charge.
-                journey_completed = True
+                offer_id = notification["driver_ride_post_id"]
+                # Close this occurrence only after every passenger has finished.
+                journey_completed = bool(con.execute("""
+                    UPDATE ride_posts SET status='COMPLETED', updated_at=CURRENT_TIMESTAMP
+                    WHERE id=? AND ride_type='CARPOOL_OFFER' AND status='ACTIVE'
+                      AND NOT EXISTS (SELECT 1 FROM ride_dispatch_notifications
+                          WHERE driver_ride_post_id=? AND status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS'))
+                """, (offer_id, offer_id)).rowcount)
+                if journey_completed:
+                    con.execute("""UPDATE ride_dispatch_notifications
+                        SET status='EXPIRED', responded_at=CURRENT_TIMESTAMP
+                        WHERE driver_ride_post_id=? AND status='PENDING'""", (offer_id,))
                 completion_summary = con.execute(
                     """
                     SELECT COALESCE(SUM(requests.seats), 0) AS rider_count,
@@ -24204,7 +24234,7 @@ def apply_ride_dispatch_action(
         " ".join(push_body_parts).strip() or "Open FairFares to review your carpool activity.",
         {"type": "CARPOOL_STATUS", "rideId": ride_public_id, "status": next_status, "target": "activity"},
     )
-    response = mobile_ride_payload(updated) if updated else mobile_ride_payload(request_row)
+    response = mobile_ride_payload(updated or request_row, share_points=rider_action or next_status in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"})
     response["activityRole"] = "DRIVER_NOTIFICATION"
     response["dispatchStatus"] = next_status
     response["dispatchDropoffOrder"] = int(row_value(updated, "dispatch_dropoff_order") or 0) if updated else 0
@@ -47374,6 +47404,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if user_id <= 0:
             self.send_json({"ok": False, "message": "Member not found."}, 404)
             return
+        try:
+            offset = max(0, min(int(params.get("offset", ["0"])[0]), 2147483647))
+        except ValueError:
+            offset = 0
         breakdown = {str(score): 0 for score in range(1, 6)}
         try:
             with db() as con:
@@ -47401,16 +47435,19 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 review_rows = con.execute(
                     """
                     SELECT score, comment, created_at, context FROM (
-                        SELECT score, comment, created_at, 'FairFares interaction' AS context
+                        SELECT id, score, comment, created_at,
+                               CASE context_type WHEN 'CHAT' THEN 'Chitthi' WHEN 'HOUSING' THEN 'Housing'
+                                   WHEN 'COMMUNITY' THEN 'Community' ELSE 'FairFares interaction' END AS context
                         FROM user_ratings
-                        WHERE reviewed_user_id = ? AND status = 'PUBLISHED' AND TRIM(comment) <> ''
+                        WHERE reviewed_user_id = ? AND status = 'PUBLISHED'
                         UNION ALL
-                        SELECT score, comment, created_at, 'Carpool ride' AS context
+                        SELECT id, score, CASE WHEN public_comment=1 THEN comment ELSE '' END,
+                               created_at, 'Carpool ride' AS context
                         FROM ride_ratings
-                        WHERE rated_user_id = ? AND TRIM(comment) <> ''
-                    ) ORDER BY created_at DESC LIMIT 30
+                        WHERE rated_user_id = ?
+                    ) ORDER BY created_at DESC, context, id DESC LIMIT 30 OFFSET ?
                     """,
-                    (user_id, user_id),
+                    (user_id, user_id, offset),
                 ).fetchall()
         except sqlite3.Error:
             self.send_json({"ok": False, "message": "Ratings are temporarily unavailable."}, 503)
@@ -47420,7 +47457,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "summary": user_rating_summary(user_id),
             "breakdown": breakdown,
             # Reviewers remain anonymous to prevent ratings from becoming a new
-            # contact-discovery channel. Their optional feedback is public.
+            # contact-discovery channel. Private trip notes never leave the service.
             "reviews": [{
                 "score": int(row_value(row, "score") or 0),
                 "comment": clean_text_value(row_value(row, "comment"), 500),
@@ -47714,6 +47751,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             for row in incoming_rows:
                 payload = mobile_ride_payload(
                     row,
+                    share_points=row_value(row, "dispatch_status") in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"},
                     allow_google_routes=False,
                     owner_rating_summary=owner_ratings.get(int(row_value(row, "user_id") or 0)),
                     owner_profile_loaded=True,
@@ -47951,6 +47989,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         payload = self.read_json_body()
         ride_public_id = clean_text_value(payload.get("rideId") or payload.get("ride_id"), 40)
         comment = clean_text_value(payload.get("comment"), 500)
+        public_comment = bool(comment) and payload.get("publicComment") is True
+        if public_comment:
+            moderation_error = public_content_moderation_error(comment)
+            if moderation_error:
+                self.send_json({"ok": False, "error": moderation_error}, 400)
+                return
         requested_tags = payload.get("tags") or []
         if not isinstance(requested_tags, list):
             requested_tags = []
@@ -47990,10 +48034,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 con.execute(
                     """
                     INSERT INTO ride_ratings
-                    (dispatch_notification_id, rater_user_id, rated_user_id, rater_role, score, comment, feedback_tags)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (dispatch_notification_id, rater_user_id, rated_user_id, rater_role, score, comment, feedback_tags, public_comment)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (int(row_value(dispatch, "id") or 0), user_id, rated_user_id, rater_role, score, comment, ",".join(feedback_tags)),
+                    (int(row_value(dispatch, "id") or 0), user_id, rated_user_id, rater_role, score, comment, ",".join(feedback_tags), int(public_comment)),
                 )
             except sqlite3.IntegrityError:
                 self.send_json({"ok": False, "error": "You already rated this trip."}, 409)
@@ -49617,6 +49661,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         # coordinate pair therefore accompanies a chosen/verified place and
         # its displayed label must remain the label they selected. Regeocoding
         # here previously replaced POIs with their enclosing city name.
+        private_points = int(payload["privatePoints"]) if str(payload.get("privatePoints")) in {"1", "2", "3"} else 0
         origin_point = ride_submission_point(origin, city, origin_lat, origin_lng)
         destination_point = ride_submission_point(destination, city, destination_lat, destination_lng)
         if not valid_ride_coordinate_pair(origin_lat, origin_lng) and ride_airport_resolution_is_broad(origin, origin_point):
@@ -49683,6 +49728,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                      vehicle_make_model, vehicle_year, vehicle_color, license_plate, license_state, preferences, notes, now,
                      int(row_value(existing, "id") or 0), int(row_value(user, "id") or 0)),
                 )
+                # Preserve GPS privacy when an older app edits an existing ride.
+                if "privatePoints" in payload:
+                    con.execute("UPDATE ride_posts SET private_points=? WHERE id=?", (private_points, existing["id"]))
                 if ride_type == "SCHEDULED_REQUEST":
                     con.execute("DELETE FROM ride_instances WHERE ride_post_id = ?", (int(row_value(existing, "id") or 0),))
                     create_ride_instances(con, int(row_value(existing, "id") or 0), start_date, end_date, days_of_week, pickup_time)
@@ -49857,6 +49905,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     ),
                 )
                 ride_post_id = int(cursor.lastrowid)
+                if private_points:
+                    con.execute("UPDATE ride_posts SET private_points=? WHERE id=?", (private_points, ride_post_id))
             if ride_type == "SCHEDULED_REQUEST":
                 create_ride_instances(con, ride_post_id, start_date, end_date, days_of_week, pickup_time)
             row = con.execute("SELECT * FROM ride_posts WHERE id = ?", (ride_post_id,)).fetchone()

@@ -1,3 +1,5 @@
+import { RiderFeedback } from "../components/RiderFeedback";
+import { canReviewTrip, completedAt } from "../utils/completedRide";
 import { TripSafety } from "../components/TripSafety";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -158,6 +160,7 @@ function pickupDropCopy(ride: RidePost) {
 }
 
 function statusCopy(ride: RidePost) {
+  if ((ride.dispatchStatus || ride.status) === "COMPLETED") return "Completed";
   if (ride.isExpired) return "Expired";
   const dispatch = (ride.dispatchStatus || "").toUpperCase();
   const status = (dispatch || ride.status || "ACTIVE").toUpperCase();
@@ -273,7 +276,8 @@ function ActivityIcon({ kind, color }: { kind: "route" | "items" | "riders" | "l
 }
 
 export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHousing, onEditHousing, onOpenServices, onOpenRideOwner, onRequireLogin }: Props) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const te = language === "te";
   const isLight = isLightAppearance(useColorScheme());
   const { width: windowWidth } = useWindowDimensions();
   const layout = useResponsiveLayout();
@@ -289,6 +293,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   const [housingCompletionBusyId, setHousingCompletionBusyId] = useState("");
   const [ratingRide, setRatingRide] = useState<RidePost | null>(null);
   const [ratingScore, setRatingScore] = useState(0);
+  const [publicComment, setPublicComment] = useState(false);
   const [ratingComment, setRatingComment] = useState("");
   const [rideDetailsRide, setRideDetailsRide] = useState<RidePost | null>(null);
   const [riderDriverLocations, setRiderDriverLocations] = useState<Record<string, RiderDriverLocation>>({});
@@ -419,13 +424,14 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   }, [driverListedRides, upcomingRides, pendingRiderRequests]);
   const pastRides = useMemo(() => {
     const seen = new Set<string>();
+    const finishedOffers = new Set(displayableRides.filter(ride => ride.dispatchStatus === "COMPLETED" && isIncomingRiderRequest(ride)).map(ride => ride.matchedRideId));
     return displayableRides.filter((ride) => {
-      if (isUpcomingRide(ride)) return false;
+      if (isUpcomingRide(ride) || (isDriverListedRide(ride) && finishedOffers.has(ride.id))) return false;
       const key = `${ride.activityRole || ""}:${ride.id}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
-    });
+    }).sort((a, b) => completedAt(b) - completedAt(a));
   }, [displayableRides]);
   const upcomingBookings = useMemo(() => bookings.filter(isUpcomingBooking), [bookings]);
   const pastBookings = useMemo(() => bookings.filter((booking) => !isUpcomingBooking(booking)), [bookings]);
@@ -759,11 +765,11 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     if (!ratingRide || !ratingScore) return;
     setRideActionBusyId(ratingRide.id);
     try {
-      await rateCompletedRide(ratingRide.id, ratingScore, ratingComment);
+      await rateCompletedRide(ratingRide.id, ratingScore, ratingComment, [], publicComment);
       setRides((current) => current.map((ride) => ride.id === ratingRide.id ? { ...ride, myRating: ratingScore } : ride));
       setRatingRide(null);
       setRatingScore(0);
-      setRatingComment("");
+      setRatingComment(""); setPublicComment(false);
       Alert.alert("Rating submitted", "Thanks for helping keep the FairFares carpool community trustworthy.");
     } catch (error) {
       Alert.alert("Rating unavailable", error instanceof Error ? error.message : "Could not save this rating.");
@@ -1051,12 +1057,12 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
 
       {pastRides.slice(0, 2).map((ride) => (
         <TouchableOpacity key={`past-ride-${ride.id}`} style={styles.pastFeature} activeOpacity={0.88} onPress={() => setRideDetailsRide(ride)} accessibilityRole="button" accessibilityLabel={`Open completed ride details for ${routeLabel(ride)}`}>
-          <Text style={styles.roleBadge}>{statusCopy(ride)}</Text>
+          <Text style={styles.roleBadge}>{te && statusCopy(ride) === "Completed" ? "పూర్తయింది" : statusCopy(ride)}</Text>
           <Text style={styles.cardTitle} numberOfLines={2}>{routeLabel(ride)}</Text>
           <Text style={styles.cardMeta}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text>
           <Text style={styles.cardMeta}>{ride.contributionPerSeat ? money(ride.contributionPerSeat, ride.currencySymbol || "") : "Direct agreement"}</Text>
           <View style={styles.actionRow}>
-            {ride.myRating ? <View style={styles.ratedPill}><Text style={styles.ratedPillText}>{"★".repeat(ride.myRating)} Rated</Text></View> : <TouchableOpacity style={styles.secondaryPill} onPress={() => { setRatingRide(ride); setRatingScore(0); setRatingComment(""); }}><Text style={styles.secondaryPillText}>☆ Rate {isIncomingRiderRequest(ride) ? "rider" : "driver"}</Text></TouchableOpacity>}
+            {canReviewTrip(ride) && (ride.myRating ? <View style={styles.ratedPill}><Text style={styles.ratedPillText}>{"★".repeat(ride.myRating)} {te ? "రేటింగ్ ఇచ్చారు" : "Rated"}</Text></View> : <TouchableOpacity style={styles.secondaryPill} onPress={() => { setRatingRide(ride); setRatingScore(0); setRatingComment(""); setPublicComment(false); }}><Text style={styles.secondaryPillText}>☆ {te ? (isIncomingRiderRequest(ride) ? "ప్రయాణికుడికి రేటింగ్ ఇవ్వండి" : "డ్రైవర్‌కు రేటింగ్ ఇవ్వండి") : isIncomingRiderRequest(ride) ? "Rate rider" : "Rate driver"}</Text></TouchableOpacity>)}
             <TouchableOpacity style={styles.secondaryPill} onPress={handleReserveRide}>
               <Text style={styles.secondaryPillText}>↻ Rebook</Text>
             </TouchableOpacity>
@@ -1129,7 +1135,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
             )}
             <View style={styles.rideDetailsSummary}>
               <View style={styles.rideDetailsTitleRow}>
-                <View style={styles.rideDetailsTitleCopy}><Text style={styles.rideDetailsEyebrow}>Completed carpool</Text><Text style={styles.rideDetailsTitle}>Ride with {ratingTargetName(rideDetailsRide)}</Text></View>
+                <View style={styles.rideDetailsTitleCopy}><Text style={styles.rideDetailsEyebrow}>{te ? "పూర్తయిన ప్రయాణం" : "Completed carpool"}</Text><Text style={styles.rideDetailsTitle}>Ride with {ratingTargetName(rideDetailsRide)}</Text></View>
                 <View style={styles.rideDetailsAvatar}><Text style={styles.rideDetailsAvatarText}>{avatarInitials(ratingTargetName(rideDetailsRide), "FF")}</Text></View>
               </View>
               <Text style={styles.rideDetailsDate}>{compactDate(rideDetailsRide.pickupDate || rideDetailsRide.startDate, rideDetailsRide.pickupTime)}</Text>
@@ -1140,32 +1146,38 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
               <View style={styles.timelineConnector} />
               <View style={styles.rideDetailsTimelineRow}><View style={styles.timelineEndDot} /><View style={styles.rideDetailsTimelineCopy}><Text style={styles.rideDetailsTimelineLabel}>Drop-off</Text><Text style={styles.rideDetailsTimelineValue}>{cleanRoutePoint(rideDetailsRide.destination) || "Drop-off location"}</Text></View></View>
             </View>
-            <TouchableOpacity style={styles.rideDetailsRow} onPress={() => { setRideDetailsRide(null); setRatingRide(rideDetailsRide); setRatingScore(rideDetailsRide.myRating || 0); setRatingComment(""); }}><Text style={styles.rideDetailsRowIcon}>☆</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>{rideDetailsRide.myRating ? `Rated ${rideDetailsRide.myRating} stars` : "Rate this ride"}</Text><Text style={styles.rideDetailsRowText}>Your feedback helps keep FairFares trusted.</Text></View><Text style={styles.rideDetailsChevron}>›</Text></TouchableOpacity>
+            {canReviewTrip(rideDetailsRide) && !rideDetailsRide.myRating && <TouchableOpacity style={styles.rideDetailsRow} onPress={() => { setRideDetailsRide(null); setRatingRide(rideDetailsRide); setRatingScore(rideDetailsRide.myRating || 0); setRatingComment(""); setPublicComment(false); }}><Text style={styles.rideDetailsRowIcon}>☆</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>{te ? "ఈ ప్రయాణానికి రేటింగ్ ఇవ్వండి" : "Rate this ride"}</Text><Text style={styles.rideDetailsRowText}>{te ? "మీ అభిప్రాయం మాకు ముఖ్యం." : "Your feedback helps keep FairFares trusted."}</Text></View><Text style={styles.rideDetailsChevron}>›</Text></TouchableOpacity>}
             <View style={styles.rideDetailsRow}><Text style={styles.rideDetailsRowIcon}>⌂</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>Your addresses stay private</Text><Text style={styles.rideDetailsRowText}>After the ride, the driver cannot view your pickup or drop-off details.</Text></View></View>
-            <TouchableOpacity style={styles.rideDetailsRow} onPress={() => Alert.alert("Trip summary", `${routeLabel(rideDetailsRide)}\n${compactDate(rideDetailsRide.pickupDate || rideDetailsRide.startDate, rideDetailsRide.pickupTime)}\n${rideDetailsRide.contributionPerSeat ? money(rideDetailsRide.contributionPerSeat, rideDetailsRide.currencySymbol || "") : "Direct agreement"}`)}><Text style={styles.rideDetailsRowIcon}>▤</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>Trip summary</Text><Text style={styles.rideDetailsRowText}>Review the route, date, and agreed contribution.</Text></View><Text style={styles.rideDetailsChevron}>›</Text></TouchableOpacity>
+            <TouchableOpacity style={styles.rideDetailsRow} onPress={() => Alert.alert("Trip summary", `${routeLabel(rideDetailsRide)}\n${compactDate(rideDetailsRide.pickupDate || rideDetailsRide.startDate, rideDetailsRide.pickupTime)}\n${rideDetailsRide.contributionPerSeat ? money(rideDetailsRide.contributionPerSeat, rideDetailsRide.currencySymbol || "") : "Direct agreement"}`)}><Text style={styles.rideDetailsRowIcon}>▤</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>{te ? "ప్రయాణ వివరాలు" : "Trip summary"}</Text><Text style={styles.rideDetailsRowText}>Review the route, date, and agreed contribution.</Text></View><Text style={styles.rideDetailsChevron}>›</Text></TouchableOpacity>
             <TouchableOpacity style={[styles.rideDetailsRow, styles.rideDetailsReport]} onPress={() => reportCompletedRideIssue(rideDetailsRide)}><Text style={styles.rideDetailsRowIcon}>!</Text><View style={styles.rideDetailsRowCopy}><Text style={styles.rideDetailsRowTitle}>Report a problem with this ride</Text><Text style={styles.rideDetailsRowText}>Send FairFares the trip details and your concern.</Text></View><Text style={styles.rideDetailsChevron}>›</Text></TouchableOpacity>
           </ScrollView>
         ) : null}
       </View>
     </Modal>
+    {!ratingRide && !rideDetailsRide && !upcomingRides.some(ride => ["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(ride.dispatchStatus || "")) && <RiderFeedback rows={rides} userId={userId}
+      onRated={(id, score) => setRides(rows => rows.map(row => row.id === id ? { ...row, myRating: score } : row))} />}
     <Modal visible={Boolean(ratingRide)} transparent animationType="fade" onRequestClose={() => setRatingRide(null)}>
       <View style={styles.ratingBackdrop}>
         <View style={styles.ratingSheet}>
           <TouchableOpacity style={styles.ratingClose} onPress={() => setRatingRide(null)} accessibilityLabel="Close rating"><Text style={styles.ratingCloseText}>×</Text></TouchableOpacity>
           <ScrollView style={styles.ratingScroll} contentContainerStyle={styles.ratingContent} showsVerticalScrollIndicator={false}>
-            <Text style={styles.ratingEyebrow}>Completed carpool</Text>
-            <Text style={styles.ratingTitle}>How was your trip with {ratingRide ? ratingTargetName(ratingRide) : "this member"}?</Text>
+            <Text style={styles.ratingEyebrow}>{te ? "పూర్తయిన ప్రయాణం" : "Completed carpool"}</Text>
+            <Text style={styles.ratingTitle}>{te ? "మీ ప్రయాణం ఎలా ఉంది?" : `How was your trip with ${ratingRide ? ratingTargetName(ratingRide) : "this member"}?`}</Text>
             <View style={styles.ratingPersonRow}><View style={styles.ratingPersonAvatar}><Text style={styles.ratingPersonAvatarText}>{ratingRide ? avatarInitials(ratingTargetName(ratingRide), "FF") : "FF"}</Text></View><View style={styles.ratingPersonCopy}><Text style={styles.ratingPersonName}>{ratingRide ? ratingTargetName(ratingRide) : "FairFares member"}</Text><Text style={styles.ratingPersonRole}>{ratingRide && isIncomingRiderRequest(ratingRide) ? "Rider" : "Driver"} · FairFares member</Text></View></View>
-            {ratingRide ? <View style={styles.ratingTripCard}><Text style={styles.ratingTripLabel}>Trip summary</Text><Text style={styles.ratingTripRoute}>{routeLabel(ratingRide)}</Text><View style={styles.ratingTripMetaRow}><Text style={styles.ratingTripMeta}>{compactDate(ratingRide.pickupDate || ratingRide.startDate, ratingRide.pickupTime)}</Text><Text style={styles.ratingTripContribution}>{ratingRide.contributionPerSeat ? `${money(ratingRide.contributionPerSeat, ratingRide.currencySymbol || "")} agreed contribution` : "Direct agreement"}</Text></View></View> : null}
+            {ratingRide ? <View style={styles.ratingTripCard}><Text style={styles.ratingTripLabel}>{te ? "ప్రయాణ వివరాలు" : "Trip summary"}</Text><Text style={styles.ratingTripRoute}>{routeLabel(ratingRide)}</Text><View style={styles.ratingTripMetaRow}><Text style={styles.ratingTripMeta}>{compactDate(ratingRide.pickupDate || ratingRide.startDate, ratingRide.pickupTime)}</Text><Text style={styles.ratingTripContribution}>{ratingRide.contributionPerSeat ? `${money(ratingRide.contributionPerSeat, ratingRide.currencySymbol || "")} agreed contribution` : "Direct agreement"}</Text></View></View> : null}
             <View style={styles.ratingDivider} />
-            <Text style={styles.ratingSectionTitle}>Rate your trip</Text>
-            <Text style={styles.ratingCopy}>Your rating helps build a safer and more dependable FairFares community.</Text>
+            <Text style={styles.ratingSectionTitle}>{te ? "రేటింగ్ ఇవ్వండి" : "Rate your trip"}</Text>
+            <Text style={styles.ratingCopy}>{te ? "మీ రేటింగ్ సురక్షితమైన ప్రయాణాలకు సహాయపడుతుంది." : "Your rating helps build a safer and more dependable FairFares community."}</Text>
             <View style={styles.ratingStars}>{[1, 2, 3, 4, 5].map((score) => <TouchableOpacity key={score} style={styles.ratingStarButton} onPress={() => setRatingScore(score)} accessibilityLabel={`${score} star rating`}><Text style={[styles.ratingStar, score <= ratingScore && styles.ratingStarSelected]}>★</Text></TouchableOpacity>)}</View>
-            <Text style={styles.ratingScoreLabel}>{ratingScore ? ["", "Poor", "Fair", "Good", "Great", "Excellent"][ratingScore] : "Tap a star to rate"}</Text>
-            <Text style={styles.ratingFeedbackLabel}>Private feedback <Text style={styles.ratingOptional}>· Optional</Text></Text>
-            <TextInput style={styles.ratingComment} value={ratingComment} onChangeText={setRatingComment} placeholder="Share anything FairFares should know" placeholderTextColor={theme.colors.muted} multiline maxLength={500} />
+            <Text style={styles.ratingScoreLabel}>{ratingScore ? (te ? ["", "బాగాలేదు", "పర్వాలేదు", "బాగుంది", "చాలా బాగుంది", "అద్భుతం"] : ["", "Poor", "Fair", "Good", "Great", "Excellent"])[ratingScore] : te ? "స్టార్ ఎంచుకోండి" : "Tap a star to rate"}</Text>
+            <Text style={styles.ratingFeedbackLabel}>{te ? "మీ అభిప్రాయం " : "Feedback "}<Text style={styles.ratingOptional}>{te ? "· ఐచ్ఛికం" : "· Optional"}</Text></Text>
+            <TextInput style={styles.ratingComment} value={ratingComment} onChangeText={setRatingComment} placeholder={te ? "మీ అభిప్రాయాన్ని పంచుకోండి" : "Share anything FairFares should know"} placeholderTextColor={theme.colors.muted} multiline maxLength={500} />
+            <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: publicComment }} onPress={() => setPublicComment(value => !value)} style={{ paddingVertical: 12 }}>
+              <Text style={styles.ratingCopy}>{publicComment ? "☑ " : "☐ "}{te ? "నా పేరు చూపించకుండా ఈ సమీక్షను ప్రొఫైల్‌లో ప్రచురించండి" : "Publish this comment on their profile without my name"}</Text>
+              <Text style={styles.ratingOptional}>{te ? "స్టార్ రేటింగ్ అందరికీ కనిపిస్తుంది. ఎంచుకోకపోతే మీ వ్యాఖ్య ఫెయిర్‌ఫేర్స్‌కు మాత్రమే కనిపిస్తుంది." : "Stars are public. Unchecked comments go only to FairFares."}</Text>
+            </TouchableOpacity>
           </ScrollView>
-          <TouchableOpacity style={[styles.ratingSubmit, !ratingScore && styles.ratingSubmitDisabled]} disabled={!ratingScore || Boolean(rideActionBusyId)} onPress={() => void submitRideRating()}><Text style={styles.ratingSubmitText}>{rideActionBusyId ? "Submitting..." : ratingScore ? `Submit ${ratingScore}-star rating` : "Choose a rating"}</Text></TouchableOpacity>
+          <TouchableOpacity style={[styles.ratingSubmit, !ratingScore && styles.ratingSubmitDisabled]} disabled={!ratingScore || Boolean(rideActionBusyId)} onPress={() => void submitRideRating()}><Text style={styles.ratingSubmitText}>{te ? (rideActionBusyId ? "పంపుతున్నాం…" : ratingScore ? "రేటింగ్ పంపండి" : "రేటింగ్ ఎంచుకోండి") : rideActionBusyId ? "Submitting..." : ratingScore ? `Submit ${ratingScore}-star rating` : "Choose a rating"}</Text></TouchableOpacity>
         </View>
       </View>
     </Modal>

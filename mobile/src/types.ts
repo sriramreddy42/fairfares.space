@@ -388,6 +388,7 @@ export type RidePost = {
   ownerRatingSummary?: UserRatingSummary;
   title: string;
   origin: string;
+  privatePoints?: number;
   originLat?: number | null;
   originLng?: number | null;
   destination: string;
@@ -510,6 +511,7 @@ export type RideInput = {
   rideType: RideType;
   city: string;
   origin: string;
+  privatePoints?: number;
   originLat?: number | null;
   originLng?: number | null;
   destination: string;

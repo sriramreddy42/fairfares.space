@@ -1,3 +1,4 @@
+import { MemberRatingsSheet } from "../components/MemberRatingsSheet";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Device from "expo-device";
@@ -97,6 +98,7 @@ export function ProfileScreen({
   const [rentalActivity, setRentalActivity] = useState<RentalServiceBooking[]>([]);
   const [historySection, setHistorySection] = useState<AccountHistorySection | null>(null);
   const [carpoolHistoryView, setCarpoolHistoryView] = useState<CarpoolHistoryView>("listings");
+  const [reviewsOpen, setReviewsOpen] = useState(false);
   const [profileDetailsOpen, setProfileDetailsOpen] = useState(false);
   const [characterAvatarSet, setCharacterAvatarSet] = useState(0);
   const [characterChoice, setCharacterChoice] = useState(0);
@@ -675,6 +677,16 @@ export function ProfileScreen({
             })}
           </View>
         </View>
+        <TouchableOpacity style={[styles.card, isLight && styles.flatLightCard]} onPress={() => setReviewsOpen(true)} accessibilityRole="button">
+          <View style={styles.profileDetailsHeader}>
+            <View style={styles.profileDetailsHeaderCopy}>
+              <Text style={styles.cardTitle}>{language === "te" ? "నా రేటింగ్‌లు, సమీక్షలు" : "My ratings & reviews"}</Text>
+              <Text style={styles.profileDetailsSummary}>{language === "te" ? "ప్రయాణాలు, చిట్టి, ఇతర సభ్యుల నుంచి మీకు వచ్చిన రేటింగ్‌లు" : "See ratings you received from rides, Chitthi and other interactions."}</Text>
+            </View>
+            <Text style={styles.profileDetailsChevron}>›</Text>
+          </View>
+        </TouchableOpacity>
+        {reviewsOpen && <MemberRatingsSheet userId={user.id} memberName={user.name} visible onClose={() => setReviewsOpen(false)} />}
         <View style={[styles.card, isLight && styles.flatLightCard]}>
           <TouchableOpacity
             style={styles.profileDetailsHeader}

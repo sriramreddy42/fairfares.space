@@ -1,3 +1,4 @@
+import { pickupLabels, usablePickupFix } from "../utils/ridePickup";
 import { listingError, type ListingStep } from "../utils/rideListing";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -78,6 +79,7 @@ type Props = {
 };
 
 type CurrentRideLocation = {
+  detail: string;
   label: string;
   coords: {
     latitude: number;
@@ -752,7 +754,6 @@ export function HousingScreen({
   const [failedRidePopularImages, setFailedRidePopularImages] = useState<Record<string, boolean>>({});
   const [currentRideLocation, setCurrentRideLocation] = useState<CurrentRideLocation | null>(null);
   const [currentRideLocationBusy, setCurrentRideLocationBusy] = useState(false);
-  const currentRideLocationRequestRef = useRef<Promise<CurrentRideLocation | null> | null>(null);
   const [currentRideLocationError, setCurrentRideLocationError] = useState("");
   const [selectedRideChoice, setSelectedRideChoice] = useState("");
   const [rideRatingDetailsTarget, setRideRatingDetailsTarget] = useState<{ id: number; name: string } | null>(null);
@@ -786,7 +787,7 @@ export function HousingScreen({
   const bookingSubmitting = useRef(false);
   const rideActivityRead = useRef(0);
   const rideOwnerPlannerEntryRef = useRef(false);
-  const rideAutoOriginRef = useRef("");
+  const pickupRevision = useRef(0);
   const selectedRideSuggestionRef = useRef("");
   const selectedRideLabelsRef = useRef({ origin: "", destination: "" });
   // iOS can deliver one late autocorrect update immediately after a member
@@ -990,8 +991,7 @@ export function HousingScreen({
   const rideDefaultCity = data?.location.city || discoveryLocation || "";
   // Keep the display fallback separate from the actual route value. "Your
   // location" is useful copy, but it is never a valid address to plan from.
-  const rideResolvedPickup = currentRideLocation?.label || selectedLocationText || data?.location.suggested || rideDefaultCity;
-  const rideDefaultPickup = rideResolvedPickup || "Your location";
+
   const activeSearchPhrases =
     mode === "ride"
       ? rideSearchPhrases
@@ -1314,12 +1314,13 @@ export function HousingScreen({
 
   function openRideEditor(ride: RidePost) {
     setEditingRideId(ride.id);
-    rideAutoOriginRef.current = "";
+    cancelPickupDetection();
     selectedRideLabelsRef.current = { origin: "", destination: "" };
     setRideForm({
       rideType: ride.type,
       city: ride.city || data?.location.city || discoveryLocation || "",
       origin: ride.origin,
+      privatePoints: ride.privatePoints,
       originLat: ride.originLat ?? null,
       originLng: ride.originLng ?? null,
       destination: ride.destination,
@@ -1477,6 +1478,7 @@ export function HousingScreen({
   }, [currentRideLocation?.label, data?.location.city, discoveryLocation]);
 
   useEffect(() => {
+    const revision = pickupRevision.current;
     let cancelled = false;
     async function hydratePermittedCurrentLocation() {
       const permission = await Location.getForegroundPermissionsAsync();
@@ -1498,8 +1500,9 @@ export function HousingScreen({
         const [address] = await Location.reverseGeocodeAsync(position.coords).catch(() => []);
         label = formatDeviceAddress(address);
       }
-      if (!cancelled && label) {
+      if (!cancelled && label && revision === pickupRevision.current) {
         setCurrentRideLocation({
+          detail: "",
           label,
           coords: { latitude: position.coords.latitude, longitude: position.coords.longitude }
         });
@@ -1519,86 +1522,60 @@ export function HousingScreen({
     lastNavigationScrollOffset.current = currentOffset;
   }
 
-  async function resolveCurrentRideLocation() {
-    if (currentRideLocation) return currentRideLocation;
-    if (currentRideLocationRequestRef.current) return currentRideLocationRequestRef.current;
-    const request = (async (): Promise<CurrentRideLocation | null> => {
-      setCurrentRideLocationBusy(true);
-      setCurrentRideLocationError("");
-      try {
-        const hasLocationPermission = await requestUserLocationPermission({
-          title: "Location permission is off",
-          requestMessage: "Allow location access, or type your pickup address manually.",
-          settingsMessage: "Enable location for FairFares in Settings, or type your pickup address manually."
-        });
-        if (!hasLocationPermission) {
-          setCurrentRideLocationError("Location permission is off. Type a pickup address or enable location access.");
-          return null;
-        }
-        const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-        const coords = {
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude
-        };
-        let label = "";
-        try {
-          label = await reverseGeocodeRideLocation(coords.latitude, coords.longitude);
-        } catch {
-          label = "";
-        }
-        try {
-          if (!label) {
-            const [address] = await Location.reverseGeocodeAsync(coords);
-            label = formatDeviceAddress(address);
-          }
-        } catch {
-          label = "";
-        }
-        const fallbackLocationName = selectedLocationText || data?.location.suggested || rideDefaultCity || "your selected city";
-        const nextLocation = {
-          label: label || `Current location near ${fallbackLocationName}`,
-          coords
-        };
-        setCurrentRideLocation(nextLocation);
-        return nextLocation;
-      } catch {
-        setCurrentRideLocationError("Could not detect your current location. Type a pickup address instead.");
-        return null;
-      } finally {
-        setCurrentRideLocationBusy(false);
-      }
-    })();
-    currentRideLocationRequestRef.current = request;
+  async function useCurrentRideLocationForOrigin() {
+    const revision = ++pickupRevision.current;
+    const editor = rideEditorRequestRef.current;
+    const active = () => revision === pickupRevision.current && editor === rideEditorRequestRef.current;
+    setCurrentRideLocationBusy(true);
+    setCurrentRideLocationError("");
     try {
-      return await request;
+      const permitted = await requestUserLocationPermission({
+        title: "Location permission is off",
+        requestMessage: "Allow location access, or type your pickup address manually.",
+        settingsMessage: "Enable location for FairFares in Settings, or type your pickup address manually."
+      });
+      if (!active()) return;
+      if (!permitted) throw new Error();
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      if (!active()) return;
+      const { latitude, longitude, accuracy } = position.coords;
+      if (!usablePickupFix(position.timestamp, accuracy) || !hasRideCoordinates(latitude, longitude)) {
+        setCurrentRideLocationError("Location is approximate. Enable precise location, retry or enter a pickup.");
+        return;
+      }
+      const coords = { latitude, longitude };
+      const [address] = await Location.reverseGeocodeAsync(coords).catch(() => []);
+      if (!active()) return;
+      const city = deviceAddressCityLabel(address);
+      const { area, detail } = pickupLabels(address, city);
+      if (!area) {
+        setCurrentRideLocationError("Could not identify this area. Enter a pickup or try again.");
+        return;
+      }
+      const display = detail === city ? `GPS · ±${Math.ceil(accuracy ?? 0)} m · ${area}` : detail;
+      setCurrentRideLocation({ label: area, detail: display, coords });
+      selectedRideLabelsRef.current.origin = area;
+      selectedRideSuggestionRef.current = area;
+      setRideForm(current => ({
+        ...current, city: area, origin: area, originLat: latitude, originLng: longitude,
+        privatePoints: (current.privatePoints ?? 0) | 1
+      }));
+    } catch {
+      if (active()) setCurrentRideLocationError("Could not detect your current location. Enter a pickup or try again.");
     } finally {
-      if (currentRideLocationRequestRef.current === request) currentRideLocationRequestRef.current = null;
+      if (revision === pickupRevision.current) setCurrentRideLocationBusy(false);
     }
   }
 
-  async function useCurrentRideLocationForOrigin(onlyIfOriginIs?: string) {
-    const location = await resolveCurrentRideLocation();
-    if (!location?.label) return;
-    selectedRideSuggestionRef.current = location.label;
-    setRideForm((current) => {
-      // Automatic location hydration may finish after the user has started
-      // typing. Never replace that newer route input with the device location.
-      if (onlyIfOriginIs !== undefined && current.origin !== onlyIfOriginIs) return current;
-      return {
-        ...current,
-        city: location.label,
-        origin: location.label,
-        originLat: location.coords.latitude,
-        originLng: location.coords.longitude
-      };
-    });
+  function cancelPickupDetection() {
+    pickupRevision.current += 1;
+    setCurrentRideLocationBusy(false);
+    setCurrentRideLocationError("");
   }
 
   function openRidePlanner() {
     // A previously selected city is useful for discovery, but it is not the
     // rider's pickup address. Start blank until device location is resolved.
-    const initialOrigin = currentRideLocation?.label || "";
-    rideAutoOriginRef.current = initialOrigin;
     ridePlanSubmittingRef.current = false;
     rideEditorRequestRef.current += 1;
     selectedRideSuggestionRef.current = "";
@@ -1619,19 +1596,19 @@ export function HousingScreen({
     setRideForm({
       ...initialRideForm,
       city: rideDefaultCity || "",
-      origin: initialOrigin,
-      originLat: currentRideLocation?.coords.latitude ?? null,
-      originLng: currentRideLocation?.coords.longitude ?? null,
+      origin: "",
+      originLat: null,
+      originLng: null,
       rideType: "CARPOOL_REQUEST"
     });
     setRidePlannerOpen(true);
     onBottomTabsHiddenChange?.(true);
-    void useCurrentRideLocationForOrigin(initialOrigin);
+    void useCurrentRideLocationForOrigin();
   }
 
   function closeRidePlanner() {
     ridePlanSubmittingRef.current = false;
-    rideAutoOriginRef.current = "";
+    cancelPickupDetection();
     rideEditorRequestRef.current += 1;
     selectedRideSuggestionRef.current = "";
     selectedRideLabelsRef.current = { origin: "", destination: "" };
@@ -1757,7 +1734,6 @@ export function HousingScreen({
   function openRideOfferPlanner() {
     const offerSurface = rideOfferSurfaces.find((item) => item.key === "carpool") || rideOfferSurfaces[0];
     ridePlanSubmittingRef.current = false;
-    rideAutoOriginRef.current = rideResolvedPickup;
     rideEditorRequestRef.current += 1;
     selectedRideSuggestionRef.current = "";
     selectedRideLabelsRef.current = { origin: "", destination: "" };
@@ -1779,9 +1755,9 @@ export function HousingScreen({
     setRideForm({
       ...initialRideForm,
       city: rideDefaultCity || "",
-      origin: rideResolvedPickup,
-      originLat: currentRideLocation?.coords.latitude ?? null,
-      originLng: currentRideLocation?.coords.longitude ?? null,
+      origin: "",
+      originLat: null,
+      originLng: null,
       rideType: "CARPOOL_OFFER",
       seats: "4",
       luggage: "1 small bag",
@@ -1793,8 +1769,7 @@ export function HousingScreen({
     });
     setRidePlannerOpen(true);
     onBottomTabsHiddenChange?.(true);
-    // Do not asynchronously force the device's current location into a route
-    // listing. Drivers may be publishing a future route in another country.
+    void useCurrentRideLocationForOrigin();
   }
 
   function startRideOfferListing(fromOwnerEntry = false) {
@@ -1808,6 +1783,7 @@ export function HousingScreen({
 
   function chooseLocalRidePlace(place: RidePlaceSuggestion) {
     const selectedField = rideFocusedField;
+    if (selectedField === "origin") cancelPickupDetection();
     const hasCoordinates = hasRideCoordinates(place.lat, place.lng);
     selectedRideSuggestionRef.current = place.label;
     selectedRideLabelsRef.current[selectedField] = place.label;
@@ -1820,6 +1796,7 @@ export function HousingScreen({
     setRideForm((current) => ({
       ...current,
       [selectedField]: place.label,
+      privatePoints: (current.privatePoints ?? 0) & (selectedField === "origin" ? 2 : 1),
       ...(selectedField === "origin"
         ? { city: place.label, originLat: hasCoordinates ? place.lat : null, originLng: hasCoordinates ? place.lng : null }
         : { destinationLat: hasCoordinates ? place.lat : null, destinationLng: hasCoordinates ? place.lng : null })
@@ -1845,7 +1822,6 @@ export function HousingScreen({
 
   function openRidePlannerWithSuggestion(place: RidePlaceSuggestion) {
     ridePlanSubmittingRef.current = false;
-    rideAutoOriginRef.current = rideResolvedPickup;
     rideEditorRequestRef.current += 1;
     selectedRideSuggestionRef.current = place.label;
     selectedRideLabelsRef.current = { origin: "", destination: place.label };
@@ -1863,9 +1839,9 @@ export function HousingScreen({
     const plannedForm: RideInput = {
       ...initialRideForm,
       city: rideDefaultCity,
-      origin: rideResolvedPickup,
-      originLat: currentRideLocation?.coords.latitude ?? null,
-      originLng: currentRideLocation?.coords.longitude ?? null,
+      origin: "",
+      originLat: null,
+      originLng: null,
       destination: place.label,
       destinationLat: place.lat,
       destinationLng: place.lng,
@@ -1874,7 +1850,7 @@ export function HousingScreen({
     setRideForm(plannedForm);
     setRidePlannerOpen(true);
     onBottomTabsHiddenChange?.(true);
-    void useCurrentRideLocationForOrigin(rideResolvedPickup);
+    void useCurrentRideLocationForOrigin();
   }
 
   function ridePlanComplete() {
@@ -2076,24 +2052,6 @@ export function HousingScreen({
         formSnapshot.origin.trim() && hasRideCoordinates(formSnapshot.originLat, formSnapshot.originLng)
       );
       if (!originAlreadyPicked) {
-        // The planner starts detecting the current pickup in the background.
-        // If Find rides wins that race, share the same location request rather
-        // than trying to geocode the placeholder text as an address.
-        if (rideAutoOriginRef.current && formSnapshot.origin.trim() === rideAutoOriginRef.current && !selectedRideLabelsRef.current.origin) {
-          const location = await resolveCurrentRideLocation();
-          if (location && hasRideCoordinates(location.coords.latitude, location.coords.longitude)) {
-            effectiveOrigin = location.label;
-            originPoint = {
-              label: location.label,
-              main: location.label,
-              secondary: "",
-              distanceMiles: null,
-              lat: location.coords.latitude,
-              lng: location.coords.longitude,
-              source: "device"
-            };
-          }
-        }
         // Resolve manually typed origins without the device/current-city bias.
         // Otherwise an international route such as Hyderabad -> Chennai can
         // be geocoded against a previous US discovery location.
@@ -2601,8 +2559,10 @@ export function HousingScreen({
   }
 
   function openRideGoogleMaps() {
-    const origin = rideForm.origin || selectedLocationText || rideForm.city || discoveryLocation;
-    const destination = rideForm.destination || rideForm.city;
+    const origin = hasRideCoordinates(rideForm.originLat, rideForm.originLng)
+      ? `${rideForm.originLat},${rideForm.originLng}` : rideForm.origin;
+    const destination = hasRideCoordinates(rideForm.destinationLat, rideForm.destinationLng)
+      ? `${rideForm.destinationLat},${rideForm.destinationLng}` : rideForm.destination;
     if (!origin || !destination) {
       Alert.alert("Route needed", "Allow location access or enter both route locations.");
       return;
@@ -2668,7 +2628,7 @@ export function HousingScreen({
     const listedRouteRows = rideActivityRows.filter((ride) => (
       ride.activityRole === "MINE"
       && ride.role === "DRIVER"
-      && String(ride.status || "").toUpperCase() !== "DELETED"
+      && !["DELETED", "COMPLETED"].includes(String(ride.status || "").toUpperCase())
     ));
     const filteredListingRows = rideOwnerStatusFilter === "Listed"
       ? listedRouteRows
@@ -3537,7 +3497,7 @@ export function HousingScreen({
 
   function updateRideForm<K extends keyof RideInput>(key: K, value: RideInput[K]) {
     if (key === "origin") {
-      rideAutoOriginRef.current = "";
+      cancelPickupDetection();
       selectedRideLabelsRef.current.origin = "";
     }
     if (key === "destination") {
@@ -3546,10 +3506,12 @@ export function HousingScreen({
     setRideForm((current) => {
       const next = { ...current, [key]: value };
       if (key === "origin") {
+        next.privatePoints = (current.privatePoints ?? 0) & 2;
         next.originLat = null;
         next.originLng = null;
       }
       if (key === "destination") {
+        next.privatePoints = (current.privatePoints ?? 0) & 1;
         next.destinationLat = null;
         next.destinationLng = null;
       }
@@ -3612,6 +3574,9 @@ export function HousingScreen({
   }
 
   function renderRidePlannerModal() {
+    const pickupDetail = ((rideForm.privatePoints ?? 0) & 1)
+      && currentRideLocation?.coords.latitude === rideForm.originLat
+      && currentRideLocation?.coords.longitude === rideForm.originLng ? currentRideLocation?.detail : "";
     const activeRideInput = rideFocusedField === "origin" ? rideForm.origin : rideForm.destination;
     const showingRideLocalSuggestions = rideLocalSuggestionsBusy
       || (activeRideInput.trim().length >= 3 && activeRideInput.trim() !== selectedRideSuggestionRef.current);
@@ -3788,16 +3753,16 @@ export function HousingScreen({
               {(!listingRide || showingListingRoutePage) ? <TouchableOpacity
                 style={styles.rideCurrentLocationPrimary}
                 onPress={() => {
-                  setRideFocusedField("origin");
+                  setRideFocusedField("destination");
                   void useCurrentRideLocationForOrigin();
                 }}
                 accessibilityRole="button"
               >
                 <Text style={styles.rideCurrentLocationPrimaryIcon}>⌖</Text>
                 <View style={styles.rideCurrentLocationPrimaryCopy}>
-                  <Text style={styles.rideCurrentLocationPrimaryTitle}>{currentRideLocation?.label ? t("yourLocation") : t("useYourCurrentLocation")}</Text>
-                  <Text style={styles.rideCurrentLocationPrimaryMeta} numberOfLines={1}>
-                    {currentRideLocationBusy ? t("detectingAddress") : currentRideLocation?.label || t("tapDetectAddress")}
+                  <Text style={styles.rideCurrentLocationPrimaryTitle}>{pickupDetail ? t("yourLocation") : t("useYourCurrentLocation")}</Text>
+                  <Text style={styles.rideCurrentLocationPrimaryMeta} numberOfLines={3}>
+                    {currentRideLocationBusy ? t("detectingAddress") : pickupDetail || t("tapDetectAddress")}
                   </Text>
                 </View>
               </TouchableOpacity> : null}
@@ -3811,7 +3776,8 @@ export function HousingScreen({
                 <View style={styles.rideRouteInputs}>
                   <TextInput {...rideInputProps}
                     ref={rideOriginInputRef}
-                    value={rideForm.origin}
+                    value={rideFocusedField === "origin" ? rideForm.origin : pickupDetail || rideForm.origin}
+                    selectTextOnFocus={Boolean(pickupDetail)}
                     onFocus={() => setRideFocusedField("origin")}
                     onChangeText={(text) => handleRideLocationTextChange("origin", text)}
                     placeholder={listingRide ? t("startingPoint") : t("pickupLocation")}
@@ -3845,7 +3811,7 @@ export function HousingScreen({
               {listingRide && rideListingSetupOpen ? <View style={styles.rideListingRouteSummary}>
                 <View>
                   <Text style={styles.rideListingRouteSummaryLabel}>YOUR ROUTE</Text>
-                  <Text style={styles.rideListingRouteSummaryText} numberOfLines={2}>{rideForm.origin} → {rideForm.destination}</Text>
+                  <Text style={styles.rideListingRouteSummaryText} numberOfLines={2}>{pickupDetail || rideForm.origin} → {rideForm.destination}</Text>
                 </View>
                 <TouchableOpacity onPress={() => setRideListingSetupOpen(false)} accessibilityRole="button">
                   <Text style={styles.rideListingRouteEdit}>Edit route</Text>
@@ -4373,32 +4339,33 @@ export function HousingScreen({
 
   function renderRideListingSuccess() {
     const ride = rideListingSuccess;
+    const te = language === "te";
     return (
       <Modal visible={Boolean(ride)} transparent animationType="fade" onRequestClose={closeRideListingSuccess}>
         <View style={styles.rideListingSuccessBackdrop}>
           <View style={styles.rideListingSuccessCard} accessibilityRole="alert">
             <View style={styles.rideListingSuccessIcon}><Text style={styles.rideListingSuccessCheck}>✓</Text></View>
-            <Text style={styles.rideListingSuccessEyebrow}>Successfully listed</Text>
-            <Text style={styles.rideListingSuccessTitle}>Your carpool ride is live</Text>
+            <Text style={styles.rideListingSuccessEyebrow}>{te ? "విజయవంతంగా పోస్ట్ చేశారు" : "Successfully listed"}</Text>
+            <Text style={styles.rideListingSuccessTitle}>{te ? "మీ కార్‌పూల్ రైడ్ అందుబాటులో ఉంది" : "Your carpool ride is live"}</Text>
             <Text style={styles.rideListingSuccessRoute}>
               {ride ? `${ride.origin} → ${ride.destination}` : ""}
             </Text>
             <View style={styles.rideListingSuccessFacts}>
-              <Text style={styles.rideListingSuccessFact}>{ride?.pickupDate || "Date open"}</Text>
-              <Text style={styles.rideListingSuccessFact}>{ride?.pickupTime || "Time open"}</Text>
-              <Text style={styles.rideListingSuccessFact}>{ride?.seats || 1} seat{Number(ride?.seats || 1) === 1 ? "" : "s"}</Text>
+              <Text style={styles.rideListingSuccessFact}>{ride?.pickupDate || (te ? "తేదీ నిర్ణయించలేదు" : "Date open")}</Text>
+              <Text style={styles.rideListingSuccessFact}>{ride?.pickupTime || (te ? "సమయం నిర్ణయించలేదు" : "Time open")}</Text>
+              <Text style={styles.rideListingSuccessFact}>{t("seats", { count: ride?.seats || 1, suffix: Number(ride?.seats || 1) === 1 ? "" : te ? "లు" : "s" })}</Text>
             </View>
-            <Text style={styles.rideListingSuccessCopy}>Your route is ready. Check matching rider requests, share the listing, or coordinate accepted riders in Chitthi.</Text>
+            <Text style={styles.rideListingSuccessCopy}>{te ? "ప్రయాణికుల అభ్యర్థనలను చూడండి. మీ రైడ్‌ను పంచుకోండి లేదా మీరు అంగీకరించిన ప్రయాణికులతో చిట్టిలో మాట్లాడండి." : "Your route is ready. Check matching rider requests, share the listing, or coordinate accepted riders in Chitthi."}</Text>
             {ride ? (
-              <TouchableOpacity style={styles.rideListingSuccessShare} onPress={() => void shareCarpoolListing(ride)} accessibilityRole="button" accessibilityLabel="Share carpool listing">
-                <Text style={styles.rideListingSuccessShareText}>↗ Share listing</Text>
+              <TouchableOpacity style={styles.rideListingSuccessShare} onPress={() => void shareCarpoolListing(ride)} accessibilityRole="button" accessibilityLabel={te ? "రైడ్‌ను పంచుకోండి" : "Share carpool listing"}>
+                <Text style={styles.rideListingSuccessShareText}>{te ? "↗ రైడ్‌ను పంచుకోండి" : "↗ Share listing"}</Text>
               </TouchableOpacity>
             ) : null}
             <TouchableOpacity style={styles.rideListingSuccessPrimary} onPress={viewSuccessfulRideListing}>
-              <Text style={styles.rideListingSuccessPrimaryText}>Search matching riders</Text>
+              <Text style={styles.rideListingSuccessPrimaryText}>{te ? "ప్రయాణికులను వెతకండి" : "Search matching riders"}</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.rideListingSuccessSecondary} onPress={closeRideListingSuccess}>
-              <Text style={styles.rideListingSuccessSecondaryText}>Done</Text>
+              <Text style={styles.rideListingSuccessSecondaryText}>{te ? "పూర్తయింది" : "Done"}</Text>
             </TouchableOpacity>
           </View>
         </View>

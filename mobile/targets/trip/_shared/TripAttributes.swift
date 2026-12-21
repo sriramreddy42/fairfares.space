@@ -6,6 +6,7 @@ struct TripAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         let stage: String
         let updated: Date
+        let etaMinutes: Int?
     }
     let trip: String
 }
@@ -15,16 +16,19 @@ struct TripAttributes: ActivityAttributes {
 final class FairFaresTripBridge: NSObject {
     @objc static func requiresMainQueueSetup() -> Bool { false }
 
-    @objc(sync:stage:)
-    func sync(_ trip: String, stage: String) {
+    @objc(sync:stage:eta:expires:)
+    func sync(_ trip: String, stage: String, eta: NSNumber, expires: NSNumber) {
         if #available(iOS 16.2, *) {
             Task { @MainActor in
                 for activity in Activity<TripAttributes>.activities where activity.attributes.trip != trip {
                     await activity.end(nil, dismissalPolicy: .immediate)
                 }
                 guard !trip.isEmpty, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-                let state = TripAttributes.ContentState(stage: stage, updated: Date())
-                let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(90))
+                let now = Date()
+                let deadline = Date(timeIntervalSince1970: expires.doubleValue / 1000)
+                let minutes = eta.intValue > 0 && deadline > now ? eta.intValue : nil
+                let state = TripAttributes.ContentState(stage: stage, updated: now, etaMinutes: minutes)
+                let content = ActivityContent(state: state, staleDate: minutes == nil ? now.addingTimeInterval(90) : deadline)
                 if let current = Activity<TripAttributes>.activities.first(where: { $0.attributes.trip == trip }) {
                     await current.update(content)
                 } else {

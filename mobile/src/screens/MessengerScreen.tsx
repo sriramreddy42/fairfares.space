@@ -2222,7 +2222,7 @@ function GuestCommunityLetters({ onRequireSignup, onOpenCommunityPost }: { onReq
 }
 
 export function MessengerScreen({ data, isVisible = true, preferredSuggestionCity, pendingPost, pendingRide, pendingGroupInvite, notificationConversationId, notificationMessageId, androidBackRequestToken = 0, onRequireLogin, onRequireSignup, onClearPendingPost, onClearPendingRide, onClearPendingGroupInvite, onClearNotificationConversation, onThreadModeChange, onThreadBackGestureChange, onMediaTransferActiveChange, onUnreadCountChange, onCardMessageSent, onOpenCommunityPost }: Props) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const isLight = isLightAppearance(useColorScheme());
   const safeAreaInsets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
@@ -7852,7 +7852,8 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
                   </TouchableOpacity>
                 ))}
               </View>
-              <TextInput value={ratingComment} onChangeText={setRatingComment} editable={!ratingSubmitting} multiline maxLength={500} style={styles.ratingInput} placeholder="Optional: what went well?" placeholderTextColor="#7b8794" />
+              <Text style={styles.ratingBody}>{language === "te" ? "మీ రేటింగ్, వ్యాఖ్య వారి ప్రొఫైల్‌లో అందరికీ కనిపిస్తాయి. మీ పేరు చూపించము." : "Your stars and comment will appear on their profile without your name."}</Text>
+              <TextInput value={ratingComment} onChangeText={setRatingComment} editable={!ratingSubmitting} multiline maxLength={500} style={styles.ratingInput} placeholder={language === "te" ? "పబ్లిక్ సమీక్ష (ఐచ్ఛికం)" : "Optional public review"} placeholderTextColor="#7b8794" />
               <View style={styles.ratingActions}>
                 <TouchableOpacity style={styles.ratingCancel} disabled={ratingSubmitting} onPress={() => setRatingOpen(false)}><Text style={styles.ratingCancelText}>Cancel</Text></TouchableOpacity>
                 <TouchableOpacity style={[styles.ratingSubmit, (!ratingScore || ratingSubmitting) && styles.ratingSubmitDisabled]} disabled={!ratingScore || ratingSubmitting} onPress={() => void submitActiveMemberRating()}>{ratingSubmitting ? <ActivityIndicator color="#fff" /> : <Text style={styles.ratingSubmitText}>Submit rating</Text>}</TouchableOpacity>
