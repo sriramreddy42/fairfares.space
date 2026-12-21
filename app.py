@@ -23107,8 +23107,10 @@ def mobile_ride_posts(
         if ride_type == "CARPOOL_OFFER":
             clauses.append("ride_posts.seats > 0")
     if pickup_date:
-        clauses.append("(ride_posts.pickup_date = ? OR ride_posts.start_date = ?)")
-        values.extend([pickup_date, pickup_date])
+        # Older forms kept the initial start_date after changing pickup_date.
+        # Use the same departure day as dispatch, including its legacy fallback.
+        clauses.append("substr(COALESCE(NULLIF(ride_posts.pickup_date, ''), ride_posts.start_date), 1, 10) = ?")
+        values.append(pickup_date)
     # A rider may join and leave anywhere along a longer route. Restricting a
     # two-ended search to the offer's city label would discard valid midway
     # matches before route deviation can be calculated.
@@ -49505,6 +49507,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         raw_recurrence_dates = payload.get("recurrenceDates") or payload.get("recurrence_dates") or []
         recurrence_dates = raw_recurrence_dates if isinstance(raw_recurrence_dates, list) else []
         start_date = clean_text_value(payload.get("startDate") or payload.get("start_date") or pickup_date, 30)
+        if ride_type in {"CARPOOL_OFFER", "CARPOOL_REQUEST"}:
+            start_date = pickup_date
         end_date = clean_text_value(payload.get("endDate") or payload.get("end_date") or "", 30)
         raw_days = payload.get("daysOfWeek") or payload.get("days_of_week") or []
         if isinstance(raw_days, list):
@@ -49721,6 +49725,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 if ride_post_expired(selected_driver_offer):
                     self.send_json({"ok": False, "error": "This driver offer has expired."}, 409)
                     return
+                departure = ride_effective_trip_date(selected_driver_offer)
+                if departure and departure.isoformat() != pickup_date:
+                    self.send_json({"ok": False, "error": f"This ride departs on {departure.isoformat()}. Search for that date to book it."}, 409)
+                    return
                 existing_request = con.execute(
                     """SELECT r.*, d.status AS offer_status, d.booking_kind FROM ride_posts r
                        LEFT JOIN ride_dispatch_notifications d
@@ -49901,7 +49909,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 if selected_driver_offer_id:
                     if not dispatch.get("instantAccepted") and not dispatch.get("notifiedCount"):
                         con.rollback()
-                        self.send_json({"ok": False, "error": "This offer no longer matches your trip or has too few seats. Please choose another ride."}, 409)
+                        self.send_json({"ok": False, "error": "We couldn't match this ride to your pickup and destination. Check the route and search again."}, 409)
                         return
                     row = con.execute("SELECT * FROM ride_posts WHERE id=?", (ride_post_id,)).fetchone()
         invalidate_mobile_search_cache("rides")

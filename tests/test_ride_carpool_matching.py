@@ -2440,6 +2440,41 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertEqual(row["pickup_time"], "5:00 PM")
             self.assertEqual(row["origin_label"], "Colorado Springs, CO")
 
+    @patch.object(app, "road_route_totals", return_value=None)
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_four_seat_offer_uses_pickup_day_for_search_and_booking(self, push, routes):
+        with app.db() as con:
+            con.executemany("INSERT INTO sessions(token,user_id) VALUES (?,?)",
+                            [("driver-date", self.driver_id), ("rider-date", self.rider_id)])
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        path = "/api/mobile/rides"
+        trip = {"city": "Denver, CO", "pickupTime": "8:00 AM", "pickupDate": "2099-08-04"}
+        for field, city in (("origin", "Denver, CO"), ("destination", "Colorado Springs, CO")):
+            trip.update({field: city, field + "Lat": POINTS[city]["lat"], field + "Lng": POINTS[city]["lng"]})
+        listing = dict(trip, rideType="CARPOOL_OFFER", seats=4, startDate="2099-08-02",
+                       vehicleMakeModel="Test Car", licensePlate="TEST123")
+        code, body = self.request_json(server, "POST", path, "driver-date", listing)
+        self.assertEqual(code, 201, body)
+        offer_id = body["ride"]["id"]
+        with app.db() as con:
+            # Existing listings may contain the form's original default day.
+            con.execute("UPDATE ride_posts SET start_date='2099-08-02' WHERE public_id=?", (offer_id,))
+        def search(day):
+            query = urllib.parse.urlencode(dict(trip, pickupDate=day, type="CARPOOL_OFFER"))
+            return self.request_json(server, "GET", path + "?" + query, "rider-date")[1]["rides"]
+        booking = dict(trip, rideType="CARPOOL_REQUEST", selectedDriverOfferId=offer_id, seats=1)
+        wrong = search("2099-08-02")
+        code, body = self.request_json(server, "POST", path, "rider-date", dict(booking, pickupDate="2099-08-02"))
+        self.assertEqual(code, 409)
+        self.assertEqual((len(wrong), body["error"]), (0, "This ride departs on 2099-08-04. Search for that date to book it."))
+        self.assertEqual(search("2099-08-04")[0]["availableSeats"], 4)
+        code, body = self.request_json(server, "POST", path, "rider-date", booking)
+        self.assertEqual(code, 201, body)
+        self.assertEqual(body["dispatch"]["notifiedCount"], 1)
+
     def test_saved_search_must_fit_forward_segment(self):
         with app.db() as con:
             offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO")
