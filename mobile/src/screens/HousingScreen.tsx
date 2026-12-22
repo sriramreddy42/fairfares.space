@@ -766,6 +766,20 @@ export function HousingScreen({
   const [rideNegotiationAmount, setRideNegotiationAmount] = useState("");
   const [rideNegotiationNote, setRideNegotiationNote] = useState("");
   const [rideNegotiationSending, setRideNegotiationSending] = useState(false);
+  const [rideSubmitSlow, setRideSubmitSlow] = useState(false);
+  useEffect(() => {
+    if (!rideNegotiationSending && !(rideBusy && ridePlannerStage === "choices")) {
+      setRideSubmitSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => setRideSubmitSlow(true), 3000);
+    return () => clearTimeout(timer);
+  }, [rideNegotiationSending, rideBusy, ridePlannerStage]);
+  const rideSubmitHint = rideSubmitSlow ? (
+    <Text accessibilityLiveRegion="polite" style={styles.rideSubmitHint}>
+      {language === "te" ? "అభ్యర్థన పంపుతున్నాం. మళ్లీ నొక్కాల్సిన అవసరం లేదు." : "Still sending your request. No need to tap again."}
+    </Text>
+  ) : null;
   const [selectedRideService, setSelectedRideService] = useState<"scheduled" | "general" | "carpool">("carpool");
   const [rideRequestStatus, setRideRequestStatus] = useState("");
   const [savedUnmatchedRideId, setSavedUnmatchedRideId] = useState("");
@@ -2407,15 +2421,16 @@ export function HousingScreen({
     };
     setRideActivityBusy(true);
     try {
+      let backgroundAllowed = false;
       if (action === "EN_ROUTE") {
         const permission = await requestActiveTripLocationPermission();
         if (!permission.foreground) return;
+        backgroundAllowed = permission.background;
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
       }
       const updated = await respondToRideDispatch(ride.id, action, options);
       if (action === "EN_ROUTE") {
-        const backgroundAllowed = (await Location.getBackgroundPermissionsAsync()).granted;
         if (backgroundAllowed) {
           try {
             if (!(await startActiveRideLocationSharing(updated.id)).backgroundAvailable) throw new Error("Background location unavailable");
@@ -4260,6 +4275,7 @@ export function HousingScreen({
                               <Text style={styles.rideChoiceSmallButtonText}>{t("viewRoute")}</Text>
                             </TouchableOpacity>
                           </View>
+                          {rideBusy && selected ? rideSubmitHint : null}
                           <TouchableOpacity style={styles.rideIssueButton} onPress={() => reportRideIssue()} accessibilityRole="button" accessibilityLabel={t("reportRideProblem")}>
                             <Text style={styles.rideIssueIcon}>!</Text>
                             <View style={styles.rideChoiceCopy}>
@@ -4350,6 +4366,7 @@ export function HousingScreen({
                   </View>
                   <Text style={styles.rideNegotiationLabel}>Add a note <Text style={styles.rideNegotiationOptional}>(optional)</Text></Text>
                   <TextInput {...rideInputProps} value={rideNegotiationNote} onChangeText={setRideNegotiationNote} placeholder="For example: I can meet at the pickup point on time." placeholderTextColor="#77827d" multiline maxLength={280} style={styles.rideNegotiationNoteInput} />
+                  {rideNegotiationSending ? rideSubmitHint : null}
                   <TouchableOpacity style={[styles.rideNegotiationSend, rideNegotiationSending && styles.rideNegotiationSendDisabled]} disabled={rideNegotiationSending} onPress={() => void sendRideNegotiation()}>
                     {rideNegotiationSending ? <ActivityIndicator color="#06291f" /> : <Text style={styles.rideNegotiationSendText}>Send offer request</Text>}
                   </TouchableOpacity>
@@ -5170,6 +5187,7 @@ const styles = StyleSheet.create({
   rideNegotiationCurrency: { color: "#64e0ae", fontSize: 24, fontWeight: "900" },
   rideNegotiationAmountInput: { flex: 1, color: "#f8fbfa", fontSize: 22, fontWeight: "800", padding: 0 },
   rideNegotiationNoteInput: { minHeight: 82, borderRadius: 14, borderWidth: 1, borderColor: "rgba(255,255,255,0.14)", backgroundColor: "#0f1513", color: "#f8fbfa", fontSize: 15, lineHeight: 20, padding: 13, textAlignVertical: "top" },
+  rideSubmitHint: { color: "#b5c9c4", fontSize: 13, textAlign: "center", marginVertical: 6 },
   rideNegotiationSend: { height: 54, borderRadius: 16, backgroundColor: "#20c590", alignItems: "center", justifyContent: "center", marginTop: 6 },
   rideNegotiationSendDisabled: { opacity: 0.68 },
   rideNegotiationSendText: { color: "#06291f", fontSize: 16, fontWeight: "900" },

@@ -22516,6 +22516,10 @@ def ride_route_detour_details(
     )
     straight_extra_miles = round(max(0.0, straight_route_with_rider - direct_driver_distance), 1)
     if allow_google:
+        # Identical endpoints add no waypoints. Avoid waiting for two copies
+        # of the same road route while dispatch holds the booking transaction.
+        if driver_origin == query_origin and driver_destination == query_destination:
+            return {"miles": 0.0, "minutes": 0, "source": "EXACT"}
         direct_route = road_route_totals([driver_origin, driver_destination], usage_connection=usage_connection)
         route_with_rider = road_route_totals([driver_origin, query_origin, query_destination, driver_destination], usage_connection=usage_connection)
         if direct_route and route_with_rider:
@@ -23844,9 +23848,9 @@ def apply_ride_dispatch_action(
               AND (%s)
             ORDER BY CASE status
                 WHEN 'ARRIVED' THEN 0 WHEN 'EN_ROUTE' THEN 1 WHEN 'ACCEPTED' THEN 2
-                WHEN 'IN_PROGRESS' THEN 3 WHEN 'PENDING' THEN 4 ELSE 9 END, id DESC
+                WHEN 'IN_PROGRESS' THEN 3 WHEN 'PENDING' THEN 4 ELSE 9 END, booking_kind='MATCH', id DESC
             LIMIT 1
-            """ % ("driver_user_id = ?" if not rider_action else "? = ?"),
+            """ % ("driver_user_id = ? AND NOT (booking_kind='MATCH' AND status='PENDING')" if not rider_action else "? = ?"),
             (int(row_value(request_row, "id") or 0), user_id) if not rider_action else (int(row_value(request_row, "id") or 0), user_id, int(row_value(request_row, "user_id") or 0)),
         ).fetchone()
         if not notification:
@@ -24211,7 +24215,7 @@ def apply_ride_dispatch_action(
                     cancellation_reason = '', cancelled_by_user_id = NULL
                 WHERE request_ride_post_id = ?
                   AND driver_user_id != ?
-                  AND status = 'EXPIRED'
+                  AND status = 'EXPIRED' AND booking_kind != 'MATCH'
                 RETURNING driver_user_id
                 """,
                 (int(row_value(request_row, "id") or 0), user_id),
@@ -24329,12 +24333,14 @@ def apply_ride_dispatch_action(
     # Send the action confirmation last.  If advancing one rider also starts
     # the next stop, both people are notified, while the actor's own most
     # recent notification still reflects the action they just performed.
-    send_mobile_push_for_users(
-        [driver_user_id if rider_action else requester_user_id],
-        push_title,
-        " ".join(push_body_parts).strip() or "Open FairFares to review your carpool activity.",
-        {"type": "CARPOOL_STATUS", "rideId": ride_public_id, "status": next_status, "target": "activity"},
-    )
+    # Cancelling a saved search must not alert an unrequested driver.
+    if not (rider_action and current_status == "PENDING" and notification["booking_kind"] == "MATCH"):
+        send_mobile_push_for_users(
+            [driver_user_id if rider_action else requester_user_id],
+            push_title,
+            " ".join(push_body_parts).strip() or "Open FairFares to review your carpool activity.",
+            {"type": "CARPOOL_STATUS", "rideId": ride_public_id, "status": next_status, "target": "activity"},
+        )
     response = mobile_ride_payload(updated or request_row, share_points=rider_action or next_status in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"})
     response["activityRole"] = "DRIVER_NOTIFICATION"
     response["dispatchStatus"] = next_status
@@ -47703,6 +47709,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     FROM ride_dispatch_notifications notifications
                     JOIN own_rides ON own_rides.id = notifications.request_ride_post_id
                     JOIN ride_posts offers ON offers.id = notifications.driver_ride_post_id
+                    WHERE notifications.booking_kind != 'MATCH' OR notifications.status NOT IN ('PENDING','EXPIRED','CANCELLED')
                     GROUP BY notifications.request_ride_post_id
                 )
                 SELECT own_rides.*, users.name AS owner_name, users.profile_photo_url AS owner_photo,
@@ -47748,6 +47755,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 JOIN ride_posts driver_posts ON driver_posts.id = notifications.driver_ride_post_id
                 JOIN users rider_users ON rider_users.id = requests.user_id
                 WHERE notifications.driver_user_id = ?
+                  -- Saved-search matches are rider alerts, not driver requests.
+                  -- Keep actual trips accepted under earlier app versions.
+                  AND NOT (notifications.booking_kind = 'MATCH'
+                           AND notifications.status IN ('PENDING', 'EXPIRED', 'CANCELLED'))
                 ORDER BY notifications.notified_at DESC, notifications.id DESC
                 LIMIT 80
                 """,
@@ -50151,7 +50162,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.send_json(
             {
                 "ok": True,
-                "ride": mobile_ride_payload(row, origin_point, destination_point, include_private_vehicle=True) if row else None,
+                "ride": mobile_ride_payload(row, origin_point, destination_point, include_private_vehicle=True, allow_google_routes=False) if row else None,
                 "dispatch": dispatch,
             },
             201,

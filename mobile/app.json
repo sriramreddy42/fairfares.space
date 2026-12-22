@@ -55,19 +55,20 @@
     "android": {
       "package": "com.fairfares.mobile",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 53,
+      "versionCode": 56,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.ACCESS_BACKGROUND_LOCATION",
         "android.permission.CAMERA",
         "android.permission.POST_PROMOTED_NOTIFICATIONS",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.READ_CONTACTS"
       ],
       "blockedPermissions": [
-        "android.permission.WRITE_CONTACTS"
+        "android.permission.WRITE_CONTACTS",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/app-icon-foreground.png",
@@ -157,7 +158,8 @@
           "locationAlwaysAndWhenInUsePermission": "When you start an accepted carpool trip, FairFares can share your live location with your matched rider until the ride ends.",
           "locationAlwaysPermission": "When you start an accepted carpool trip, FairFares can share your live location with your matched rider until the ride ends.",
           "isIosBackgroundLocationEnabled": true,
-          "isAndroidBackgroundLocationEnabled": true
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       [

@@ -573,16 +573,17 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     }
     setRideActionBusyId(ride.id);
     try {
+      let backgroundAllowed = false;
       if (action === "EN_ROUTE") {
         const permission = await requestActiveTripLocationPermission();
         if (!permission.foreground) return;
+        backgroundAllowed = permission.background;
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
       }
       const updated = await respondToRideDispatch(ride.id, action);
       setRides((current) => current.map((item) => item.id === ride.id ? { ...item, ...updated } : item));
       if (action === "EN_ROUTE") {
-        const backgroundAllowed = (await Location.getBackgroundPermissionsAsync()).granted;
         if (backgroundAllowed) {
           try {
             if (!(await startActiveRideLocationSharing(updated.id)).backgroundAvailable) throw new Error("Background location unavailable");

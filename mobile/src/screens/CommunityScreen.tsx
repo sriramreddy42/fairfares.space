@@ -1,4 +1,4 @@
-import { riderMapRoute } from "../utils/riderMap";
+import { plannedTripMap, riderMapRoute } from "../utils/riderMap";
 import { RiderFeedback } from "../components/RiderFeedback";
 import { TripSafety } from "../components/TripSafety";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
@@ -152,6 +152,7 @@ function rideMapPoint(latitude: unknown, longitude: unknown) {
   const lat = Number(latitude);
   const lng = Number(longitude);
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  if (lat === 0 && lng === 0) return null;
   return { latitude: lat, longitude: lng };
 }
 
@@ -969,11 +970,12 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
     latitude?: number;
     longitude?: number;
     ageSeconds?: number;
+    fixTime?: number;
+    stale?: boolean;
     distanceMiles?: number | null;
     etaMinutes?: number | null;
     source?: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE";
   } | null>(null);
-  const [activeRideMapStatusIndex, setActiveRideMapStatusIndex] = useState(0);
   const activeRideJourneyRef = useRef<ScrollView>(null);
   const [activeRideJourneyFocusIndex, setActiveRideJourneyFocusIndex] = useState(0);
   const [driverPinEntry, setDriverPinEntry] = useState("");
@@ -1738,11 +1740,16 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
       return;
     }
     let cancelled = false;
+    let revision = 0;
+    let fetching = false;
     const refresh = async () => {
+      if (fetching || AppState.currentState !== "active") return;
+      fetching = true;
+      const requestRevision = ++revision;
       try {
         if (AppState.currentState !== "active") return;
         const response = await getRideDriverLocation(activeAskRide.id);
-        if (cancelled) return;
+        if (cancelled || requestRevision !== revision) return;
         if (!response.available || !response.location) {
           setActiveRideDriverLocation(null);
           return;
@@ -1753,6 +1760,8 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
           latitude: response.location.latitude,
           longitude: response.location.longitude,
           ageSeconds: response.location.ageSeconds,
+          fixTime: Date.now() - response.location.ageSeconds * 1000,
+          stale: Boolean(response.stale),
           distanceMiles: response.trip?.distanceMiles,
           etaMinutes: response.trip?.etaMinutes,
           source: response.trip?.source,
@@ -1765,12 +1774,25 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
             && Math.abs(Number(current.longitude) - nextLocation.longitude) < 0.00001;
           const unchangedTripState = current.distanceMiles === nextLocation.distanceMiles
             && current.etaMinutes === nextLocation.etaMinutes
+            && current.stale === nextLocation.stale
             && current.source === nextLocation.source
             && current.ageSeconds === nextLocation.ageSeconds;
           return unchangedPosition && unchangedTripState ? current : nextLocation;
         });
-      } catch {
-        if (!cancelled) setActiveRideDriverLocation(null);
+      } catch (error) {
+        if (cancelled || requestRevision !== revision) return;
+        const status = Number((error as { fairFaresHttpStatus?: number })?.fairFaresHttpStatus || 0);
+        if (status >= 400 && status < 500) {
+          setActiveRideDriverLocation(null);
+          return;
+        }
+        // Keep the last pin on a transient network failure, but never its ETA.
+        setActiveRideDriverLocation(current => current?.rideId === activeAskRide.id
+          ? { ...current, ageSeconds: current.fixTime == null ? undefined : Math.max(0, (Date.now() - current.fixTime) / 1000),
+              stale: true, etaMinutes: null }
+          : null);
+      } finally {
+        if (requestRevision === revision) fetching = false;
       }
     };
     void refresh();
@@ -1779,7 +1801,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
       if (state === "active") {
         refreshPermission(version => version + 1);
         void refresh();
-      } else setActiveRideDriverLocation(null);
+      } else { ++revision; fetching = false; setActiveRideDriverLocation(null); }
     });
     return () => { cancelled = true; clearInterval(timer); listener.remove(); };
   }, [activeAskRide?.id, activeAskRide?.dispatchStatus, activeAskRide?.dispatchPhase, activeAskRide?.status]);
@@ -3708,7 +3730,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   // dismiss the prompt when the driver returns. The server-backed ARRIVED
   // status is the source of truth; only Start trip or Cancel ride clears it.
   const driverArrivalDecisionRequired = activeAskRideIsDriver && activeRideStatus === "ARRIVED" && !activeRideIsDropoff;
-  const activeRideMapDriverLocation = activeRideDriverLocation?.rideId === activeAskRide?.id && activeRideDriverLocation?.phase === activeAskRide?.dispatchPhase && activeRideStatus !== "ACCEPTED" ? activeRideDriverLocation : null;
+  const activeRideMapDriverLocation = activeRideDriverLocation?.rideId === activeAskRide?.id && (activeRideDriverLocation?.phase || "PICKUP") === activeRidePhase && liveTrip ? activeRideDriverLocation : null;
   // Each active card has exactly one operational target: its fixed pickup or
   // (after all pickups) its fixed destination. Never use a rider's live
   // position for sequencing.
@@ -3730,7 +3752,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   const activeRideLiveDriverIsRelevant = Boolean(activeRideLiveDriverPoint && routeAnchor
     && rideMapDistanceMiles(activeRideLiveDriverPoint, routeAnchor) <= Math.max(250, activeRidePickup ? rideMapDistanceMiles(activeRidePickup, routeAnchor) + 50 : 0));
   const hasActiveRideDriverLocation = Boolean(activeRideLiveDriverPoint && activeRideLiveDriverIsRelevant);
-  const activeDriverLocationFresh = hasActiveRideDriverLocation && Number(activeRideMapDriverLocation?.ageSeconds ?? Infinity) <= 90;
+  const activeDriverLocationFresh = hasActiveRideDriverLocation && !activeRideMapDriverLocation?.stale && Number(activeRideMapDriverLocation?.ageSeconds ?? Infinity) <= 90;
   // A rider's point is always their agreed pickup point — never their moving
   // phone location. That keeps the handoff predictable while the compact map
   // follows the driver's shared position.
@@ -3850,12 +3872,15 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
     const frame = requestAnimationFrame(() => activeRideJourneyRef.current?.scrollTo({ x: 0, animated: true }));
     return () => cancelAnimationFrame(frame);
   }, [activeRideJourneyKey]);
+  const agreedPickup = rideMapPoint(activeAskRide?.originLat, activeAskRide?.originLng);
+  const agreedDestination = rideMapPoint(activeAskRide?.destinationLat, activeAskRide?.destinationLng);
+  const plannedMap = plannedTripMap(agreedPickup, agreedDestination);
   const riderRoute = activeAskRideIsDriver ? null : riderMapRoute(
     liveTrip, activeRideIsDropoff, activeRidePickup,
-    rideMapPoint(activeAskRide?.originLat, activeAskRide?.originLng),
+    agreedPickup,
     activeRideDriverStart, hasActiveRideDriverLocation ? activeRideLiveDriverPoint : null
   );
-  const activeRideMapOrigin = activeAskRideIsDriver
+  const routeOrigin = activeAskRideIsDriver
     ? (hasActiveRideDriverLocation ? activeRideLiveDriverPoint : activeRideDriverStart)
     : riderRoute?.origin;
   const mapOriginLabel = hasActiveRideDriverLocation
@@ -3864,7 +3889,12 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   const activeRideMapDestination = activeAskRideIsDriver
     ? activeRideRemainingStops[activeRideRemainingStops.length - 1] || activeRidePickup
     : activeRidePickup;
-  const activeRideCanRenderMap = Boolean(activeRideMapOrigin && activeRideMapDestination);
+  // The preview can end at the destination while navigation still targets pickup.
+  const showPlannedRoute = !activeAskRideIsDriver && (!riderRoute || riderRoute.kind === "stop" ||
+    (riderRoute.kind === "start" && activeRidePickup && rideMapDistanceMiles(riderRoute.origin, activeRidePickup) < 0.05));
+  const mapStart = showPlannedRoute ? plannedMap?.origin : routeOrigin ?? plannedMap?.origin ?? activeRideMapDestination;
+  const mapEnd = showPlannedRoute ? plannedMap?.destination : activeRideMapDestination ?? plannedMap?.destination ?? mapStart;
+  const activeRideCanRenderMap = Boolean(mapStart && mapEnd);
   const activeRidePickupWaypoints = useMemo(() => {
     if (!activeAskRideIsDriver) return [];
     const stops = activeRideRemainingStops.slice(0, -1);
@@ -3886,20 +3916,15 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   const distance = distanceKm.toFixed(distanceKm < 10 ? 1 : 0);
   const activeRideDistanceText = activeDriverLocationFresh && activeRideMapDriverLocation?.distanceMiles != null
     ? tr(`${distance} km away`, `${distance} కి.మీ. దూరంలో`) : "";
-  const age = Math.max(1, Math.round(Number(activeRideMapDriverLocation?.ageSeconds || 0) / 60));
-  const activeRideMapStatusItems = ["CANCELLED", "RIDER_CANCELLED"].includes(activeRideStatus)
-    ? [tr("Ride cancelled", "ప్రయాణం రద్దయింది")]
-    : ["ARRIVED", "IN_PROGRESS"].includes(activeRideStatus) ? [activeRideStatusText]
-    : activeDriverLocationFresh ? [travelStatus, ...(activeRideDistanceText ? [activeRideDistanceText] : [])]
-    : hasActiveRideDriverLocation ? [tr(`Last shared ${age} min ago`, `చివరి సమాచారం ${age} నిమిషాల క్రితం`)] : [activeRideStatusText];
-  const activeRideMapStatusKey = activeRideMapStatusItems.join("|");
-  useEffect(() => {
-    setActiveRideMapStatusIndex(0);
-    if (activeRideMapStatusItems.length < 2) return undefined;
-    const timer = setInterval(() => setActiveRideMapStatusIndex((current) => (current + 1) % activeRideMapStatusItems.length), 4_000);
-    return () => clearInterval(timer);
-  }, [activeRideMapStatusKey, activeRideMapStatusItems.length]);
-  const activeRideMapStatus = activeRideMapStatusItems[activeRideMapStatusIndex % activeRideMapStatusItems.length] || activeRideStatusText;
+  const age = Math.floor(Number(activeRideMapDriverLocation?.ageSeconds || 0) / 60);
+  const activeRideMapStatus = !liveTrip
+    ? tr("Confirmed · Route preview", "ఖరారైంది · ప్రయాణ మార్గం")
+    : activeRideStatus === "ARRIVED" ? activeRideStatusText
+    : activeDriverLocationFresh
+      ? [activeRideEtaLabel ? travelStatus : activeRideStatusText, activeRideDistanceText].filter(Boolean).join(" · ")
+      : hasActiveRideDriverLocation && age < 1 ? tr("Last known location", "చివరి లొకేషన్")
+      : hasActiveRideDriverLocation ? tr(`Last shared ${age} min ago`, `చివరి సమాచారం ${age} నిమిషాల క్రితం`)
+      : tr("Waiting for driver GPS", "డ్రైవర్ లొకేషన్ కోసం వేచి చూస్తున్నాం");
   const activeRideRouteLabel = activeAskRide
     ? `${shortRideLocation(activeAskRide.origin || "Pickup")} → ${shortRideLocation(activeAskRide.destination || "Destination")}`
     : "";
@@ -4188,7 +4213,9 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
       {activeAskRide ? <View style={styles.activeRideAskCompact} accessibilityLabel={`Active trip. ${activeRideStatusText}`}>
         {liveTrip && <TripSafety rideId={activeAskRide.id} />}
         {activeRideCanRenderMap ? <View style={styles.activeRideAskMapShell}><TouchableOpacity style={styles.activeRideAskMap} onPress={openActiveRideMap} activeOpacity={0.9} accessibilityRole="button" accessibilityLabel={tr("Open route in Maps", "మ్యాప్‌లో దారి చూడండి")}>
-          <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${activeAskRide.dispatchPhase}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={activeRideMapOrigin!} destination={activeRideMapDestination!} preview={Boolean(riderRoute && riderRoute.kind !== "driver")} originLabel={mapOriginLabel} destinationLabel={activeAskRideIsDriver ? tr("Route destination", "గమ్యం") : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")} waypoints={activeRidePickupWaypoints} tight interactive={false} />
+          <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${showPlannedRoute}:${activeAskRide.dispatchPhase}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={mapStart!} destination={mapEnd!} preview={!hasActiveRideDriverLocation}
+            originLabel={showPlannedRoute || !routeOrigin ? tr("Pickup", "పికప్") : mapOriginLabel}
+            destinationLabel={showPlannedRoute ? (agreedDestination ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")) : activeAskRideIsDriver ? tr("Route destination", "గమ్యం") : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")} waypoints={activeRidePickupWaypoints} tight interactive={false} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,.72)", "rgba(0,0,0,.20)", "rgba(0,0,0,0)"]} style={styles.activeRideAskMapTopFade} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,.18)", "rgba(0,0,0,.78)"]} style={styles.activeRideAskMapBottomFade} />
           <View pointerEvents="none" style={styles.activeRideMapHeader}>

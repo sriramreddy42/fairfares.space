@@ -4,6 +4,18 @@ apply plugin: "com.facebook.react"
 
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
 
+// Local builds read the git-ignored mobile/.env.local. CI supplies the same
+// variable directly. Only use an Android package + certificate restricted key.
+def mapsKeyName = "GOOGLE_MAPS_ANDROID_API_KEY"
+def mapsKey = providers.environmentVariable(mapsKeyName).orNull?.trim()
+if (!mapsKey) {
+    def localEnv = new File(projectRoot, ".env.local")
+    if (localEnv.isFile()) {
+        def entry = localEnv.readLines("UTF-8").find { it.trim().startsWith(mapsKeyName + "=") }
+        mapsKey = entry?.split("=", 2)?.last()?.trim()?.replaceAll(/^["']|["']$/, "")
+    }
+}
+
 /**
  * This is the configuration block to customize your React Native Android app.
  * By default you don't need to apply any configuration, just uncomment the lines you need.
@@ -90,10 +102,11 @@ android {
     namespace 'com.fairfares.mobile'
     defaultConfig {
         applicationId 'com.fairfares.mobile'
+        manifestPlaceholders.googleMapsAndroidKey = mapsKey ?: ""
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 53
-        versionName "0.1.20"
+        versionCode 56
+        versionName "0.1.21"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }

@@ -12,3 +12,11 @@ export function riderMapRoute(
   if (!dropoff && driverStart) return { origin: driverStart, kind: "start" as const };
   return { origin: stop, kind: "stop" as const };
 }
+
+// Before pickup starts, frame the agreed trip without implying a GPS fix.
+// A partial booking can still show its one known stop.
+export function plannedTripMap(pickup: Point | null, destination: Point | null) {
+  const origin = pickup ?? destination;
+  const end = destination ?? pickup;
+  return origin && end ? { origin, destination: end } : null;
+}

@@ -2385,6 +2385,13 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertEqual(data["type"], "CARPOOL_MATCH")
             self.assertEqual(data["rideId"], offered["ride"]["id"])
             self.assertEqual(data["requestId"], requested["ride"]["id"])
+            def incoming():
+                code, data = self.request_json(server, "GET", "/api/mobile/rides/activity", driver_token)
+                self.assertEqual(code, 200)
+                return [r["id"] for r in data["rides"] if r["activityRole"] == "DRIVER_NOTIFICATION"]
+
+            self.assertEqual(incoming(), [])
+            self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, requested["ride"]["id"], "ACCEPT")[0], 403)
             # Matching alerts the rider. Explicit booking must notify the driver once.
             booking = {
                 "rideType": "CARPOOL_REQUEST", "city": "Littleton, CO",
@@ -2405,6 +2412,16 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertTrue(retried["dispatch"]["alreadyRequested"])
             mock_push.assert_called_once()
             self.assertEqual(mock_push.call_args.args[0], [self.driver_id])
+            # An earlier saved search can still coexist with the explicit booking.
+            with app.db() as con:
+                saved = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO", seats=1)
+                offer = con.execute("SELECT * FROM ride_posts WHERE public_id=?", (offered["ride"]["id"],)).fetchone()
+                self.assertEqual(app.create_dispatch_for_ride_offer(con, offer), 1)
+            self.assertEqual(incoming(), [booked["ride"]["id"]])
+            mock_push.reset_mock()
+            self.assertEqual(app.apply_ride_dispatch_action(self.rider_id, saved["public_id"], "RIDER_CANCELLED")[0], 200)
+            mock_push.assert_not_called()
+            self.assertEqual(incoming(), [booked["ride"]["id"]])
 
         finally:
             server.shutdown()
@@ -2446,8 +2463,10 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         listing = dict(trip, rideType="CARPOOL_OFFER", vehicleMakeModel="Test Car", licensePlate="TEST234")
         self.assertEqual(self.request_json(server, "POST", "/api/mobile/rides", "book-rider", listing)[0], 201)
         self.assertEqual(self.request_json(server, "POST", "/api/mobile/rides", "book-rider", listing)[0], 409)
+        _routes.reset_mock()
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(lambda _: book(), range(2)))
+        _routes.assert_not_called()
         self.assertEqual(sorted(code for code, _ in results), [200, 201], results)
         self.assertEqual(len({result["ride"]["id"] for _, result in results}), 1)
         self.assertEqual(push.call_count, 1)
@@ -2480,8 +2499,13 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", *route, seats=2)
             first = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", *route, seats=2)
             second = self.insert_ride(con, other, "CARPOOL_REQUEST", *route, seats=1)
-            self.assertEqual(app.create_dispatch_for_ride_offer(con, offer), 2)
-            event = {"type": "CARPOOL_MATCH", "rideId": offer["public_id"], "requestId": second["public_id"]}
+            watcher = self.insert_user(con, "Watcher", "watch-seat@example.com")
+            saved = self.insert_ride(con, watcher, "CARPOOL_REQUEST", *route, seats=1)
+            self.assertEqual(app.create_dispatch_for_ride_offer(con, offer), 3)
+            # Only the first two riders explicitly book. The third is awaiting a match alert.
+            for row in (first, second):
+                app.create_ride_dispatch_notifications(con, row, row["user_id"], offer["id"], allow_instant_accept=True)
+            event = {"type": "CARPOOL_MATCH", "rideId": offer["public_id"], "requestId": saved["public_id"]}
             self.assertFalse(app.queued_carpool_status_is_stale(con, event))
         self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, first["public_id"], "ACCEPT")[0], 200)
         with app.db() as con:
@@ -2655,7 +2679,9 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             second = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO", pickup_date="2099-08-03")
             con.execute("UPDATE ride_posts SET approval_required=0 WHERE id=?", (second["id"],))
         body.update(pickupDate="2099-08-03", selectedDriverOfferId=second["public_id"])
+        _routes.reset_mock()
         self.assertEqual(book(isNegotiation=True)[1]["dispatch"]["notifiedCount"], 1)
+        _routes.assert_not_called()
         replay = book()[1]["dispatch"]
         self.assertTrue(replay["alreadyRequested"])
         self.assertFalse(replay["instantAccepted"])

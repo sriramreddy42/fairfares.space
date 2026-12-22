@@ -88,6 +88,9 @@ export async function requestActiveTripLocationPermission(): Promise<{ foregroun
   });
   if (!foreground) return { foreground: false, background: false };
 
+  // Android starts a visible location foreground service while the driver is
+  // in the app. Only iOS needs a separate background permission request.
+  if (Platform.OS === "android") return { foreground: true, background: true };
   let background = await Location.getBackgroundPermissionsAsync();
   if (!background.granted && background.canAskAgain) background = await Location.requestBackgroundPermissionsAsync();
   return { foreground: true, background: Boolean(background.granted) };

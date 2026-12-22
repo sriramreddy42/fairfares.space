@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { riderMapRoute } from "../src/utils/riderMap.ts";
+import { plannedTripMap, riderMapRoute } from "../src/utils/riderMap.ts";
 
 const pickup = { latitude: 39.74, longitude: -104.98 };
 const stop = { latitude: 39.58, longitude: -104.87 };
@@ -18,3 +18,7 @@ assert.equal(riderMapRoute(true, true, stop, null, null, null).kind, "stop");
 assert.equal(riderMapRoute(false, true, stop, pickup, start, gps), null);
 assert.equal(riderMapRoute(true, true, null, pickup, start, gps), null);
 console.log("Rider pickup, GPS loss/recovery, arrival and inactive map checks passed");
+assert.deepEqual(plannedTripMap(pickup, stop), {origin: pickup, destination: stop});
+assert.deepEqual(plannedTripMap(pickup, null), {origin: pickup, destination: pickup});
+assert.deepEqual(plannedTripMap(null, stop), {origin: stop, destination: stop});
+assert.equal(plannedTripMap(null, null), null);
