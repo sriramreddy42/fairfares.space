@@ -1,3 +1,4 @@
+import { progressLabel, tripHeading, tripEta } from "../utils/tripEta";
 import { plannedTripMap, riderMapRoute } from "../utils/riderMap";
 import { RiderFeedback } from "../components/RiderFeedback";
 import { TripSafety } from "../components/TripSafety";
@@ -964,12 +965,15 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   const [rideActivityRows, setRideActivityRows] = useState<RidePost[]>([]);
   const activeRideActivity = useMemo(() => rideActivityRows.filter(isCurrentCommunityRide), [rideActivityRows]);
   const [driverPickupSequence, setDriverPickupSequence] = useState<RidePickupSequenceItem[]>([]);
+  const [waitingEta, setWaitingEta] = useState<{id: string; minutes: number; expires: number} | null>(null);
   const [activeRideDriverLocation, setActiveRideDriverLocation] = useState<{
     rideId: string;
     phase?: string;
     latitude?: number;
     longitude?: number;
     ageSeconds?: number;
+    stopsBefore?: number | null;
+    pickingUp?: boolean | null;
     fixTime?: number;
     stale?: boolean;
     distanceMiles?: number | null;
@@ -1659,6 +1663,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
     return driverActive || riderActive || null;
   }, [activeRideActivity, driverPickupSequence]);
   const activeAskRideIsDriver = activeAskRide?.activityRole === "DRIVER_NOTIFICATION";
+  const waitingForPickup = !activeAskRideIsDriver && activeAskRide?.dispatchStatus === "ACCEPTED" && (activeAskRide.stopsBefore ?? 0) > 0;
   const [permissionVersion, refreshPermission] = useState(0);
   const trackingRideId = activeAskRideIsDriver && ["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(activeAskRide?.dispatchStatus || "")
     ? activeAskRide?.id : undefined;
@@ -1735,7 +1740,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   }, [activeRideActivity]);
 
   useEffect(() => {
-    if (!activeAskRide || !["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(activeAskRide.dispatchStatus || activeAskRide.status || "").toUpperCase())) {
+    if (!activeAskRide || !waitingForPickup && !["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(activeAskRide.dispatchStatus || activeAskRide.status || "").toUpperCase())) {
       setActiveRideDriverLocation(null);
       return;
     }
@@ -1750,12 +1755,18 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
         if (AppState.currentState !== "active") return;
         const response = await getRideDriverLocation(activeAskRide.id);
         if (cancelled || requestRevision !== revision) return;
+        if (waitingForPickup) {
+          const eta = tripEta("ACCEPTED", "PICKUP", response);
+          setWaitingEta(eta ? {id: activeAskRide.id, ...eta} : null);
+        }
         if (!response.available || !response.location) {
           setActiveRideDriverLocation(null);
           return;
         }
         const nextLocation = {
           rideId: activeAskRide.id,
+          stopsBefore: response.stopsBefore,
+          pickingUp: response.pickingUp,
           phase: response.phase || activeAskRide.dispatchPhase,
           latitude: response.location.latitude,
           longitude: response.location.longitude,
@@ -1772,7 +1783,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
           if (current?.rideId !== nextLocation.rideId || current.phase !== nextLocation.phase) return nextLocation;
           const unchangedPosition = Math.abs(Number(current.latitude) - nextLocation.latitude) < 0.00001
             && Math.abs(Number(current.longitude) - nextLocation.longitude) < 0.00001;
-          const unchangedTripState = current.distanceMiles === nextLocation.distanceMiles
+          const unchangedTripState = current.pickingUp === nextLocation.pickingUp && current.stopsBefore === nextLocation.stopsBefore && current.distanceMiles === nextLocation.distanceMiles
             && current.etaMinutes === nextLocation.etaMinutes
             && current.stale === nextLocation.stale
             && current.source === nextLocation.source
@@ -1804,7 +1815,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
       } else { ++revision; fetching = false; setActiveRideDriverLocation(null); }
     });
     return () => { cancelled = true; clearInterval(timer); listener.remove(); };
-  }, [activeAskRide?.id, activeAskRide?.dispatchStatus, activeAskRide?.dispatchPhase, activeAskRide?.status]);
+  }, [waitingForPickup, activeAskRide?.id, activeAskRide?.dispatchStatus, activeAskRide?.dispatchPhase, activeAskRide?.status]);
 
   // The saved-matches pill is independent from the dark action notification.
   // A ride or rental can be the most urgent notice, but it must never prevent
@@ -3793,10 +3804,12 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   const activeRideRemainingStops = useMemo(() => {
     if (!activeAskRideIsDriver) return [];
     const isActive = (ride: RidePost) => ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(ride.dispatchStatus || ride.status || "").toUpperCase());
-    const driverRides = activeRideActivity.filter((ride) => ride.activityRole === "DRIVER_NOTIFICATION" && isActive(ride));
+    const driverRides = activeRideActivity.filter((ride) => ride.activityRole === "DRIVER_NOTIFICATION" && isActive(ride)
+      && (!activeAskRide?.matchedRideId || ride.matchedRideId === activeAskRide.matchedRideId));
     const pickups = activeRideDriverStops.filter((stop) => {
       const ride = driverRides.find((item) => item.id === stop.rideId);
-      const phase = String(ride?.dispatchPhase || "PICKUP").toUpperCase();
+      if (!ride) return false;
+      const phase = String(ride.dispatchPhase || "PICKUP").toUpperCase();
       return phase !== "ONBOARD" && phase !== "DROPOFF";
     });
     const rawDropoffs = driverRides
@@ -3831,7 +3844,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
       isDropoff: index >= pickups.length,
       label: stop.label || `${tr("Pickup", "పికప్")} ${index + 1}`,
     }));
-  }, [activeAskRideIsDriver, activeRideActivity, activeRideDriverStart, activeRideDriverStops, activeRideLiveDriverPoint, activeRidePickup, language]);
+  }, [activeAskRide?.matchedRideId, activeAskRideIsDriver, activeRideActivity, activeRideDriverStart, activeRideDriverStops, activeRideLiveDriverPoint, activeRidePickup, language]);
   // This is the driver-facing, human readable version of the same stop plan
   // used by the map. It deliberately uses the fixed pickup/drop-off order
   // from the server instead of trying to infer a route in the UI.
@@ -3902,14 +3915,22 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   }, [activeAskRideIsDriver, activeRideRemainingStops]);
   const activeRideEtaLabel = activeDriverLocationFresh && activeRideMapDriverLocation?.etaMinutes != null && activeRideMapDriverLocation.source !== "STRAIGHT_LINE"
     ? tr(`${activeRideMapDriverLocation.etaMinutes} min`, `${activeRideMapDriverLocation.etaMinutes} నిమి.`) : "";
-  const travelStatus = activeRideEtaLabel
-    ? activeRideIsDropoff ? tr(`${activeRideEtaLabel} to destination`, `గమ్యానికి ${activeRideEtaLabel}`)
-      : tr(`${activeRideEtaLabel} to pickup`, `పికప్‌కు ${activeRideEtaLabel}`)
-    : activeRideIsDropoff ? tr("On the way to destination", "గమ్యానికి వెళ్తున్నారు")
-      : activeAskRideIsDriver ? tr("On the way to pickup", "పికప్‌కు వెళ్తున్నారు") : tr("Driver on the way", "డ్రైవర్ వస్తున్నారు");
-  const activeRideStatusText = activeRideStatus === "ARRIVED"
+  const stopName = (activeRideIsDropoff ? activeAskRide?.destination : activeAskRide?.origin) || "";
+  const travelStatus = tr(
+    tripHeading(activeAskRideIsDriver, activeRideIsDropoff, stopName),
+    tripHeading(activeAskRideIsDriver, activeRideIsDropoff, stopName, true)
+  );
+  const before = activeRideMapDriverLocation?.stopsBefore ?? activeAskRide?.stopsBefore;
+  const progress = !activeAskRideIsDriver && before != null && (waitingForPickup || activeRideIsDropoff) && activeRideStatus !== "ARRIVED"
+    ? tr(progressLabel(before, waitingForPickup), progressLabel(before, waitingForPickup, true)) : "";
+  const waitTime = waitingForPickup && waitingEta && waitingEta.id === activeAskRide?.id && waitingEta.expires > Date.now()
+    ? tr(`${waitingEta.minutes} min`, `${waitingEta.minutes} నిమి.`) : "";
+  const activeRideStatusText = waitingForPickup ? [progress, waitTime].filter(Boolean).join(" · ")
+    : activeRideStatus === "ARRIVED"
     ? activeRideIsDropoff ? tr("You reached the destination", "గమ్యానికి చేరుకున్నారు")
       : activeAskRideIsDriver ? tr("You have arrived", "పికప్‌కు చేరుకున్నారు") : tr("Driver has arrived", "డ్రైవర్ వచ్చారు")
+    : activeRideStatus === "IN_PROGRESS" && progress ? ((activeRideMapDriverLocation?.pickingUp ?? activeAskRide?.pickingUp)
+      ? tr("Picking up another rider", "మరో ప్రయాణికుడిని ఎక్కించుకుంటున్నారు") : progress)
     : activeRideStatus === "IN_PROGRESS" ? tr("Ride in progress", "ప్రయాణం కొనసాగుతోంది")
     : activeRideStatus === "EN_ROUTE" ? travelStatus : tr("Ride confirmed", "ప్రయాణం ఖరారైంది");
   const distanceKm = Math.max(0.1, Number(activeRideMapDriverLocation?.distanceMiles || 0) * 1.609);
@@ -3917,21 +3938,26 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   const activeRideDistanceText = activeDriverLocationFresh && activeRideMapDriverLocation?.distanceMiles != null
     ? tr(`${distance} km away`, `${distance} కి.మీ. దూరంలో`) : "";
   const age = Math.floor(Number(activeRideMapDriverLocation?.ageSeconds || 0) / 60);
-  const activeRideMapStatus = !liveTrip
+  const activeRideMapStatus = waitingForPickup ? activeRideStatusText : !liveTrip
     ? tr("Confirmed · Route preview", "ఖరారైంది · ప్రయాణ మార్గం")
     : activeRideStatus === "ARRIVED" ? activeRideStatusText
     : activeDriverLocationFresh
-      ? [activeRideEtaLabel ? travelStatus : activeRideStatusText, activeRideDistanceText].filter(Boolean).join(" · ")
+      ? [activeRideStatusText, activeRideEtaLabel, activeRideDistanceText].filter(Boolean).join(" · ")
       : hasActiveRideDriverLocation && age < 1 ? tr("Last known location", "చివరి లొకేషన్")
       : hasActiveRideDriverLocation ? tr(`Last shared ${age} min ago`, `చివరి సమాచారం ${age} నిమిషాల క్రితం`)
       : tr("Waiting for driver GPS", "డ్రైవర్ లొకేషన్ కోసం వేచి చూస్తున్నాం");
   const activeRideRouteLabel = activeAskRide
     ? `${shortRideLocation(activeAskRide.origin || "Pickup")} → ${shortRideLocation(activeAskRide.destination || "Destination")}`
     : "";
+  const driverGroup = activeAskRideIsDriver && activeAskRide?.matchedRideId
+    ? rideActivityRows.filter(r => r.activityRole === "DRIVER_NOTIFICATION" && r.matchedRideId === activeAskRide.matchedRideId
+      && ["EN_ROUTE", "ARRIVED", "ACCEPTED", "IN_PROGRESS", "COMPLETED"].includes(r.dispatchStatus || "")) : [];
+  const finishedStops = driverGroup.filter(r => r.dispatchStatus === "COMPLETED").length;
+  const boarded = driverGroup.filter(r => r.dispatchStatus === "IN_PROGRESS").length;
   const activeDriverPickupLabel = activeAskRideIsDriver && activeRideIsDropoff
-    ? `${tr("Destination", "గమ్యం")} ${Math.max(1, Number(activeAskRide?.dispatchDropoffOrder || 1))}`
+    ? `${tr("Destination", "గమ్యం")} ${driverGroup.length > 1 ? `${finishedStops + 1}/${driverGroup.length}` : "1"}`
     : activeAskRideIsDriver && activeDriverPickup
-    ? `${tr("Pickup", "పికప్")} ${activeDriverPickup.order}/${driverPickupSequence.length}${activeDriverPickup.etaMinutes ? ` · ${activeDriverPickup.etaMinutes} ${tr("min", "నిమి.")}` : ""}`
+    ? `${tr("Pickup", "పికప్")} ${driverGroup.length ? `${boarded + 1}/${driverGroup.length}` : `${activeDriverPickup.order}/${driverPickupSequence.length}`}${!activeRideEtaLabel && activeDriverPickup.etaMinutes ? ` · ${activeDriverPickup.etaMinutes} ${tr("min", "నిమి.")}` : ""}`
     : "";
   // After the driver confirms pickup N, the next primary action is not a
   // generic "start trip". It advances the pickup loop to N + 1. Keeping this
@@ -4229,7 +4255,10 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
           {activeRideStatus === "ARRIVED" && !activeAskRideIsDriver && activeRidePhase === "PICKUP" && activeAskRide.pickupPin ? <View pointerEvents="none" style={styles.activeRideAskPickupPin}><Text style={styles.activeRideAskPickupPinLabel}>{tr("PICKUP PIN", "పికప్ పిన్")}</Text><Text style={styles.activeRideAskPickupPinValue}>{activeAskRide.pickupPin}</Text></View> : null}
           <View pointerEvents="none" style={[styles.activeRideAskMapMetaRow, activeAskRideIsDriver && styles.driverMapStop]}>
             <View style={activeAskRideIsDriver ? styles.driverMapStopBadge : styles.riderMapRoute}>
-              <Text style={styles.activeRideAskDistance} numberOfLines={1} adjustsFontSizeToFit>{activeDriverPickupLabel || activeRideRouteLabel}</Text>
+              <Text style={styles.activeRideAskDistance} numberOfLines={1} adjustsFontSizeToFit>{activeDriverPickupLabel || (progress && activeRideIsDropoff && stopName.trim()
+                ? [shortRideLocation(stopName), progress !== activeRideStatusText ? progress : ""].filter(Boolean).join(" · ")
+                : liveTrip && !activeRideIsDropoff && stopName.trim()
+                ? tr(`Pickup · ${shortRideLocation(stopName)}`, `పికప్ · ${shortRideLocation(stopName)}`) : activeRideRouteLabel)}</Text>
             </View>
           </View>
         </TouchableOpacity></View> : <TouchableOpacity style={styles.activeRideSummary} onPress={openActiveRideMap} accessibilityRole="button" accessibilityLabel={tr("Open pickup directions", "పికప్‌కు దారి చూడండి")}>

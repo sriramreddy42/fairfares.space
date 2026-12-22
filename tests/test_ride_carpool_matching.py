@@ -54,6 +54,43 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertEqual(app.live_ride_route_summary(7, 39, -105, 39.3, -105)["etaMinutes"], 35)
             self.assertEqual(route.call_count, 2)
 
+    @patch.object(app, "_RIDE_LIVE_ROUTE_CACHE", {})
+    @patch.object(app, "road_route_totals", return_value=(6, 17, "ROUTED"))
+    def test_waiting_rider_gets_progress_without_other_stops_or_gps(self, route):
+        with app.db() as con:
+            other = self.insert_user(con, "Other", "other@example.com")
+            con.execute("INSERT INTO sessions(token,user_id) VALUES ('waiting',?)", (self.rider_id,))
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO")
+            first = self.insert_ride(con, other, "CARPOOL_REQUEST", "Littleton, CO", "Aurora, CO")
+            mine = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Englewood, CO", "Boulder, CO")
+            for order, request in enumerate((first, mine), 1):
+                con.execute("""INSERT INTO ride_dispatch_notifications
+                    (request_ride_post_id, driver_ride_post_id, driver_user_id, status, stop_order, dropoff_order,
+                     driver_lat, driver_lng, driver_location_updated_at)
+                    VALUES (?,?,?,?,?,?,39.7,-104.9,CURRENT_TIMESTAMP)""",
+                    (request["id"], offer["id"], self.driver_id, "EN_ROUTE" if order == 1 else "ACCEPTED", order, order))
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "/api/mobile/rides/driver-location?rideId=" + mine["public_id"]
+            status, result = self.request_json(server, "GET", url, "waiting")
+            self.assertEqual(status, 200)
+            self.assertEqual(result["stopsBefore"], 1)
+            self.assertFalse(result["available"])
+            self.assertNotIn("location", result)
+            self.assertEqual(result["trip"], {"etaMinutes":17, "source":"ROUTED"})
+            self.assertEqual(len(route.call_args.args[0]), 3)
+            rows = self.request_json(server, "GET", "/api/mobile/rides/activity", "waiting")[1]["rides"]
+            self.assertEqual(next(r for r in rows if r["id"] == mine["public_id"])["stopsBefore"], 1)
+            with app.db() as con:
+                con.execute("UPDATE ride_dispatch_notifications SET driver_location_updated_at=datetime('now','-5 minutes')")
+            self.assertIsNone(self.request_json(server, "GET", url, "waiting")[1]["trip"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
     def setUp(self):
         app.invalidate_mobile_search_cache("rides")
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -1773,7 +1810,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             with app.db() as con:
                 con.execute("UPDATE ride_dispatch_notifications SET driver_location_updated_at=datetime('now')")
             shared = follow(rider_link)[1]
-            self.assertEqual(shared["status"], "Heading to destination")
+            self.assertRegex(shared["status"], r"^Your stop is next( · [0-9]+ min)?$")
             self.assertEqual(set(shared), {"ok", "status", "point", "age"})
             # Simulate a long drive, including a refresh after the pickup grace period.
             with app.db() as con:

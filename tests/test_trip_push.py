@@ -23,6 +23,8 @@ class TripPushTest(unittest.TestCase):
             INSERT INTO ride_posts VALUES (10,'ride',1,40,-104,39,-105);
             INSERT INTO ride_dispatch_notifications VALUES (20,10,2,'EN_ROUTE','PICKUP',CURRENT_TIMESTAMP);
         """)
+        for field in ("driver_ride_post_id","stop_order","dropoff_order","driver_lat","driver_lng"):
+            self.con.execute("ALTER TABLE ride_dispatch_notifications ADD COLUMN " + field)
         self.client = Mock()
         self.client.post.return_value.status_code = 200
         self.client.post.return_value.json.return_value = {"data": [{"status": "ok"}]}
@@ -31,6 +33,44 @@ class TripPushTest(unittest.TestCase):
     def tick(self, seconds=0):
         with patch.object(trip_push, "bearer", return_value="mock"):
             trip_push.process(lambda: self.con, self.client, app.cached_push_eta, self.now + seconds)
+
+    @patch.object(app, "_RIDE_LIVE_ROUTE_CACHE", {})
+    @patch.object(app, "road_route_totals", return_value=(10, 19, "ROUTED"))
+    def test_shared_progress(self, route):
+        self.con.executescript("""
+            UPDATE ride_dispatch_notifications SET driver_ride_post_id=50, stop_order=1,
+                dropoff_order=3, driver_lat=41,driver_lng=-104;
+            INSERT INTO ride_posts VALUES (11,'second',3,41,-106,39,-107),(12,'third',4,42,-106,38,-107);
+            INSERT INTO ride_dispatch_notifications VALUES
+                (21,11,2,'ACCEPTED','PICKUP',CURRENT_TIMESTAMP,50,2,1,41,-104),
+                (22,12,2,'ACCEPTED','PICKUP',CURRENT_TIMESTAMP,50,3,2,41,-104);
+        """)
+        plan = lambda i: trip_push.rider_plan(self.con, i)
+        self.assertEqual(plan(22)["before"], 2)
+        self.assertTrue(trip_push.subscribe(self.con, 4, "third", "ios", "aa"*32, "production"))
+        self.tick()
+        state = self.client.post.call_args.kwargs["json"]["aps"]["content-state"]
+        self.assertEqual(state["stage"], "2 pickups before you")
+        self.assertEqual(state["etaMinutes"], 19)
+        self.assertEqual(len(route.call_args.args[0]), 4)
+        self.con.execute("UPDATE ride_dispatch_notifications SET status='IN_PROGRESS',journey_phase='ONBOARD' WHERE id=20")
+        self.con.execute("UPDATE ride_dispatch_notifications SET status='EN_ROUTE' WHERE id=21")
+        self.assertEqual(plan(22)["before"], 1)
+        self.assertEqual(plan(20)["before"], 4)
+        self.con.execute("UPDATE ride_dispatch_notifications SET dropoff_order=4-dropoff_order")
+        self.assertEqual(plan(20)["points"], ((41,-106),(42,-106),(39,-105)))
+        self.con.execute("UPDATE ride_dispatch_notifications SET dropoff_order=4-dropoff_order")
+        self.tick(6)
+        self.assertEqual(len(route.call_args.args[0]), 3)
+        self.con.execute("UPDATE ride_dispatch_notifications SET status='IN_PROGRESS',journey_phase='ONBOARD' WHERE id=22")
+        self.con.execute("UPDATE ride_dispatch_notifications SET journey_phase='DROPOFF' WHERE id=21")
+        self.assertEqual([plan(i)["before"] for i in (21,22,20)], [0,1,2])
+        self.assertEqual(plan(20)["points"], ((39,-107),(38,-107),(39,-105)))
+        self.con.execute("UPDATE ride_dispatch_notifications SET status='COMPLETED' WHERE id=21")
+        self.con.execute("UPDATE ride_dispatch_notifications SET status='EN_ROUTE',journey_phase='DROPOFF' WHERE id=22")
+        self.assertEqual([plan(i)["before"] for i in (22,20)], [0,1])
+        self.tick(12)
+        self.assertEqual(self.client.post.call_args.kwargs["json"]["aps"]["content-state"]["stage"], "Your stop is next")
 
     def test_both_directions(self):
         for android, ios in [(1, 2), (2, 1)]:
@@ -59,9 +99,11 @@ class TripPushTest(unittest.TestCase):
                     apple = next(c for c in calls if "apple.com" in c.args[0])
                     aps = apple.kwargs["json"]["aps"]
                     self.assertEqual(apple.kwargs["headers"]["apns-push-type"], "liveactivity")
-                    self.assertEqual(aps["content-state"]["stage"], label)
+                    def expected(user):
+                        return "Driver is on the way" if user == 1 and label == "Heading to pickup" else label
+                    self.assertEqual(aps["content-state"]["stage"], expected(ios))
                     android_data = next(c for c in calls if "exp.host" in c.args[0]).kwargs["json"][0]["data"]
-                    self.assertEqual(android_data["stage"] or "Trip ended", label)
+                    self.assertEqual(android_data["stage"] or "Trip ended", expected(android))
                     self.assertEqual(android_data["ended"], status == "COMPLETED")
                     self.assertEqual(aps["event"], "end" if status == "COMPLETED" else "update")
                     self.assertEqual(android_data["etaMinutes"], 9 if status == "EN_ROUTE" else 0)

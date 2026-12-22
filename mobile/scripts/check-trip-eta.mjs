@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { liveTripStage, tripEta } from "../src/utils/tripEta.ts";
+import { liveTripStage, tripEta, tripHeading } from "../src/utils/tripEta.ts";
 
 const base = { available: true, status: "EN_ROUTE", phase: "PICKUP", location: { ageSeconds: 3 },
   trip: { etaMinutes: 8, source: "ROUTED" } };
@@ -27,3 +27,14 @@ for (const [dispatchStatus, dispatchPhase, expected] of [
 }
 assert.equal(liveTripStage([{ dispatchStatus: "ARRIVED", tripCompleted: true }]).active, undefined);
 assert.equal(liveTripStage([]).active, undefined);
+assert.equal(liveTripStage([{dispatchStatus:"EN_ROUTE", dispatchPhase:"PICKUP", activityRole:"MINE"}]).stage, "Driver is on the way");
+assert.equal(tripHeading(true, false, "Uptown, Denver"), "Heading to Uptown");
+assert.equal(tripHeading(false, true, "Centennial, CO"), "Heading to Centennial");
+assert.equal(tripHeading(false, false, "", true), "డ్రైవర్ వస్తున్నారు");
+
+const rider = { activityRole: "MINE", dispatchStatus: "ACCEPTED", dispatchPhase: "PICKUP", stopsBefore: 2 };
+assert.equal(liveTripStage([rider]).stage, "2 pickups before you");
+assert.equal(liveTripStage([{...rider, dispatchStatus:"IN_PROGRESS", dispatchPhase:"ONBOARD", stopsBefore:1}]).stage, "1 stop before yours");
+assert.equal(liveTripStage([{...rider, dispatchStatus:"EN_ROUTE", dispatchPhase:"DROPOFF", stopsBefore:0}]).stage, "Your stop is next");
+assert.equal(tripEta("ACCEPTED","PICKUP",{...base, status:"ACCEPTED", stopsBefore:2, available:false, location:undefined, ageSeconds:12})?.minutes,8);
+assert.equal(tripEta("IN_PROGRESS","ONBOARD",{...base, status:"IN_PROGRESS",phase:"ONBOARD",stopsBefore:1})?.minutes,8);

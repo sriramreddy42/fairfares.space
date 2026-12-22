@@ -937,7 +937,7 @@ function syncLockScreen(rows: RidePost[]) {
     NativeModules.FairFaresTripBridge?.sync("", "", 0, 0);
     return;
   }
-  if (lockTrip?.id !== active.id || lockTrip.phase !== active.dispatchPhase || lockTrip.status !== active.dispatchStatus) {
+  if (lockTrip?.id !== active.id || lockTrip.phase !== active.dispatchPhase || lockTrip.status !== active.dispatchStatus || lockTrip.label !== stage) {
     lockTrip = { id: active.id, phase: active.dispatchPhase, status: active.dispatchStatus, label: stage, expires: 0 };
     if (Platform.OS === "ios") {
       const trip = lockTrip;
@@ -1186,10 +1186,13 @@ export async function getRideDriverLocation(rideId: string) {
     status: string;
     phase?: string;
     stale?: boolean;
+    stopsBefore?: number | null;
+    pickingUp?: boolean | null;
+    ageSeconds?: number;
     location?: { latitude: number; longitude: number; updatedAt: string; ageSeconds: number };
     trip?: { distanceMiles: number; etaMinutes: number | null; source: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE" } | null;
   }>(`/api/mobile/rides/driver-location?rideId=${encodeURIComponent(rideId)}`);
-  if (current && current === lockTrip && current.id === rideId && current.status === "EN_ROUTE"
+  if (current && current === lockTrip && current.id === rideId && current.status !== "ARRIVED"
       && started >= (current.fetched || 0)) {
     const eta = tripEta(current.status, current.phase, result, started);
     current.fetched = started;

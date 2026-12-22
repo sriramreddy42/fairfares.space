@@ -12,6 +12,43 @@ def apple_configured():
     return all(os.environ.get(key) for key in ("APNS_KEY_ID", "APNS_TEAM_ID", "APNS_PRIVATE_KEY"))
 
 
+def rider_plan(con, dispatch_id):
+    """Internal only. Expose counts and totals, never intermediate waypoints."""
+    rows = con.execute("""
+        SELECT d.id,d.status,d.journey_phase,d.stop_order,d.dropoff_order,
+               r.origin_lat,r.origin_lng,r.destination_lat,r.destination_lng
+        FROM ride_dispatch_notifications target
+        JOIN ride_dispatch_notifications d ON d.driver_ride_post_id=target.driver_ride_post_id
+          AND d.driver_user_id=target.driver_user_id
+        JOIN ride_posts r ON r.id=d.request_ride_post_id
+        WHERE target.id=? AND target.driver_ride_post_id>0
+          AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+        """, (dispatch_id,)).fetchall()
+    target = next((r for r in rows if r["id"] == dispatch_id), None)
+    if not target or not any(r["status"] in ("EN_ROUTE","ARRIVED") for r in rows):
+        return None
+    waiting = target["status"] == "ACCEPTED"
+    pickups = [r for r in rows if r["status"] != "IN_PROGRESS" and r["journey_phase"] != "DROPOFF"]
+    points = []
+    for group, field, prefix in [(pickups, "stop_order", "origin"), (rows, "dropoff_order", "destination")]:
+        if len(group) > 1 and (any(not r[field] for r in group) or len({r[field] for r in group}) != len(group)):
+            return None
+        for r in sorted(group, key=lambda r: r[field] or 0):
+            points.append((r[prefix+"_lat"], r[prefix+"_lng"]))
+            if r["id"] == dispatch_id:
+                return {"points": tuple(points), "before": len(points)-1, "waiting": waiting,
+                        "pickup": bool(pickups)}
+
+
+def progress_label(plan):
+    count = plan["before"]
+    if plan["waiting"]:
+        return f"{count} pickup{'s' if count != 1 else ''} before you"
+    if count:
+        return f"{count} stop{'s' if count != 1 else ''} before yours"
+    return "Your stop is next"
+
+
 def subscribe(con, user, ride, platform, token, environment):
     if platform == "ios":
         if environment not in {"sandbox", "production"} or not re.fullmatch(r"(?:[a-f0-9]{2}){16,512}", token):
@@ -23,12 +60,13 @@ def subscribe(con, user, ride, platform, token, environment):
             return False
     else:
         return False
-    row = con.execute("""SELECT d.id FROM ride_dispatch_notifications d
+    row = con.execute("""SELECT d.id,d.status FROM ride_dispatch_notifications d
         JOIN ride_posts r ON r.id=d.request_ride_post_id
         WHERE r.public_id=? AND (r.user_id=? OR d.driver_user_id=?)
-        AND d.status IN ('EN_ROUTE','ARRIVED','IN_PROGRESS') ORDER BY d.id DESC LIMIT 1""",
-        (ride, user, user)).fetchone()
-    if not row:
+        AND (d.status IN ('EN_ROUTE','ARRIVED','IN_PROGRESS') OR
+             (d.status='ACCEPTED' AND r.user_id=?)) ORDER BY d.id DESC LIMIT 1""",
+        (ride, user, user, user)).fetchone()
+    if not row or (row["status"] == "ACCEPTED" and not rider_plan(con, row["id"])):
         return False
     con.execute("""INSERT INTO trip_push_devices(token,user_id,dispatch_id,platform,environment,registered)
         VALUES(?,?,?,?,?,?) ON CONFLICT(token) DO UPDATE SET
@@ -38,7 +76,9 @@ def subscribe(con, user, ride, platform, token, environment):
     return True
 
 
-def stage(status, phase):
+def stage(status, phase, driver=True):
+    if status == "EN_ROUTE" and phase == "PICKUP" and not driver:
+        return "Driver is on the way"
     if status == "IN_PROGRESS":
         return "Ride in progress"
     if status in ("ARRIVED", "EN_ROUTE"):
@@ -88,7 +128,7 @@ def deliver(client, row, label, minutes, until, now):
 
 def process(db, client, eta, now, pool=None):
     with db() as con:
-        rows = con.execute("""SELECT t.*, d.status, d.journey_phase, d.driver_location_updated_at,
+        rows = con.execute("""SELECT t.*, d.driver_lat,d.driver_lng,d.driver_user_id, d.status, d.journey_phase, d.driver_location_updated_at,
             r.public_id, r.origin_lat, r.origin_lng, r.destination_lat, r.destination_lng,
             COALESCE(p.carpool_enabled,1) AS allowed, m.id AS android_id
             FROM trip_push_devices t LEFT JOIN ride_dispatch_notifications d ON d.id=t.dispatch_id
@@ -97,11 +137,23 @@ def process(db, client, eta, now, pool=None):
             LEFT JOIN mobile_push_tokens m ON m.token=t.token AND m.user_id=t.user_id AND m.enabled=1
             ORDER BY t.sent""").fetchall()
 
+        plans = {}
+        for row in rows:
+            if (row["driver_user_id"] != row["user_id"] and row["allowed"]
+                    and row["status"] in ("ACCEPTED", "IN_PROGRESS", "EN_ROUTE")
+                    and row["dispatch_id"] not in plans and now - row["registered"] <= 86400):
+                plans[row["dispatch_id"]] = rider_plan(con, row["dispatch_id"])
+
     def send(row):
         expired = now - row["registered"] > 86400
         disabled = row["platform"] == "android" and not row["android_id"]
-        label = stage(row["status"], row["journey_phase"]) if row["allowed"] and not expired else ""
-        minutes, until = eta(row, now) if label and row["status"] == "EN_ROUTE" else (None, now + 180)
+        label = stage(row["status"], row["journey_phase"], row["driver_user_id"] == row["user_id"]) if row["allowed"] and not expired else ""
+        plan = plans.get(row["dispatch_id"]) if not expired and row["user_id"] != row["driver_user_id"] else None
+        if plan and (plan["before"] or row["journey_phase"] == "DROPOFF"):
+            label = progress_label(plan)
+        minutes, until = None, now + 180
+        if label and not disabled and (row["status"] == "EN_ROUTE" or plan):
+            minutes, until = eta(row, now, plan)
         state = f"{label}:{minutes}"
         if not disabled and not expired and row["last_state"] == state and now - row["sent"] < (30 if minutes else 120):
             return

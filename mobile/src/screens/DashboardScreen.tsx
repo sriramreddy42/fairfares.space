@@ -1,3 +1,4 @@
+import { progressLabel, tripHeading } from "../utils/tripEta";
 import { RiderFeedback } from "../components/RiderFeedback";
 import { canReviewTrip, completedAt } from "../utils/completedRide";
 import { TripSafety } from "../components/TripSafety";
@@ -168,8 +169,10 @@ function statusCopy(ride: RidePost) {
   if (status === "RIDER_NO_SHOW") return "Rider did not arrive";
   if (status === "DRIVER_NO_SHOW") return "Driver did not arrive";
   if (status === "NO_SHOW") return "No-show recorded";
+  if (ride.activityRole === "MINE" && ride.stopsBefore != null && ["IN_PROGRESS", "EN_ROUTE", "ACCEPTED"].includes(status)
+      && (ride.stopsBefore > 0 || ride.dispatchPhase === "DROPOFF")) return progressLabel(ride.stopsBefore, status === "ACCEPTED");
   if (status === "ACCEPTED") return `${etaFromDistance(ride.pickupDistanceMiles)} · Accepted`;
-  if (status === "EN_ROUTE") return `${etaFromDistance(ride.pickupDistanceMiles)} · Driver on the way`;
+  if (status === "EN_ROUTE") return tripHeading(isIncomingRiderRequest(ride), ride.dispatchPhase === "DROPOFF", (ride.dispatchPhase === "DROPOFF" ? ride.destination : ride.origin) || "");
   if (status === "ARRIVED") return "Driver arrived";
   if (status === "IN_PROGRESS") return "Ride in progress";
   if (ride.dispatchNotifiedCount) return `Matching · ${ride.dispatchNotifiedCount} nearby driver${ride.dispatchNotifiedCount === 1 ? "" : "s"} notified`;
@@ -843,9 +846,9 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     // fresh road-provider response is allowed to say how many minutes away.
     if (location?.ageSeconds !== undefined && location.ageSeconds <= 90
       && location.etaMinutes && location.source !== "STRAIGHT_LINE") {
-      return `${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} min`} away · Driver on the way`;
+      return `${location.etaMinutes === 1 ? "1 min" : `${location.etaMinutes} min`} away · ${statusCopy(ride)}`;
     }
-    return "Driver on the way";
+    return statusCopy(ride);
   }
 
   function renderArrivedDriverMap(ride: RidePost) {

@@ -440,6 +440,8 @@ export type RidePost = {
   dispatchStopOrder?: number;
   /** Persisted destination position in the driver's multi-stop itinerary. */
   dispatchDropoffOrder?: number;
+  stopsBefore?: number;
+  pickingUp?: boolean;
   /** Present only on the final completed drop-off response. */
   tripCompleted?: boolean;
   tripPassengerCount?: number;

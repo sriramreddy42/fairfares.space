@@ -288,7 +288,7 @@ _MOBILE_SEARCH_KEY_LOCKS: dict[tuple[object, ...], threading.Lock] = {}
 _POPULAR_CITY_CACHE: dict[str, tuple[float, list[dict[str, object]]]] = {}
 _POPULAR_CITY_CACHE_LOCK = threading.Lock()
 _POPULAR_CITY_KEY_LOCKS: dict[str, threading.Lock] = {}
-_RIDE_LIVE_ROUTE_CACHE: dict[tuple[int, float, float], tuple[float, float, float, dict[str, object]]] = {}
+_RIDE_LIVE_ROUTE_CACHE: dict[tuple, tuple[float, float, float, dict[str, object]]] = {}
 _RIDE_LIVE_ROUTE_CACHE_LOCK = threading.Lock()
 _RIDE_ROUTE_PROVIDER_CACHE: OrderedDict[tuple[tuple[float, float], ...], tuple[float, tuple[float, int, str] | None]] = OrderedDict()
 _RIDE_ROUTE_PROVIDER_CACHE_LOCK = threading.Lock()
@@ -19717,9 +19717,17 @@ def road_route_totals(
     return result
 
 
-def cached_push_eta(row, now):
-    """Share the existing road estimate without extra routing calls or raw GPS in pushes."""
-    stop = "destination" if row["journey_phase"] == "DROPOFF" else "origin"
+def planned_trip(plan, dispatch_id, lat, lng):
+    # A changed itinerary must never reuse a previous stop's ETA.
+    points = plan["points"]
+    if not all(valid_ride_coordinate_pair(float(x or 0), float(y or 0)) for x,y in ((lat,lng), *points)):
+        return None
+    return live_ride_route_summary(dispatch_id, float(lat), float(lng), *points[-1], via=points[:-1])
+
+
+def cached_push_eta(row, now, plan=None):
+    """Reuse the live route cache and refresh multi-stop estimates for background riders."""
+    stop = "destination" if row["journey_phase"] in ("DROPOFF", "ONBOARD") else "origin"
     try:
         updated = datetime.fromisoformat(str(row["driver_location_updated_at"]).replace("Z", "+00:00"))
         if updated.tzinfo is None:
@@ -19727,6 +19735,15 @@ def cached_push_eta(row, now):
         key = (row["dispatch_id"], float(row[stop + "_lat"]), float(row[stop + "_lng"]))
     except (ValueError, TypeError):
         return None, now + 180
+    if plan and plan["before"]:
+        if not 0 <= now - updated.timestamp() < 90:
+            return None, now + 180
+        try:
+            if not planned_trip(plan, row["dispatch_id"], row["driver_lat"], row["driver_lng"]):
+                return None, now + 180
+        except Exception:
+            return None, now + 180
+        key = (row["dispatch_id"], *plan["points"][-1], plan["points"][:-1])
     with _RIDE_LIVE_ROUTE_CACHE_LOCK:
         cached = _RIDE_LIVE_ROUTE_CACHE.get(key)
     if cached:
@@ -19743,10 +19760,11 @@ def live_ride_route_summary(
     driver_longitude: float,
     rider_latitude: float,
     rider_longitude: float,
+    via=(),
 ) -> dict[str, object]:
     """Keep the live map responsive without routing identical positions repeatedly."""
     now = time.monotonic()
-    cache_key = (dispatch_id, rider_latitude, rider_longitude)
+    cache_key = (dispatch_id, rider_latitude, rider_longitude) + ((via,) if via else ())
     with _RIDE_LIVE_ROUTE_CACHE_LOCK:
         cached = _RIDE_LIVE_ROUTE_CACHE.get(cache_key)
         if cached and cached[0] > now:
@@ -19758,6 +19776,7 @@ def live_ride_route_summary(
 
     routed = road_route_totals([
         {"lat": driver_latitude, "lng": driver_longitude},
+        *({"lat": x, "lng": y} for x,y in via),
         {"lat": rider_latitude, "lng": rider_longitude},
     ])
     if routed:
@@ -47861,6 +47880,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         driver_user_id = int(row_value(accepted, "driver_user_id") or 0)
                         payload["dispatchStatus"] = row_value(accepted, "status") or "ACCEPTED"
                         payload["dispatchPhase"] = str(row_value(accepted, "journey_phase") or "PICKUP").upper()
+                        if payload["dispatchStatus"] in ("IN_PROGRESS","ACCEPTED","EN_ROUTE"):
+                            plan = trip_push.rider_plan(con, accepted["dispatch_notification_id"])
+                            if plan:
+                                payload["stopsBefore"] = plan["before"]
+                                payload["pickingUp"] = plan["pickup"]
                         payload["dispatchStopOrder"] = int(row_value(accepted, "stop_order") or 0)
                         payload["dispatchDropoffOrder"] = int(row_value(accepted, "dropoff_order") or 0)
                         payload["dispatchRespondedAt"] = row_value(accepted, "responded_at")
@@ -48619,7 +48643,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         headers = {"Cache-Control": "no-store"}
         with db() as con:
             row = con.execute("""
-                SELECT d.request_ride_post_id,d.driver_ride_post_id,d.status,d.journey_phase,d.driver_lat,d.driver_lng,d.driver_location_updated_at,
+                SELECT d.id,d.request_ride_post_id,d.driver_ride_post_id,d.status,d.journey_phase,d.driver_lat,d.driver_lng,d.driver_location_updated_at,
                        d.driver_user_id=s.owner_id AS driver,
                        strftime('%s','now') - strftime('%s',d.driver_location_updated_at) AS age
                 FROM trip_shares s JOIN ride_dispatch_notifications d ON s.dispatch_id=d.id
@@ -48629,6 +48653,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 (hashlib.sha256(token.encode()).hexdigest(), int(time.time()))).fetchone()
             if row and not live_dispatch_current(con, row):
                 row = None
+            plan = trip_push.rider_plan(con, row["id"]) if row and not row["driver"] else None
         if not row:
             self.send_json({"ok": False}, 404, headers=headers)
             return
@@ -48637,6 +48662,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         label = "Ride in progress"
         if status != "IN_PROGRESS" and phase != "ONBOARD":
             label = ("Arrived at " if status == "ARRIVED" else "Heading to ") + ("destination" if phase == "DROPOFF" else "pickup")
+        if plan and phase in ("ONBOARD", "DROPOFF") and status != "ARRIVED":
+            label = trip_push.progress_label(plan)
+            if row["age"] is not None and 0 <= row["age"] < 90:
+                trip = planned_trip(plan, row["id"], row["driver_lat"], row["driver_lng"])
+                if trip and trip.get("etaMinutes"):
+                    label += f" · {trip['etaMinutes']} min"
         result = {"ok": True, "status": label}
         if (row["driver"] or phase in ("DROPOFF", "ONBOARD")) and row["age"] is not None and 0 <= row["age"]:
             if row["driver_lat"] is not None and row["driver_lng"] is not None:
@@ -48672,10 +48703,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             ).fetchone()
             if dispatch and not live_dispatch_current(con, dispatch):
                 dispatch = None
+            plan = trip_push.rider_plan(con, dispatch["id"]) if dispatch and dispatch["rider_user_id"] == user_id else None
         if not dispatch:
             self.send_json({"ok": False, "error": "Driver location is available only to the matched rider and driver."}, 404)
             return
-        if row_value(dispatch, "status") == "ACCEPTED":
+        if row_value(dispatch, "status") == "ACCEPTED" and not plan:
             self.send_json({"ok": True, "available": False, "status": "ACCEPTED"})
             return
         latitude = row_value(dispatch, "driver_lat")
@@ -48697,7 +48729,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         rider_latitude = float(row_value(dispatch, "rider_destination_lat" if is_dropoff else "rider_origin_lat") or 0)
         rider_longitude = float(row_value(dispatch, "rider_destination_lng" if is_dropoff else "rider_origin_lng") or 0)
         trip: dict[str, object] | None = None
-        if age_seconds <= 90 and phase != "ONBOARD" and valid_ride_coordinate_pair(rider_latitude, rider_longitude):
+        if plan and plan["before"] and age_seconds < 90:
+            trip = planned_trip(plan, dispatch["id"], latitude, longitude)
+        elif age_seconds < 90 and phase != "ONBOARD" and dispatch["status"] != "ACCEPTED" and valid_ride_coordinate_pair(rider_latitude, rider_longitude):
             trip = live_ride_route_summary(
                 int(row_value(dispatch, "id") or 0),
                 float(latitude),
@@ -48705,9 +48739,16 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 rider_latitude,
                 rider_longitude,
             )
+        if dispatch["status"] == "ACCEPTED":
+            self.send_json({"ok": True, "available": False, "status": "ACCEPTED", "phase": "PICKUP",
+                            "stopsBefore": plan["before"], "ageSeconds": age_seconds,
+                            "trip": {"etaMinutes": trip["etaMinutes"], "source": trip["source"]} if trip else None})
+            return
         self.send_json({
             "ok": True,
             "available": True,
+            "stopsBefore": plan["before"] if plan else None,
+            "pickingUp": plan["pickup"] if plan else None,
             "phase": phase,
             "stale": age_seconds > 90,
             "location": {"latitude": float(latitude), "longitude": float(longitude), "updatedAt": updated_at, "ageSeconds": age_seconds},

@@ -1,5 +1,7 @@
 type LocationUpdate = {
   available: boolean;
+  stopsBefore?: number | null;
+  ageSeconds?: number;
   stale?: boolean;
   status: string;
   phase?: string;
@@ -8,16 +10,33 @@ type LocationUpdate = {
 };
 
 export function tripEta(status: string | undefined, phase: string | undefined, update: LocationUpdate, now = Date.now()) {
-  const age = update.location?.ageSeconds ?? Infinity;
+  const waiting = status === "ACCEPTED" && phase === "PICKUP" && (update.stopsBefore ?? 0) > 0;
+  const onboard = status === "IN_PROGRESS" && phase === "ONBOARD" && (update.stopsBefore ?? 0) > 0;
+  const age = (waiting ? update.ageSeconds : update.location?.ageSeconds) ?? Infinity;
   const minutes = update.trip?.etaMinutes;
-  if (!update.available || update.stale || status !== "EN_ROUTE" || update.status !== status ||
-      phase !== update.phase || (phase !== "PICKUP" && phase !== "DROPOFF") ||
+  if ((!update.available && !waiting) || update.stale || update.status !== status ||
+      phase !== update.phase || !(waiting || onboard || (status === "EN_ROUTE" && (phase === "PICKUP" || phase === "DROPOFF"))) ||
       !Number.isFinite(age) || age < 0 || age >= 90 || update.trip?.source === "STRAIGHT_LINE" ||
       !minutes || !Number.isFinite(minutes) || minutes < 0) return undefined;
   return { minutes: Math.ceil(minutes), expires: now + Math.min(45, 90 - age) * 1000 };
 }
 
+export function tripHeading(driver: boolean, dropoff: boolean, place = "", telugu = false) {
+  if (!driver && !dropoff) return telugu ? "డ్రైవర్ వస్తున్నారు" : "Driver is on the way";
+  const stop = place.split(",")[0].trim();
+  if (telugu) return stop ? `${stop} వైపు వెళ్తున్నారు` : dropoff ? "గమ్యానికి వెళ్తున్నారు" : "పికప్‌కు వెళ్తున్నారు";
+  return `Heading to ${stop || (dropoff ? "destination" : "pickup")}`;
+}
+
+export function progressLabel(count: number, waiting: boolean, te = false) {
+  if (count === 0) return te ? "తర్వాతి స్టాప్ మీదే" : "Your stop is next";
+  if (waiting) return te ? `మీ పికప్‌కు ముందు ${count} పికప్‌లు` : `${count} pickup${count === 1 ? "" : "s"} before you`;
+  return te ? `మీ గమ్యానికి ముందు ${count} స్టాప్‌లు` : `${count} stop${count === 1 ? "" : "s"} before yours`;
+}
+
 type TripRow = {
+  stopsBefore?: number;
+  activityRole?: string;
   dispatchStatus?: string;
   dispatchPhase?: string;
   tripCompleted?: boolean;
@@ -26,11 +45,16 @@ type TripRow = {
 export function liveTripStage<T extends TripRow>(rows: T[]) {
   const active = ["ARRIVED", "EN_ROUTE", "IN_PROGRESS"]
     .map(status => rows.find(ride => ride.dispatchStatus === status && !ride.tripCompleted))
-    .find(Boolean);
+    .find(Boolean) ?? rows.find(r => r.activityRole === "MINE" && r.dispatchStatus === "ACCEPTED"
+      && !r.tripCompleted && (r.stopsBefore ?? 0) > 0);
   if (!active) return {};
   const dropoff = active.dispatchPhase === "DROPOFF";
+  if (active.activityRole === "MINE" && active.stopsBefore != null && active.dispatchStatus !== "ARRIVED"
+      && (active.stopsBefore > 0 || dropoff)) {
+    return {active, stage: progressLabel(active.stopsBefore, active.dispatchStatus === "ACCEPTED")};
+  }
   const stage = active.dispatchStatus === "IN_PROGRESS" ? "Ride in progress"
     : active.dispatchStatus === "ARRIVED" ? (dropoff ? "Arrived at destination" : "Arrived at pickup")
-    : dropoff ? "Heading to destination" : "Heading to pickup";
+    : tripHeading(active.activityRole !== "MINE", dropoff);
   return { active, stage };
 }
