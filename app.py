@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import trip_push
+from notification_copy import localized_push, carpool_promo_copy
 import hashlib
 import hmac
 import html
@@ -7982,6 +7983,7 @@ def init_db() -> None:
                 UNIQUE(campaign_key, user_id),
                 FOREIGN KEY(user_id) REFERENCES users(id)
             );
+            CREATE INDEX IF NOT EXISTS idx_promo_sends_member_time ON mobile_promo_push_sends(user_id,sent_at);
 
             CREATE TABLE IF NOT EXISTS housing_match_pushes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -9209,6 +9211,8 @@ def init_db() -> None:
         ensure_column(con, "chat_attachment_uploads", "multipart_part_size", "multipart_part_size INTEGER NOT NULL DEFAULT 0")
         ensure_column(con, "chat_attachment_uploads", "multipart_completed_at", "multipart_completed_at TEXT")
         ensure_column(con, "mobile_push_tokens", "device_id", "device_id TEXT NOT NULL DEFAULT ''")
+        for table in ("mobile_push_tokens", "trip_push_devices"):
+            ensure_column(con, table, "push_language", "push_language TEXT NOT NULL DEFAULT 'en'")
         ensure_column(con, "mobile_push_tokens", "notification_schema", "notification_schema INTEGER NOT NULL DEFAULT 0")
         ensure_column(con, "chat_communities", "kind", "kind TEXT NOT NULL DEFAULT 'COMMUNITY'")
         ensure_column(con, "chat_communities", "name", "name TEXT NOT NULL DEFAULT ''")
@@ -28182,6 +28186,8 @@ def send_expo_push(tokens: list[str], title: str, body: str, data: dict[str, obj
     results: dict[str, dict[str, str]] = {}
     notification_data = data or {}
     target_platform = str(notification_data.get("targetPlatform") or "").strip().lower()
+    if notification_data.get("language") == "te" and notification_data.get("isMention"):
+        notification_data = {**notification_data, "mentionText": "గ్రూప్‌లో మిమ్మల్ని మెన్షన్ చేశారు"}
     delivered_data = {key: value for key, value in notification_data.items() if key != "targetPlatform"}
     notification_type = str(notification_data.get("type") or "")
     is_chitthi_notification = notification_type in {"CHITTHI_MESSAGE", "FCHAT_MESSAGE", "CHITTHI_REACTION"}
@@ -28656,8 +28662,9 @@ def deliver_mobile_push_outbox_row_now(outbox_id: int) -> None:
         return
     with db() as con:
         row = con.execute(
-            """SELECT id, token, title, body, data_json, attempt_count
-               FROM mobile_push_outbox WHERE id = ? AND status IN ('PENDING', 'RETRY')""",
+            """SELECT id, token, title, body, data_json, attempt_count,
+                      (SELECT push_language FROM mobile_push_tokens t WHERE t.token=q.token AND t.user_id=q.user_id) AS lang
+               FROM mobile_push_outbox q WHERE id = ? AND status IN ('PENDING', 'RETRY')""",
             (outbox_id,),
         ).fetchone()
         if not row:
@@ -28674,12 +28681,10 @@ def deliver_mobile_push_outbox_row_now(outbox_id: int) -> None:
         notification_data = json.loads(str(row_value(row, "data_json") or "{}"))
     except json.JSONDecodeError:
         notification_data = {}
-    delivery = send_expo_push(
-        [token],
-        str(row_value(row, "title") or ""),
-        str(row_value(row, "body") or ""),
-        notification_data,
-    ).get(token, {})
+    if row["lang"] == "te":
+        notification_data["language"] = "te"
+    title, body = localized_push(row["lang"], row["title"] or "", row["body"] or "", notification_data)
+    delivery = send_expo_push([token], title, body, notification_data).get(token, {})
     status = str(delivery.get("status") or "RETRY")
     error = str(delivery.get("error") or "Temporary delivery failure")[:500]
     attempts = int(row_value(row, "attempt_count") or 0) + 1
@@ -28753,7 +28758,7 @@ def process_mobile_push_outbox(limit: int = 100) -> dict[str, int]:
             token = str(row_value(row, "token") or "")
             with db() as con:
                 active_token = con.execute(
-                    "SELECT user_id FROM mobile_push_tokens WHERE token = ? AND enabled = 1",
+                    "SELECT user_id, push_language FROM mobile_push_tokens WHERE token = ? AND enabled = 1",
                     (token,),
                 ).fetchone()
                 if not active_token or int(row_value(active_token, "user_id") or 0) != int(row_value(row, "user_id") or 0):
@@ -28790,7 +28795,7 @@ def process_mobile_push_outbox(limit: int = 100) -> dict[str, int]:
             if category != "mandatory" and not notification_data.get("diagnosticId"):
                 with db() as con:
                     consent = con.execute(
-                        """SELECT users.promo_push_opt_in, preferences.*
+                        """SELECT users.promo_push_opt_in, users.local_city, preferences.*
                            FROM users
                            LEFT JOIN mobile_notification_preferences preferences ON preferences.user_id = users.id
                            WHERE users.id = ?""",
@@ -28803,6 +28808,10 @@ def process_mobile_push_outbox(limit: int = 100) -> dict[str, int]:
                             not row_value(consent, "user_id")
                             or bool(int(row_value(consent, f"{category}_enabled") or 0))
                         )
+                    if allowed and category == "marketing" and notification_data.get("campaign") == "denver-rentals":
+                        allowed = inferred_location_country(consent["local_city"]) != "IN"
+                    if allowed and category == "marketing" and str(notification_data.get("campaign", "")).startswith("carpool-"):
+                        allowed = bool(consent["carpool_enabled"]) and carpool_promo_current(con, row["user_id"], notification_data)
                     if not allowed:
                         error = "Marketing push not opted in" if category == "marketing" else f"{category.title()} push alerts disabled"
                         con.execute(
@@ -28816,6 +28825,10 @@ def process_mobile_push_outbox(limit: int = 100) -> dict[str, int]:
             notification_title, notification_body, notification_data = refresh_queued_chitthi_notification(
                 row_value(row, "title"), row_value(row, "body"), notification_data,
             )
+            if active_token["push_language"] == "te":
+                notification_data["language"] = "te"
+            notification_title, notification_body = localized_push(
+                active_token["push_language"], notification_title, notification_body, notification_data)
             delivery = send_expo_push([token], notification_title, notification_body, notification_data).get(token, {})
             status = str(delivery.get("status") or "RETRY")
             attempt_count = int(row_value(row, "attempt_count") or 0) + 1
@@ -29188,11 +29201,125 @@ def festival_campaign_for_day(value: date) -> dict[str, str] | None:
     return None
 
 
+CARPOOL_PROMO_TZ = ZoneInfo("Asia/Kolkata")
+
+
+def promo_city(lat, lng):
+    # Only publish catalogue city names. Ride labels may contain home addresses.
+    if not valid_ride_coordinate_pair(lat, lng):
+        return ""
+    for city, _, x, y in (("Hyderabad", "", 17.385, 78.4867), *INDIA_RIDE_POPULAR_CITY_FALLBACKS):
+        if distance_miles_between(lat, lng, x, y) <= 12:
+            return city
+    label = offline_reverse_city_label(lat, lng, max_distance_miles=10)
+    return label.split(",")[0].strip() if label and inferred_location_country(label) == "IN" else ""
+
+
+def carpool_marketing_eligible(con, user_id, day):
+    return not con.execute("""
+        SELECT 1 FROM ride_dispatch_notifications d JOIN ride_posts r ON r.id=d.request_ride_post_id
+        WHERE (d.driver_user_id=? OR r.user_id=?) AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+        UNION ALL
+        SELECT 1 FROM ride_posts WHERE user_id=? AND status='ACTIVE'
+        AND ride_type IN ('CARPOOL_REQUEST','CARPOOL_OFFER')
+        AND COALESCE(NULLIF(pickup_date,''),start_date)>=? LIMIT 1
+        """, (user_id, user_id, user_id, day)).fetchone()
+
+
+def carpool_promo_current(con, user_id, data):
+    now = datetime.now(CARPOOL_PROMO_TZ)
+    if not now.timestamp() < data.get("expiresAt", 0) <= now.timestamp() + 3600 or not carpool_marketing_eligible(con, user_id, now.date().isoformat()):
+        return False
+    member = con.execute("""SELECT local_city FROM users WHERE id=? AND is_verified=1 AND guest_account=0
+                            AND suspended_at IS NULL""", (user_id,)).fetchone()
+    if not member or inferred_location_country(member["local_city"]) != "IN":
+        return False
+    if data["campaign"] == "carpool-driver":
+        return True
+    offer = con.execute("SELECT * FROM ride_posts WHERE public_id=?", (data.get("offerId"),)).fetchone()
+    pickup = ride_post_pickup_at(offer) if offer else None
+    if not pickup or offer["user_id"] == user_id or pickup <= now or pickup.date() > now.date()+timedelta(days=6-now.weekday()):
+        return False
+    if promo_city(offer["origin_lat"], offer["origin_lng"]).casefold() != member["local_city"].split(",")[0].strip().casefold():
+        return False
+    if promo_city(offer["destination_lat"], offer["destination_lng"]) != data.get("destination"):
+        return False
+    return not carpool_booking_error(carpool_availability(con, [offer["public_id"]]).get(offer["public_id"]), 1)
+
+
+def run_india_carpool_promotions(now=None):
+    """Separate from CARPOOL_MATCH. Never send a generic promo as a saved-route match."""
+    now = now or datetime.now(CARPOOL_PROMO_TZ)
+    now = now.astimezone(CARPOOL_PROMO_TZ) if now.tzinfo else now.replace(tzinfo=CARPOOL_PROMO_TZ)
+    campaign = {(3,18): "carpool-driver", (4,10): "carpool-rider", (6,15): "carpool-return"}.get((now.weekday(), now.hour))
+    if not campaign or festival_campaign_for_day(now.date()):
+        return 0
+    day = now.date().isoformat()
+    stamp = now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    key = f"india-carpool-{now:%G-W%V}"
+    groups = {}
+    with db() as con:
+        members = con.execute("""
+            SELECT u.id,u.local_city, EXISTS(SELECT 1 FROM ride_posts o
+                WHERE o.user_id=u.id AND o.ride_type='CARPOOL_OFFER' AND o.status NOT IN ('DELETED','CANCELLED')) AS driver
+            FROM users u JOIN mobile_notification_preferences p ON p.user_id=u.id
+            WHERE u.is_verified=1 AND u.suspended_at IS NULL AND u.guest_account=0
+            AND u.promo_push_opt_in=1 AND p.marketing_enabled=1 AND p.carpool_enabled=1
+            AND u.local_city!='' AND EXISTS(SELECT 1 FROM mobile_push_tokens t WHERE t.user_id=u.id AND t.enabled=1)
+            AND NOT EXISTS(SELECT 1 FROM mobile_promo_push_sends s WHERE s.user_id=u.id AND
+                (date(s.sent_at,'+330 minutes')=? OR
+                 (s.campaign_key LIKE 'india-carpool-%' AND s.sent_at>datetime(?,'-7 days'))))
+            """, (day, stamp)).fetchall()
+        candidates = [m for m in members if (campaign != "carpool-driver" or m["driver"])
+                      and inferred_location_country(m["local_city"]) == "IN"
+                      and carpool_marketing_eligible(con, m["id"], day)]
+        if not candidates:
+            return 0
+        offers = {}
+        if campaign != "carpool-driver":
+            end = (now.date()+timedelta(days=6-now.weekday())).isoformat()
+            rows = con.execute("""SELECT * FROM ride_posts WHERE ride_type='CARPOOL_OFFER' AND status='ACTIVE'
+                AND COALESCE(NULLIF(pickup_date,''),start_date) BETWEEN ? AND ?""", (day,end)).fetchall()
+            cities = {m["local_city"].split(",")[0].strip().casefold() for m in candidates}
+            for index in range(0, len(rows), 400):
+                batch = rows[index:index+400]
+                inventory = carpool_availability(con, [o["public_id"] for o in batch])
+                for o in batch:
+                    pickup = ride_post_pickup_at(o)
+                    if not pickup or pickup <= now or carpool_booking_error(inventory.get(o["public_id"]), 1):
+                        continue
+                    origin = promo_city(o["origin_lat"], o["origin_lng"]).casefold()
+                    if origin not in cities:
+                        continue
+                    destination = promo_city(o["destination_lat"], o["destination_lng"])
+                    if destination and origin != destination.casefold() and (origin not in offers or pickup < offers[origin][0]):
+                        offers[origin] = (pickup, destination, o["public_id"])
+        for m in candidates:
+            match = offers.get(m["local_city"].split(",")[0].strip().casefold())
+            if not match and campaign != "carpool-driver":
+                continue
+            if con.execute("""INSERT OR IGNORE INTO mobile_promo_push_sends(campaign_key,user_id,sent_at)
+                              VALUES (?,?,?)""", (key,m["id"],stamp)).rowcount:
+                groups.setdefault(match, []).append(m["id"])
+    for match, ids in groups.items():
+        data = {"type":"FAIRFARES_PROMO", "campaign":campaign, "target":"carpool",
+                "expiresAt": int(now.replace(minute=0,second=0,microsecond=0).timestamp())+3600}
+        if match:
+            _, destination, offer_id = match
+            data.update(destination=destination, offerId=offer_id)
+        else:
+            data["target"] = "carpool-offer"
+        title, body = carpool_promo_copy(data, "en")
+        for index in range(0, len(ids), 400):
+            send_mobile_push_for_users(ids[index:index+400], title, body, data)
+    return sum(map(len, groups.values()))
+
+
 def queue_promotional_campaign(campaign: dict[str, str], campaign_key: str) -> dict[str, object]:
     with db() as con:
         rows = con.execute(
             """
-            SELECT DISTINCT users.id
+            SELECT DISTINCT users.id, users.local_city
             FROM users
             JOIN mobile_push_tokens ON mobile_push_tokens.user_id = users.id AND mobile_push_tokens.enabled = 1
             JOIN mobile_notification_preferences preferences ON preferences.user_id = users.id AND preferences.marketing_enabled = 1
@@ -29208,6 +29335,8 @@ def queue_promotional_campaign(campaign: dict[str, str], campaign_key: str) -> d
             (campaign_key,),
         ).fetchall()
         user_ids = [int(row_value(row, "id") or 0) for row in rows if int(row_value(row, "id") or 0)]
+        if campaign["slug"] == "denver-rentals":
+            user_ids = [r["id"] for r in rows if inferred_location_country(r["local_city"]) != "IN"]
         if user_ids:
             con.executemany(
                 "INSERT OR IGNORE INTO mobile_promo_push_sends (campaign_key, user_id) VALUES (?, ?)",
@@ -29236,10 +29365,7 @@ def run_promotional_push_automation(now: datetime | None = None) -> dict[str, ob
     if festival_campaign:
         return queue_promotional_campaign(festival_campaign, f"festival-{festival_campaign['slug']}-{now.year}")
     week_number = int(now.strftime("%V"))
-    # Route alerts are never promotional: a member hears about carpool only
-    # when a newly listed offer actually matches their saved route. Keep this
-    # weekly scheduler for rentals, where the message is deliberately a broad
-    # price-led discovery reminder rather than a claim that a route matches.
+    # The India carpool scheduler uses IST independently of the rental schedule.
     scheduled_campaign = {4: "rentals"}.get(now.weekday())
     if not scheduled_campaign:
         return {"sent": 0, "campaign": "", "status": "not scheduled today"}
@@ -29313,6 +29439,10 @@ def run_daily_local_housing_discovery(now: datetime | None = None) -> dict[str, 
                 user_id = int(row_value(row, "id") or 0)
                 if not user_id:
                     continue
+                if con.execute("""SELECT 1 FROM mobile_promo_push_sends WHERE user_id=?
+                        AND campaign_key LIKE 'india-carpool-%' AND date(sent_at,'+330 minutes')=?""",
+                        (user_id, local_now.astimezone(CARPOOL_PROMO_TZ).date().isoformat())).fetchone():
+                    continue
                 inserted = con.execute(
                     "INSERT OR IGNORE INTO mobile_promo_push_sends (campaign_key, user_id) VALUES (?, ?)",
                     (campaign_key, user_id),
@@ -29352,11 +29482,11 @@ def start_promotional_push_scheduler() -> None:
         # and writes compete with the app's post-deploy startup burst.
         threading.Event().wait(60)
         while True:
-            try:
-                run_daily_local_housing_discovery()
-                run_promotional_push_automation()
-            except Exception as exc:
-                print(f"Promotional push automation failed: {exc}")
+            for job in (run_india_carpool_promotions, run_daily_local_housing_discovery, run_promotional_push_automation):
+                try:
+                    job()
+                except Exception as exc:
+                    print(f"Promotional push automation failed: {job.__name__} {type(exc).__name__}")
             threading.Event().wait(60 * 60)
 
     threading.Thread(target=worker, daemon=True, name="fairfares-promotional-push").start()
@@ -35047,6 +35177,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 payload = {
                     **common_data,
                     **encrypted_preview,
+                    "systemPreview": notification_preview != stored_preview or not stored_preview,
                     **({"mentionText": "Mentioned you in a group message"} if is_mention else {}),
                     **({
                         "communicationRecipients": [
@@ -45490,7 +45621,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         with db() as con:
             enabled = trip_push.subscribe(con, int(user["id"]), str(payload.get("rideId") or ""),
-                platform, str(payload.get("token") or ""), str(payload.get("environment") or ""))
+                platform, str(payload.get("token") or ""), str(payload.get("environment") or ""), payload.get("language"))
         self.send_json({"ok": enabled, "enabled": enabled}, 200 if enabled else 403)
 
     def api_mobile_push_token(self) -> None:
@@ -45504,6 +45635,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         platform = clean_text_value(payload.get("platform"), 30).lower()
         device_label = clean_text_value(payload.get("deviceLabel") or payload.get("device_label"), 120)
         device_id = re.sub(r"[^A-Za-z0-9._-]", "", clean_text_value(payload.get("deviceId") or payload.get("device_id"), 100))
+        push_language = "te" if payload.get("language") == "te" else "en"
         notification_schema = max(0, min(int(float_from_value(payload.get("notificationSchema") or payload.get("notification_schema")) or 0), 10))
         enabled = str(payload.get("enabled", "1")).strip().lower() not in {"0", "false", "no", "off"}
         if not (token.startswith("ExponentPushToken[") or token.startswith("ExpoPushToken[")):
@@ -45522,7 +45654,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 existing = con.execute(
                     """
                     SELECT tokens.user_id, tokens.platform, tokens.device_label, tokens.device_id,
-                           tokens.notification_schema, tokens.enabled,
+                           tokens.notification_schema, tokens.push_language, tokens.enabled,
                            preferences.chitthi_enabled, preferences.carpool_enabled, preferences.rentals_enabled,
                            preferences.housing_enabled, preferences.support_enabled, preferences.marketing_enabled
                     FROM mobile_push_tokens tokens
@@ -45537,6 +45669,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     and str(row_value(existing, "platform") or "") == platform
                     and str(row_value(existing, "device_label") or "") == device_label
                     and str(row_value(existing, "device_id") or "") == device_id
+                    and existing["push_language"] == push_language
                     and int(row_value(existing, "notification_schema") or 0) == notification_schema
                     and bool(int(row_value(existing, "enabled") or 0)) == enabled
                     and (not enabled or bool(row_value(existing, "chitthi_enabled") is not None))
@@ -45552,19 +45685,20 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 if not already_current:
                     con.execute(
                         """
-                        INSERT INTO mobile_push_tokens (user_id, token, platform, device_label, device_id, notification_schema, enabled)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO mobile_push_tokens (user_id, token, platform, device_label, device_id, notification_schema, enabled, push_language)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(token) DO UPDATE SET
                             user_id = excluded.user_id,
                             platform = excluded.platform,
                             device_label = excluded.device_label,
                             device_id = excluded.device_id,
                             notification_schema = excluded.notification_schema,
+                            push_language = excluded.push_language,
                             enabled = excluded.enabled,
                             updated_at = CURRENT_TIMESTAMP,
                             last_seen_at = CURRENT_TIMESTAMP
                         """,
-                        (current_user_id, token, platform, device_label, device_id, notification_schema, 1 if enabled else 0),
+                        (current_user_id, token, platform, device_label, device_id, notification_schema, 1 if enabled else 0, push_language),
                     )
                     if enabled:
                         con.execute(

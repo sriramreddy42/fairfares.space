@@ -2234,6 +2234,13 @@ class MobileAuthTest(unittest.TestCase):
             self.assertEqual(token["token"], "ExpoPushToken[registration-device]")
             self.assertEqual(token["platform"], "ios")
             self.assertEqual(token["device_id"], "device-notification-1")
+            self.assertEqual(token["push_language"], "en")
+            for language in ("te", "en"):
+                request.data = json.dumps({**json.loads(request.data), "language": language}).encode()
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    self.assertEqual(response.status, 200)
+                with app.db() as con:
+                    self.assertEqual(con.execute("SELECT push_language FROM mobile_push_tokens WHERE user_id=?", (user_id,)).fetchone()[0], language)
             self.assertEqual(int(token["notification_schema"]), 3)
             self.assertEqual(int(token["enabled"]), 1)
             self.assertEqual(int(preferences["chitthi_enabled"]), 1)

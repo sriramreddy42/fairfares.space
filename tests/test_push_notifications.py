@@ -940,6 +940,24 @@ class PushNotificationTest(unittest.TestCase):
         self.assertEqual(inserted, 1)
         self.assertTrue(app._PUSH_OUTBOX_WAKE_EVENT.is_set())
 
+    def test_language_per_device_at_delivery(self):
+        first, second = "ExpoPushToken[te]", "ExpoPushToken[en]"
+        self.add_token(first)
+        self.add_token(second)
+        with patch.object(app.threading, "Thread", DeferredThread), patch.object(app, "send_expo_push", return_value={}) as send:
+            app.enqueue_mobile_pushes([(self.user_id, first), (self.user_id, second)], "Your driver is about 5 minutes away",
+                "Pickup details", {"type":"CARPOOL_ETA","rideId":"r","etaMinutes":5})
+            with app.db() as con:
+                con.execute("UPDATE mobile_push_tokens SET push_language='te' WHERE token=?", (first,))
+            app.process_mobile_push_outbox()
+            sent = {c.args[0][0]: c.args for c in send.call_args_list}
+            self.assertIn("5 నిమిషాల్లో", sent[first][1])
+            self.assertEqual(sent[first][3]["rideId"], "r")
+            self.assertEqual(sent[second][1], "Your driver is about 5 minutes away")
+            send.reset_mock()
+            app.enqueue_mobile_pushes([(self.user_id, first)], "Test", "Testing", {"type":"NOTIFICATION_TEST"}, deliver_now=True)
+            self.assertIn("నోటిఫికేషన్", send.call_args.args[1])
+
     def test_priority_notification_claims_and_sends_its_own_row(self):
         token = "ExponentPushToken[diagnostic-now]"
         self.add_token(token)
@@ -1132,6 +1150,96 @@ class PushNotificationTest(unittest.TestCase):
         with patch.object(app, "reserve_and_send_automation", return_value={"event": "pickup_24h", "sent": False, "status": "already sent"}), patch.object(app, "send_rental_booking_push") as duplicate_push:
             app.automated_booking_email("pickup_24h", booking, "https://fairfare.space", "Reminder", "Pickup", "Body")
         duplicate_push.assert_not_called()
+
+    def promo_setup(self):
+        self.add_token("ExpoPushToken[india-promo]")
+        self.opt_in_marketing()
+        with app.db() as con:
+            con.execute("UPDATE users SET local_city='Warangal, Telangana, IN' WHERE id=?", (self.user_id,))
+            con.execute("INSERT INTO users(name,email,password_hash,is_verified) VALUES ('D','driver@demo.test','x',1)")
+            con.execute("""INSERT INTO ride_posts(public_id,user_id,ride_type,title,status,seats,pickup_date,pickup_time,
+                 origin_label,origin_lat,origin_lng,destination_label,destination_lat,destination_lng)
+                 VALUES ('public-ride',last_insert_rowid(),'CARPOOL_OFFER','Trip','ACTIVE',2,'2032-01-11','06:00 PM',
+                 'Warangal, Telangana, India',17.9689,79.5941,'Private address, Hyderabad, India',17.385,78.4867)""")
+
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_india_promo_rider(self, send):
+        self.promo_setup()
+        self.assertEqual(app.run_india_carpool_promotions(datetime(2032,1,9,9)),0)
+        self.assertEqual(app.run_india_carpool_promotions(datetime(2032,1,9,10)),1)
+        data=send.call_args.args[3]
+        self.assertEqual(data["target"],"carpool")
+        self.assertIn("Hyderabad",send.call_args.args[1])
+        self.assertNotIn("Private",str(send.call_args))
+        self.assertIn("హైదరాబాద్",app.localized_push("te","", "",data)[0])
+        self.assertEqual(app.run_india_carpool_promotions(datetime(2032,1,11,15)),0)
+        self.assertEqual(app.run_promotional_push_automation(datetime(2032,1,9,11))["sent"],0)
+        send.assert_called_once()
+
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_india_promo_driver(self, send):
+        self.promo_setup()
+        now=datetime(2032,1,8,18)
+        self.assertEqual(app.run_india_carpool_promotions(now),0)
+        with app.db() as con:
+            con.execute("UPDATE ride_posts SET user_id=?,status='COMPLETED'",(self.user_id,))
+        self.assertEqual(app.run_india_carpool_promotions(now),1)
+        self.assertEqual(send.call_args.args[3]["target"],"carpool-offer")
+        self.assertIn("పెట్రోల్",app.localized_push("te","","",send.call_args.args[3])[1])
+        self.assertEqual(app.run_india_carpool_promotions(now),0)
+
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_india_promo_exclusions(self, send):
+        self.promo_setup()
+        now=datetime(2032,1,11,15)
+        for sql in ("UPDATE mobile_notification_preferences SET marketing_enabled=0",
+                    "UPDATE mobile_notification_preferences SET marketing_enabled=1,carpool_enabled=0",
+                    "UPDATE users SET local_city='Denver, CO'",
+                    "UPDATE mobile_notification_preferences SET carpool_enabled=1",
+                    "UPDATE users SET local_city='Chennai, Tamil Nadu, IN'",
+                    "UPDATE ride_posts SET seats=0",
+                    "UPDATE users SET local_city='Warangal, Telangana, IN'"):
+            with app.db() as con:
+                con.execute(sql)
+            self.assertEqual(app.run_india_carpool_promotions(now),0,sql)
+        with app.db() as con:
+            con.execute("UPDATE ride_posts SET seats=2")
+            con.execute("INSERT INTO ride_posts(user_id,public_id,ride_type,pickup_date,status) VALUES (?,'mine','CARPOOL_REQUEST','2032-01-11','ACTIVE')",(self.user_id,))
+        self.assertEqual(app.run_india_carpool_promotions(now),0)
+        with app.db() as con:
+            con.execute("UPDATE ride_posts SET status='CANCELLED' WHERE public_id='mine'")
+        self.assertEqual(app.run_india_carpool_promotions(now),1)
+        self.assertEqual(send.call_args.args[3]["campaign"], "carpool-return")
+        send.assert_called_once()
+
+    def test_india_promo_rechecks_before_delivery(self):
+        self.promo_setup()
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2032,1,9,10,15,tzinfo=app.CARPOOL_PROMO_TZ).astimezone(tz)
+        with patch.object(app,"datetime",Clock), patch.object(app.threading,"Thread",DeferredThread), patch.object(app,"send_expo_push") as send:
+            with app.db() as con:
+                con.execute("UPDATE mobile_push_tokens SET push_language='te'")
+            self.assertEqual(app.run_india_carpool_promotions(),1)
+            with app.db() as con:
+                con.execute("UPDATE ride_posts SET seats=0")
+            self.assertEqual(app.process_mobile_push_outbox()["failed"],1)
+            send.assert_not_called()
+            with app.db() as con:
+                con.execute("UPDATE ride_posts SET seats=2")
+                con.execute("UPDATE mobile_push_outbox SET status='PENDING'")
+                con.execute("UPDATE mobile_notification_preferences SET marketing_enabled=0")
+            self.assertEqual(app.process_mobile_push_outbox()["failed"],1)
+            send.assert_not_called()
+            with app.db() as con:
+                con.execute("UPDATE mobile_notification_preferences SET marketing_enabled=1")
+                con.execute("UPDATE mobile_push_outbox SET status='PENDING'")
+            send.return_value = {"ExpoPushToken[india-promo]":{"status":"ACCEPTED","ticketId":"test"}}
+            app.process_mobile_push_outbox()
+            send.assert_called_once()
+            self.assertIn("హైదరాబాద్", send.call_args.args[1])
+            self.assertEqual(send.call_args.args[3]["type"], "FAIRFARES_PROMO")
 
     def test_weekly_promotional_push_requires_opt_in(self):
         self.add_token("ExpoPushToken[promo-device]")

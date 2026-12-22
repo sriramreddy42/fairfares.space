@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+from notification_copy import trip_te
 from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 
@@ -49,7 +50,7 @@ def progress_label(plan):
     return "Your stop is next"
 
 
-def subscribe(con, user, ride, platform, token, environment):
+def subscribe(con, user, ride, platform, token, environment, language="en"):
     if platform == "ios":
         if environment not in {"sandbox", "production"} or not re.fullmatch(r"(?:[a-f0-9]{2}){16,512}", token):
             return False
@@ -68,11 +69,11 @@ def subscribe(con, user, ride, platform, token, environment):
         (ride, user, user, user)).fetchone()
     if not row or (row["status"] == "ACCEPTED" and not rider_plan(con, row["id"])):
         return False
-    con.execute("""INSERT INTO trip_push_devices(token,user_id,dispatch_id,platform,environment,registered)
-        VALUES(?,?,?,?,?,?) ON CONFLICT(token) DO UPDATE SET
+    con.execute("""INSERT INTO trip_push_devices(token,user_id,dispatch_id,platform,environment,registered,push_language)
+        VALUES(?,?,?,?,?,?,?) ON CONFLICT(token) DO UPDATE SET
         user_id=excluded.user_id, dispatch_id=excluded.dispatch_id, environment=excluded.environment,
-        registered=excluded.registered, last_state='', sent=0""",
-        (token, user, row["id"], platform, environment, int(time.time())))
+        registered=excluded.registered, push_language=excluded.push_language, last_state='', sent=0""",
+        (token, user, row["id"], platform, environment, int(time.time()), "te" if language == "te" else "en"))
     return True
 
 
@@ -113,7 +114,7 @@ def deliver(client, row, label, minutes, until, now):
     host = "api.sandbox.push.apple.com" if row["environment"] == "sandbox" else "api.push.apple.com"
     # Swift Date's default Codable epoch is Jan 1 2001; APNs timestamps are Unix seconds.
     aps = {"timestamp": now, "event": "end" if ended else "update",
-           "content-state": {"stage": label or "Trip ended", "updated": now - 978307200,
+           "content-state": {"stage": label or (trip_te("Trip ended") if dict(row).get("push_language") == "te" else "Trip ended"), "updated": now - 978307200,
                              "etaMinutes": minutes}}
     aps["dismissal-date" if ended else "stale-date"] = now - 1 if ended else until
     response = client.post(f"https://{host}/3/device/{row['token']}", json={"aps": aps}, headers={
@@ -154,6 +155,8 @@ def process(db, client, eta, now, pool=None):
         minutes, until = None, now + 180
         if label and not disabled and (row["status"] == "EN_ROUTE" or plan):
             minutes, until = eta(row, now, plan)
+        if row["push_language"] == "te":
+            label = trip_te(label)
         state = f"{label}:{minutes}"
         if not disabled and not expired and row["last_state"] == state and now - row["sent"] < (30 if minutes else 120):
             return

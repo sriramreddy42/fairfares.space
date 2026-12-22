@@ -14,7 +14,7 @@ class TripPushTest(unittest.TestCase):
         self.con.row_factory = sqlite3.Row
         self.con.executescript("""
             CREATE TABLE trip_push_devices(token TEXT PRIMARY KEY,user_id,dispatch_id,platform,environment,
-                registered,last_state DEFAULT '',sent DEFAULT 0);
+                registered,push_language DEFAULT 'en',last_state DEFAULT '',sent DEFAULT 0);
             CREATE TABLE mobile_push_tokens(id,user_id,platform,token,enabled);
             CREATE TABLE mobile_notification_preferences(user_id,carpool_enabled);
             CREATE TABLE ride_posts(id,public_id,user_id,origin_lat,origin_lng,destination_lat,destination_lng);
@@ -71,6 +71,13 @@ class TripPushTest(unittest.TestCase):
         self.assertEqual([plan(i)["before"] for i in (22,20)], [0,1])
         self.tick(12)
         self.assertEqual(self.client.post.call_args.kwargs["json"]["aps"]["content-state"]["stage"], "Your stop is next")
+
+    def test_language_switch_for_live_trip(self):
+        for index, (language, expected) in enumerate([("te", "డ్రైవర్ మీ దగ్గరికి వస్తున్నారు"), ("en", "Driver is on the way")]):
+            self.assertTrue(trip_push.subscribe(self.con, 1, "ride", "ios", "aa"*32, "sandbox", language))
+            self.tick(index*5)
+            state = self.client.post.call_args.kwargs["json"]["aps"]["content-state"]
+            self.assertEqual(state["stage"], expected)
 
     def test_both_directions(self):
         for android, ios in [(1, 2), (2, 1)]:
