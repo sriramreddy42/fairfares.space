@@ -10,6 +10,57 @@ import app
 
 
 class HousingLocationSearchTest(unittest.TestCase):
+    def test_ride_colony_city_filter_and_reuse(self):
+        city = "Kamareddy, TS, IN"
+        def place(name, parent):
+            return dict(result_type="suburb", city=parent, country_code="in",
+                        state="Telangana", formatted=f"{name}, {parent}, TG, India",
+                        lat=18.32, lon=78.34)
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
+                app, "location_geo_client") as client:
+            api = client.return_value
+            api.return_value = {"results": [place("NGOs Colony", "Bengaluru"),
+                place("Oddera Colony", "Kamareddy"), place("NGO Colony", "Kamareddy")]}
+            with patch.object(app, "cached_geo_location_suggestions", return_value=[
+                    {"label": "NGOs Colony, Bengaluru, KA, India"}]):
+                result = app.ride_place_suggestions(city, "NGOs Colony")
+            self.assertEqual([p["main"] for p in result], ["NGO Colony"])
+            app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
+            again = app.ride_place_suggestions(city, "NGO Colony, Kamareddy")
+            self.assertEqual(again[0]["source"], "geoapify-cache")
+            api.assert_called_once()
+
+    def test_ride_local_miss_rejects_wrong_labels_and_caches_miss(self):
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
+                app, "location_geo_client") as client:
+            api = client.return_value
+            api.return_value = {"results": [
+                dict(result_type="suburb", formatted="NGOs Colony, Bengaluru, KA, India",
+                     lat=13.01, lon=77.53),
+                dict(result_type="suburb", formatted="Oddera Colony, Kamareddy, TG, India",
+                     city="Kamareddy", lat=18.32, lon=78.34)]}
+            for query in ("NGOs Colony", "NGO Colony, Kamareddy"):
+                self.assertEqual(app.ride_place_suggestions("Kamareddy, TS, IN", query), [])
+            api.assert_called_once()
+
+    def test_ride_bus_stand_aliases_and_intercity(self):
+        city = "Kamareddy, TS, IN"
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
+                app, "location_geo_client") as client:
+            api = client.return_value
+            api.return_value = {"results": [dict(result_type="station", city=c,
+                formatted=f"Patha Bus Stand, {c}, TG, India", state="Telangana",
+                country_code="in", lat=18.32, lon=78.34) for c in ("Lingampet","Kamareddy","Nizamabad")]}
+            for q in ("Kamareddy bustand", "busstand", "Bus Stand, Kamareddy"):
+                app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
+                result = app.ride_place_suggestions(city, q)
+                self.assertEqual([p["label"] for p in result], ["Patha Bus Stand, Kamareddy, TG, India"])
+            api.assert_called_once()
+            self.assertIn("bus+stand%2C+Kamareddy", api.call_args.args[0])
+            result = app.ride_place_suggestions(city, "Nizamabad bus stand")
+            self.assertEqual([p["label"] for p in result], ["Patha Bus Stand, Nizamabad, TG, India"])
+            self.assertEqual(api.call_count, 2)
+
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.old_db_path = os.environ.get("FAIRFARES_DB_PATH")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import trip_push
+import housing_locality as locality
 from notification_copy import localized_push, carpool_promo_copy
 import hashlib
 import hmac
@@ -8012,6 +8013,30 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
 
+            CREATE TABLE IF NOT EXISTS housing_geo_requests (
+                id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL,
+                requested_at REAL NOT NULL, retry_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS housing_geo_by_query ON housing_geo_requests(fingerprint, retry_at);
+
+            CREATE TABLE IF NOT EXISTS housing_city_geography (
+                state_key TEXT NOT NULL, city_key TEXT NOT NULL,
+                lat REAL NOT NULL, lng REAL NOT NULL, polygons TEXT NOT NULL,
+                expires_at INTEGER NOT NULL, PRIMARY KEY(state_key, city_key)
+            );
+            CREATE TABLE IF NOT EXISTS housing_localities (
+                id INTEGER PRIMARY KEY,
+                state_key TEXT NOT NULL,
+                city_key TEXT NOT NULL,
+                name_key TEXT NOT NULL,
+                city TEXT NOT NULL,
+                name TEXT NOT NULL,
+                submitted_by INTEGER,
+                status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','VERIFIED','REJECTED')),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(state_key, city_key, name_key)
+            );
+
             CREATE TABLE IF NOT EXISTS accommodation_local_areas (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 metro_id INTEGER NOT NULL,
@@ -8747,6 +8772,11 @@ def init_db() -> None:
             );
             """
         )
+        ensure_column(con, "housing_city_geography", "display_label", "display_label TEXT NOT NULL DEFAULT ''")
+        locality.install_city_index(con)
+        for column in ("city_key", "state_key"):
+            ensure_column(con, "geo_location_cache", column, f"{column} TEXT NOT NULL DEFAULT ''")
+        ensure_column(con, "housing_geo_requests", "feature", "feature TEXT NOT NULL DEFAULT 'housing'")
         ensure_column(con, "users", "role", "role TEXT NOT NULL DEFAULT 'CUSTOMER'")
         # Structured ride feedback is deliberately stored separately from the
         # written review.  Safety reports remain private; only aggregated,
@@ -9028,6 +9058,8 @@ def init_db() -> None:
                   '* india *'
             """
         )
+        ensure_column(con, "housing_localities", "geo_lat", "geo_lat REAL")
+        ensure_column(con, "housing_localities", "geo_lng", "geo_lng REAL")
         ensure_column(con, "accommodation_posts", "primary_neighborhood", "primary_neighborhood TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "accommodation_posts", "apartment_name", "apartment_name TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "accommodation_posts", "accommodates", "accommodates INTEGER NOT NULL DEFAULT 0")
@@ -19459,6 +19491,8 @@ def save_geo_location_cache(places: list[dict[str, object]]) -> None:
             lat,
             lng,
             clean_text_value(place.get("placeId"), 160),
+            locality.key(str(raw.get("city") or "")),
+            locality.region("city," + str((raw.get("state_code") if str(raw.get("country_code")).lower() == "us" else "") or raw.get("state") or raw.get("state_code") or "")),
         ))
     if not rows:
         return
@@ -19468,8 +19502,8 @@ def save_geo_location_cache(places: list[dict[str, object]]) -> None:
                 """
                 INSERT INTO geo_location_cache (
                     cache_key, search_name, label_search, label, main, secondary,
-                    country_code, result_type, lat, lng, place_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    country_code, result_type, lat, lng, place_id, city_key, state_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(cache_key) DO UPDATE SET
                     search_name = excluded.search_name,
                     label_search = excluded.label_search,
@@ -19479,6 +19513,8 @@ def save_geo_location_cache(places: list[dict[str, object]]) -> None:
                     country_code = excluded.country_code,
                     result_type = excluded.result_type,
                     place_id = excluded.place_id,
+                    city_key = excluded.city_key, state_key = excluded.state_key,
+                    cached_at = CURRENT_TIMESTAMP,
                     last_used_at = CURRENT_TIMESTAMP
                 """,
                 rows,
@@ -19488,13 +19524,55 @@ def save_geo_location_cache(places: list[dict[str, object]]) -> None:
         return
 
 
-def cached_geo_location_suggestions(query: str, limit: int = 8) -> list[dict[str, object]]:
+# An explicit destination label or a city can be outside the pickup city.
+# Unqualified venue names need a matching provider-supplied parent.
+_PLACE_SCOPE_SQL = """
+    AND (? = '' OR result_type IN ('city','town','village','municipality')
+         OR (city_key = ? AND (? = '' OR state_key = ?)
+             AND (? = '' OR country_code = ?)))
+"""
+
+
+def place_scope(city, query):
+    parent = locality.city_label(city) if city and "," not in query else ""
+    state = locality.region(parent)
+    country = inferred_location_country(parent) if parent else ""
+    return (locality.key(parent), locality.key(parent), state, state, country, country)
+
+
+def verified_housing_place(city, query):
+    """Only verified area centers may cross into rides, never household pins."""
+    parts = query.split(",", 1)
+    parent = locality.city_label(parts[1].strip() if len(parts) == 2 else city)
+    if not locality.region(parent) or inferred_location_country(parent) != "IN":
+        return {}
+    with db() as con:
+        row = con.execute("""SELECT name, city, geo_lat, geo_lng FROM housing_localities
+            WHERE state_key=? AND city_key=? AND name_key=? AND status='VERIFIED'""",
+            (locality.region(parent), locality.key(parent),
+             locality.key(locality.area_label(parent, parts[0])))).fetchone()
+    if not row or not valid_ride_coordinate_pair(row[2], row[3]):
+        return {}
+    label = f"{row[0]}, {row[1]}"
+    return dict(label=label, main=row[0], secondary=row[1], lat=row[2], lng=row[3],
+                distanceMiles=None, source="geoapify-cache", placeId="",
+                icon=ride_place_icon_source(label), imageUrl="")
+
+
+def cached_geo_location_suggestions(query: str, limit: int = 8, *, city="") -> list[dict[str, object]]:
     """Read public provider matches retained in SQLite across restarts."""
     term = normalize_location_catalog_search(query)
     if len(term) < 3:
         return []
     limit = max(1, min(int(limit or 8), 8))
     cutoff = f"-{GEO_LOCATION_CACHE_DAYS} days"
+    # Keep the original public place searchable by its full name as well.
+    alias_sql = ""
+    alias_params = ()
+    if city and term in ("bus stand", "ngos colony"):
+        alias_sql = " OR (city_key = ? AND (search_name LIKE ? OR search_name LIKE ?))"
+        variants = ("%bus stand", "%bustand") if term == "bus stand" else ("ngo colony", "n g o% colony")
+        alias_params = (locality.key(city), *variants)
     try:
         with db() as con:
             rows = con.execute(
@@ -19505,12 +19583,13 @@ def cached_geo_location_suggestions(query: str, limit: int = 8) -> list[dict[str
                   AND (
                     (search_name >= ? AND search_name < ?)
                     OR (label_search >= ? AND label_search < ?)
-                  )
+                  """ + alias_sql + """)
+                """ + _PLACE_SCOPE_SQL + """
                 ORDER BY CASE WHEN search_name = ? OR label_search = ? THEN 0 ELSE 1 END,
                          last_used_at DESC, label ASC
                 LIMIT ?
                 """,
-                (cutoff, term, f"{term}\uffff", term, f"{term}\uffff", term, term, limit),
+                (cutoff, term, f"{term}\uffff", term, f"{term}\uffff", *alias_params, *place_scope(city, query), term, term, limit),
             ).fetchall()
             if rows:
                 con.executemany(
@@ -19533,7 +19612,7 @@ def cached_geo_location_suggestions(query: str, limit: int = 8) -> list[dict[str
     } for row in rows]
 
 
-def cached_geo_location_point(query: str) -> dict[str, object]:
+def cached_geo_location_point(query: str, *, city="") -> dict[str, object]:
     """Resolve a previously selected public place without a provider call."""
     normalized = normalize_location_catalog_search(query)
     if len(normalized) < 3:
@@ -19546,10 +19625,11 @@ def cached_geo_location_point(query: str) -> dict[str, object]:
                 FROM geo_location_cache
                 WHERE cached_at >= datetime('now', ?)
                   AND (label_search = ? OR search_name = ?)
+                """ + _PLACE_SCOPE_SQL + """
                 ORDER BY last_used_at DESC
                 LIMIT 1
                 """,
-                (f"-{GEO_LOCATION_CACHE_DAYS} days", normalized, normalized),
+                (f"-{GEO_LOCATION_CACHE_DAYS} days", normalized, normalized, *place_scope(city, query)),
             ).fetchone()
             if row:
                 con.execute(
@@ -19568,7 +19648,112 @@ def cached_geo_location_point(query: str) -> dict[str, object]:
     }
 
 
-def geoapify_place_autocomplete(city: str, query: str, limit: int = 8) -> list[dict[str, object]]:
+def ride_local_name(text):
+    text = re.sub(r"\bbus\s*(?:stand|tand)\b", "bus stand", text, flags=re.I)
+    return re.sub(r"\bn\.?\s*g\.?\s*o\.?(?:['’]?s)?\s+colony\b", "NGOs Colony", text, flags=re.I)
+
+
+def ride_local_query(city, query):
+    """Separate named Indian stops/localities from unrestricted intercity searches."""
+    name, _, explicit = ride_local_name(query).partition(",")
+    country = inferred_location_country(locality.city_label(city))
+    if country != "IN":
+        return city, query, False
+    name = name.strip()
+    if not re.search(r"\b(?:bus stand|colony|nagar|gardens|enclave|layout|pally|palli)$", name, re.I):
+        return city, query, False
+    if explicit.strip():
+        target = locality.city_label(explicit.strip())
+        if locality.key(target) != locality.key(city):
+            city = target
+        elif "," in explicit.strip() and locality.region(target):
+            city = target
+    prefix = city.split(",")[0].strip()
+    if name.casefold().startswith(prefix.casefold() + " "):
+        name = name[len(prefix):].strip()
+    elif not explicit and name.lower().endswith(" bus stand"):
+        # A different city's bus stand is a valid intercity destination.
+        candidate = name[:-len(" bus stand")].strip()
+        known = locality.city_label(candidate)
+        if not locality.region(known):
+            known = next((c for c in locality.CITIES if locality.key(c) == locality.key(candidate)), "")
+        if not known:
+            matches = location_catalog_suggestions(candidate, country_code="IN", cities_only=True, limit=3)
+            known = next((m["label"] for m in matches if locality.key(m["label"]) == locality.key(candidate)), "")
+        if known:
+            city, name = known, "bus stand"
+    elif not explicit:
+        # Some city names also end in locality terms such as Nagar.
+        matches = location_catalog_suggestions(name, country_code="IN", cities_only=True, limit=3)
+        if any(locality.key(m["label"]) == locality.key(name) for m in matches):
+            return city, query, False
+    return city, name, True
+
+
+def ride_local_match(city, query, label, provider_city=""):
+    # Never accept a match on just the generic suffix (e.g. Oddera Colony).
+    main, *parts = label.split(",")
+    requested = locality.key(ride_local_name(query))
+    actual = locality.key(ride_local_name(main))
+    if requested != actual and not (requested == "busstand" and actual.endswith(requested)):
+        return False
+    if provider_city:
+        return locality.key(provider_city) == locality.key(city)
+    return any(locality.key(re.sub(r"\s*-?\s*\d{6}$", "", part.strip())) == locality.key(city)
+               for part in parts)
+
+
+def location_geo_client(city, area="", *, ride=False):
+    """Reserve each HTTP attempt across workers sharing the housing database."""
+    def request(url, timeout):
+        endpoint = urllib.parse.urlsplit(url).path
+        boundary = endpoint == "/v1/boundaries/part-of"
+        try:
+            total_limit = int(os.getenv("LOCATION_GEOAPIFY_REQUESTS_24H", "100"))
+            limit = total_limit if ride else int(os.getenv("HOUSING_GEOAPIFY_REQUESTS_24H", "50"))
+            boundary_limit = int(os.getenv("HOUSING_GEOAPIFY_BOUNDARIES_24H", "3")) if boundary else 0
+        except ValueError:
+            limit = 0
+        if limit <= 0:
+            raise RuntimeError("Location enrichment disabled")
+        scope = (endpoint, locality.region(city), locality.key(city), locality.key(area))
+        # Ride queries may contain private addresses. Keep only an anonymous
+        # budget entry. Existing single-flight and public caches handle reuse.
+        fingerprint = "" if ride else hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        try:
+            with db(busy_timeout_ms=250) as con:
+                con.execute("BEGIN IMMEDIATE")
+                now = time.time()
+                cutoff = now - 86400
+                if not ride and con.execute("SELECT 1 FROM housing_geo_requests WHERE fingerprint=? AND retry_at>?",
+                               (fingerprint, now)).fetchone():
+                    raise RuntimeError("Recent housing lookup")
+                total, housing, polygons = con.execute("""SELECT count(*),
+                    count(CASE WHEN feature IN ('housing','boundary') THEN 1 END),
+                    count(CASE WHEN feature='boundary' THEN 1 END)
+                    FROM housing_geo_requests WHERE requested_at>?""", (cutoff,)).fetchone()
+                if boundary and polygons >= boundary_limit:
+                    raise RuntimeError("Housing boundary limit reached")
+                if total >= total_limit or (not ride and housing >= limit):
+                    raise RuntimeError("Location request limit reached")
+                con.execute("DELETE FROM housing_geo_requests WHERE requested_at<=?", (cutoff,))
+                ident = con.execute("""INSERT INTO housing_geo_requests(fingerprint,requested_at,retry_at,feature)
+                                      VALUES (?,?,?,?)""", (fingerprint, now, now + 600, "ride" if ride else "boundary" if boundary else "housing")).lastrowid
+        except sqlite3.Error as exc:
+            raise RuntimeError("Housing budget unavailable") from exc
+        # No database lock during network I/O. Errors retain the short cooldown.
+        response = google_api_get(url, timeout=timeout)
+        if area or (not ride and not boundary and isinstance(response, dict) and not response.get("results")):
+            try:
+                with db(busy_timeout_ms=250) as con:
+                    con.execute("UPDATE housing_geo_requests SET retry_at=? WHERE id=?", (now + 21600, ident))
+            except sqlite3.Error:
+                pass  # The attempt is already counted.
+        return response
+    return request
+
+
+def geoapify_place_autocomplete(city: str, query: str, limit: int = 8, *, local=False) -> list[dict[str, object]]:
     """Find a typed place without exposing the Geoapify key to the app.
 
     Local catalogue matches always win. This only fills genuine gaps (such as
@@ -19581,7 +19766,7 @@ def geoapify_place_autocomplete(city: str, query: str, limit: int = 8) -> list[d
         return []
     city_point = ride_point(city, allow_refresh=False) if city else {}
     params: dict[str, str] = {
-        "text": clean_query,
+        "text": f"{clean_query}, {city.split(',')[0]}" if local else clean_query,
         "limit": str(max(1, min(int(limit or 8), 8))),
         "format": "json",
         "apiKey": api_key,
@@ -19589,7 +19774,8 @@ def geoapify_place_autocomplete(city: str, query: str, limit: int = 8) -> list[d
     if valid_ride_coordinate_pair(city_point.get("lat"), city_point.get("lng")):
         params["bias"] = f"proximity:{float(city_point['lng'])},{float(city_point['lat'])}"
     try:
-        payload = google_api_get(f"https://api.geoapify.com/v1/geocode/autocomplete?{urllib.parse.urlencode(params)}")
+        payload = location_geo_client(city, ride=True)(
+            f"https://api.geoapify.com/v1/geocode/autocomplete?{urllib.parse.urlencode(params)}", timeout=8)
     except Exception:
         return []
     results = payload.get("results")
@@ -19597,9 +19783,19 @@ def geoapify_place_autocomplete(city: str, query: str, limit: int = 8) -> list[d
         return []
     places: list[dict[str, object]] = []
     seen: set[str] = set()
+    parent, _, state, _, country, _ = place_scope(city, clean_query)
     for item in results:
         if not isinstance(item, dict):
             continue
+        if local and not ride_local_match(city, clean_query, str(item.get("formatted") or ""), item.get("city")):
+            continue
+        if parent and (local or item.get("result_type") not in ("city", "town", "municipality", "village")):
+            actual_state = locality.region("city," + str(item.get("state") or item.get("state_code") or ""))
+            actual_country = str(item.get("country_code") or "").upper()
+            if (item.get("city") and locality.key(str(item["city"])) != parent
+                    or country and actual_country and actual_country != country
+                    or country == "IN" and state and actual_state and actual_state != state):
+                continue
         label = normalize_accommodation_place_label(str(item.get("formatted") or ""))
         try:
             lat = float(item.get("lat") or 0)
@@ -22126,6 +22322,7 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
     city = normalize_accommodation_place_label(city)
     query = normalize_accommodation_place_label(query)
     city_point = ride_point(city, allow_refresh=False)
+    scope_city = city if use_city_bias else ""
     selected_country = inferred_location_country(city) if cities_only and city else ""
     labels: list[tuple[str, str]] = []
     popular_points: dict[str, dict[str, object]] = {}
@@ -22140,7 +22337,7 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
         # There is no paid autocomplete or Place Details request in this flow.
         point = ride_point(query, city, allow_refresh=False)
         if not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")):
-            point = cached_geo_location_point(query)
+            point = verified_housing_place(scope_city, query) or cached_geo_location_point(query, city=scope_city)
         if not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")) and (known_cities := ride_known_popular_cities(query, city, limit=1, exact=True)):
             point = known_cities[0]
         # One paid lookup, and only after the member taps Find rides/List ride.
@@ -22217,6 +22414,12 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
             return
         labels.append((clean, source))
 
+    local = False
+    if query and scope_city and not cities_only:
+        scope_city, query, local = ride_local_query(scope_city, query)
+        if local and city != scope_city:
+            city = scope_city
+            city_point = ride_point(city, allow_refresh=False)
     google_query = query
     if google_query and len(google_query) >= 2:
         query_country = inferred_location_country(query) or inferred_location_country(city)
@@ -22306,6 +22509,8 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
 
     suggestions: list[dict[str, object]] = []
     for label, source in labels:
+        if local and not ride_local_match(scope_city, query, label):
+            continue
         point = popular_points.get(label.lower())
         if point is None:
             try:
@@ -22342,13 +22547,16 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
     # only fills genuine cache gaps; the short mobile cache absorbs keystroke
     # bursts while the durable cache avoids provider dependence over time.
     if not suggestions and google_query and len(google_query) >= 3 and not cities_only:
-        suggestions = cached_geo_location_suggestions(google_query, limit=limit)
+        verified = verified_housing_place(scope_city, google_query)
+        suggestions = [verified] if verified else cached_geo_location_suggestions(google_query, limit=limit, city=scope_city)
+        if local:
+            suggestions = [p for p in suggestions if ride_local_match(scope_city, query, p["label"])]
         if not suggestions:
-            cache_key = ("ride-geoapify-autocomplete", city.casefold(), google_query.casefold(), int(limit or 10))
+            cache_key = ("ride-geoapify-autocomplete", scope_city.casefold(), google_query.casefold(), int(limit or 10), local)
             try:
                 provider_places, _cache_status = cached_mobile_search(
                     cache_key,
-                    lambda: geoapify_place_autocomplete(city, google_query, limit=limit),
+                    lambda: geoapify_place_autocomplete(scope_city, google_query, limit=limit, local=local),
                 )
             except Exception:
                 provider_places = []
