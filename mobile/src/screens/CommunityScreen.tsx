@@ -3518,9 +3518,8 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
     </View>;
   };
 
-  const renderPost = (post: CommunityPost) => {
+  const renderPost = (post: CommunityPost, showingPostDetail = false) => {
     const facts = communityPostFacts(post);
-    const showingPostDetail = detail?.id === post.id;
     const videoStillUploading = post.uploadState === "UPLOADING";
     const PostOpenContainer: React.ElementType = showingPostDetail || videoStillUploading ? View : TouchableOpacity;
     const postOpenProps = showingPostDetail || videoStillUploading ? {} : { activeOpacity: 0.92, onPress: () => void openDetail(post), accessible: false };
@@ -3533,7 +3532,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
       </View>
       <Text style={[styles.postTitle, styles.postTitleSoft, styles.feedTitleTypography, isLight && styles.textPrimaryLight]}>{post.title}</Text>
       {post.fulfillmentStatus !== "OPEN" ? <View style={styles.resolvedBadge}><Text style={[styles.resolvedText, styles.postBadgeSoft]}>✓ {post.fulfillmentStatus === "ARRANGED" ? "Ride arranged" : post.fulfillmentStatus.charAt(0) + post.fulfillmentStatus.slice(1).toLowerCase()}</Text></View> : null}
-      <Text style={[styles.postBody, styles.feedBodyTypography, isLight && styles.textBodyLight]} numberOfLines={4}>{post.body}</Text>
+      <Text style={[styles.postBody, styles.feedBodyTypography, isLight && styles.textBodyLight]} numberOfLines={showingPostDetail ? undefined : 4}>{post.body}</Text>
       {post.uploadState === "UPLOADING" ? <View style={[styles.videoUploadCard, isLight && styles.videoUploadCardLight]}>
         <View style={styles.videoUploadRing}><Text style={styles.videoUploadPercent}>{Math.round((communityVideoProgress[post.id] || 0) * 100)}%</Text></View>
         <View style={styles.videoUploadCopy}><Text style={[styles.videoUploadTitle, isLight && styles.textPrimaryLight]}>Uploading your video</Text><Text style={[styles.videoUploadBody, isLight && styles.textSecondaryLight]}>Only you can see this until it finishes. You can keep using FairFares.</Text></View>
@@ -4783,7 +4782,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
     <Modal visible={Boolean(detail)} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setDetail(null)} onDismiss={handleDetailDismiss}>
       <KeyboardAvoidingView style={styles.modal} behavior={Platform.OS === "ios" ? "padding" : "height"}>{expandedReactionTarget ? <Pressable style={styles.reactionDismissLayer} onPress={() => { reactionLongPressTarget.current = ""; setExpandedReactionTarget(""); }} accessibilityLabel="Close reactions" /> : null}<View style={[styles.modalHead, { marginTop: modalHeaderTopInset }]}><TouchableOpacity onPress={() => setDetail(null)}><Text style={[styles.cancel, isLight && styles.textBodyLight]}>Close</Text></TouchableOpacity><Text style={[styles.modalTitle, isLight && styles.textPrimaryLight]}>Community post</Text><TouchableOpacity onPress={() => detail && (detail.canEdit ? managePost(detail) : report(detail))}><Text style={detail?.canEdit ? styles.publish : styles.danger}>{detail?.canEdit ? "Manage" : "Report"}</Text></TouchableOpacity></View>
       <ScrollView contentContainerStyle={styles.detailContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" automaticallyAdjustKeyboardInsets>{detail ? <>
-        {renderPost(detail)}
+        {renderPost(detail, true)}
         <Text style={[styles.answersTitle, isLight && styles.textPrimaryLight]}>{detail.answerCount} {detail.answerCount === 1 ? "comment" : "comments"}</Text>
         {detail.answers?.filter((item) => !item.parentAnswerId).map((item) => renderAnswer(item, detail.answers || []))}
         {detail.canAnswer && !answerReplyTarget && !editingAnswerId ? <View style={styles.answerComposer}>{!user ? <View style={styles.guestAllowance}><Text style={styles.guestAllowanceName}>{guestIdentity || "Guest"}</Text><Text style={styles.guestAllowanceCount}>{guestRemaining} of 6 guest messages left</Text></View> : null}<TextInput style={styles.answerInput} value={answer} onChangeText={setAnswer} multiline placeholder={guestRemaining > 0 || user ? "Write a comment…" : "Write your comment, then sign up to post…"} placeholderTextColor={theme.colors.muted} editable /><TouchableOpacity style={[styles.sendAnswer, !answer.trim() && styles.disabled]} disabled={!answer.trim() || detailBusy} onPress={() => void submitAnswer()}><Text style={styles.sendAnswerText}>{detailBusy ? "…" : "Post comment"}</Text></TouchableOpacity>{!user ? <TouchableOpacity onPress={() => setGuestBenefitsOpen(true)}><Text style={styles.guestSignupHint}>Sign up for unlimited comments and replies</Text></TouchableOpacity> : null}</View> : !detail.canAnswer ? <Text style={styles.locked}>This discussion is closed to new comments.</Text> : null}
