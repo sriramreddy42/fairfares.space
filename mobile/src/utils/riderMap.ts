@@ -20,3 +20,9 @@ export function plannedTripMap(pickup: Point | null, destination: Point | null) 
   const end = destination ?? pickup;
   return origin && end ? { origin, destination: end } : null;
 }
+
+// A later rider can remain ACCEPTED while the driver is visiting other stops.
+// The server supplies stopsBefore once a shared route is underway.
+export function riderStartNotice(status: string, driver: boolean, phase: string, stopsBefore?: number | null) {
+  return !driver && status === "ACCEPTED" && phase === "PICKUP" && stopsBefore == null;
+}

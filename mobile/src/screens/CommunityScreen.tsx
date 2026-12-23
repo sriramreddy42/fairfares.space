@@ -1,5 +1,5 @@
 import { progressLabel, tripHeading, tripEta } from "../utils/tripEta";
-import { plannedTripMap, riderMapRoute } from "../utils/riderMap";
+import { plannedTripMap, riderMapRoute, riderStartNotice } from "../utils/riderMap";
 import { RiderFeedback } from "../components/RiderFeedback";
 import { TripSafety } from "../components/TripSafety";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
@@ -3924,7 +3924,13 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
     ? tr(progressLabel(before, waitingForPickup), progressLabel(before, waitingForPickup, true)) : "";
   const waitTime = waitingForPickup && waitingEta && waitingEta.id === activeAskRide?.id && waitingEta.expires > Date.now()
     ? tr(`${waitingEta.minutes} min`, `${waitingEta.minutes} నిమి.`) : "";
-  const activeRideStatusText = waitingForPickup ? [progress, waitTime].filter(Boolean).join(" · ")
+  const awaitingStart = riderStartNotice(activeRideStatus, activeAskRideIsDriver, activeRidePhase, activeAskRide?.stopsBefore);
+  const startHint = awaitingStart
+    ? tr("We’ll notify you when your driver is on the way.", "డ్రైవర్ బయలుదేరగానే మీకు తెలియజేస్తాం.")
+    : "";
+  const activeRideStatusText = awaitingStart
+    ? tr("Your driver hasn’t started yet", "డ్రైవర్ ఇంకా బయలుదేరలేదు")
+    : waitingForPickup ? [progress, waitTime].filter(Boolean).join(" · ")
     : activeRideStatus === "ARRIVED"
     ? activeRideIsDropoff ? tr("You reached the destination", "గమ్యానికి చేరుకున్నారు")
       : activeAskRideIsDriver ? tr("You have arrived", "పికప్‌కు చేరుకున్నారు") : tr("Driver has arrived", "డ్రైవర్ వచ్చారు")
@@ -3937,7 +3943,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
   const activeRideDistanceText = activeDriverLocationFresh && activeRideMapDriverLocation?.distanceMiles != null
     ? tr(`${distance} km away`, `${distance} కి.మీ. దూరంలో`) : "";
   const age = Math.floor(Number(activeRideMapDriverLocation?.ageSeconds || 0) / 60);
-  const activeRideMapStatus = waitingForPickup ? activeRideStatusText : !liveTrip
+  const activeRideMapStatus = awaitingStart || waitingForPickup ? activeRideStatusText : !liveTrip
     ? tr("Confirmed · Route preview", "ఖరారైంది · ప్రయాణ మార్గం")
     : activeRideStatus === "ARRIVED" ? activeRideStatusText
     : activeDriverLocationFresh
@@ -4235,9 +4241,9 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
         ))}
       </View>
       <View style={[styles.feedControls, styles.feedControlsCompact, isLight && styles.feedControlsLight]}><TouchableOpacity style={[styles.feedLocationButton, styles.feedLocationButtonCompact]} onPress={() => { setCityDraft(groupSuggestionCity); setCityPickerOpen(true); }} accessibilityRole="button" accessibilityLabel={groupSuggestionCity ? t("changeFeedCity", { city: groupSuggestionCity }) : t("useCurrentLocation")}><View><Text style={[styles.relevanceTitle, styles.relevanceTitleCompact, isLight && styles.textPrimaryLight]}>{groupSuggestionCity ? groupSuggestionCity.split(",", 1)[0] : t("chooseLocation")} <Text style={styles.cityChevron}>⌄</Text></Text><Text style={[styles.relevanceSubtitle, isLight && styles.textSecondaryLight]}>{category !== "ALL" ? categoryLabels[category] : locationResolving && !groupSuggestionCity ? t("findingCurrentCity") : groupSuggestionCity ? t("localPosts") : t("useCurrentLocation")}</Text></View></TouchableOpacity><TouchableOpacity style={[styles.languageQuickToggle, isLight && styles.languageQuickToggleLight]} onPress={() => setLanguage(language === "en" ? "te" : "en")} accessibilityRole="button" accessibilityLabel={language === "en" ? t("switchToTelugu") : t("switchToEnglish")}><Text style={styles.languageQuickToggleText}>{language === "en" ? "తె" : "EN"}</Text></TouchableOpacity></View>
-      {activeAskRide ? <View style={styles.activeRideAskCompact} accessibilityLabel={`Active trip. ${activeRideStatusText}`}>
+      {activeAskRide ? <View style={styles.activeRideAskCompact} accessibilityLabel={[activeRideStatusText, startHint].filter(Boolean).join(". ")}>
         {liveTrip && <TripSafety rideId={activeAskRide.id} />}
-        {activeRideCanRenderMap ? <View style={styles.activeRideAskMapShell}><TouchableOpacity style={styles.activeRideAskMap} onPress={openActiveRideMap} activeOpacity={0.9} accessibilityRole="button" accessibilityLabel={tr("Open route in Maps", "మ్యాప్‌లో దారి చూడండి")}>
+        {activeRideCanRenderMap ? <View style={styles.activeRideAskMapShell}><TouchableOpacity style={styles.activeRideAskMap} onPress={openActiveRideMap} activeOpacity={0.9} accessibilityRole="button" accessibilityLabel={tr("Open route in Maps", "మ్యాప్‌లో దారి చూడండి")} accessibilityHint={startHint || undefined}>
           <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${showPlannedRoute}:${activeAskRide.dispatchPhase}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={mapStart!} destination={mapEnd!} preview={!hasActiveRideDriverLocation}
             originLabel={showPlannedRoute || !routeOrigin ? tr("Pickup", "పికప్") : mapOriginLabel}
             destinationLabel={showPlannedRoute ? (agreedDestination ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")) : activeAskRideIsDriver ? tr("Route destination", "గమ్యం") : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")} waypoints={activeRidePickupWaypoints} tight interactive={false} />
@@ -4246,6 +4252,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
           <View pointerEvents="none" style={styles.activeRideMapHeader}>
             <View style={styles.activeRideAskMapStatus}>
               <Text style={styles.activeRideAskMapStatusText} numberOfLines={2}>{activeRideMapStatus}</Text>
+              {startHint ? <Text style={styles.riderMapStartHint}>{startHint}</Text> : null}
             </View>
             <View style={styles.activeRideAskMapOpen}>
               <Text style={styles.activeRideAskOpenMaps} numberOfLines={1} adjustsFontSizeToFit>{tr("Open route map ↗", "మ్యాప్ తెరవండి ↗")}</Text>
@@ -4263,6 +4270,7 @@ export function CommunityScreen({ user, city, testimonials = [], onRequireLogin,
         </TouchableOpacity></View> : <TouchableOpacity style={styles.activeRideSummary} onPress={openActiveRideMap} accessibilityRole="button" accessibilityLabel={tr("Open pickup directions", "పికప్‌కు దారి చూడండి")}>
           <View style={styles.activeRideSummaryCopy}>
             <Text style={styles.activeRideSummaryTitle}>{activeRideStatusText}</Text>
+            {startHint ? <Text style={styles.activeRideSummaryText}>{startHint}</Text> : null}
             {activeDriverPickupLabel ? <Text style={styles.activeRideSummaryTitle}>{activeDriverPickupLabel}</Text> : null}
             <Text style={styles.activeRideSummaryText}>{activeRideRouteLabel}</Text>
             {!activeAskRideIsDriver && activeRideStatus === "ARRIVED" && !activeRideIsDropoff && activeAskRide.pickupPin
@@ -4931,6 +4939,7 @@ const styles = StyleSheet.create({
   driverMapStop: { bottom: 30, right: 132 },
   riderMapRoute: { flex: 1, minWidth: 0 },
   driverMapStopBadge: { flexShrink: 1, maxWidth: "100%", justifyContent: "center", minHeight: 26, paddingHorizontal: 8, borderRadius: 13, backgroundColor: "rgba(5,18,13,.84)" },
+  riderMapStartHint: { color: "#dcf3e9", fontSize: 11, lineHeight: 15, marginTop: 2 },
   activeRideAskMapStatusText: { color: "#f0fff7", fontSize: 12, lineHeight: 16, fontWeight: "900" },
   activeRideAskPickupPin: { position: "absolute", zIndex: 4, left: 0, right: 0, top: "62%", alignItems: "center", justifyContent: "center" },
   activeRideAskPickupPinLabel: { color: "rgba(238,255,247,.82)", fontSize: 8, lineHeight: 10, letterSpacing: 1.35, fontWeight: "900", textShadowColor: "rgba(0,0,0,.8)", textShadowRadius: 4 },
