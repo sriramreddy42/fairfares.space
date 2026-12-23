@@ -252,7 +252,7 @@ const communityReviewFallback: BootstrapPayload["testimonials"][number] = {
   avatarEmoji: "🎓",
   demo: true,
   rating: 5,
-  message: "I like it very nice app helpful in relocating"
+  message: "Give FairFares carpooling a try! The app is free to use, and I can track my driver live. I also like that repeated last-minute cancellations can show up on a member’s profile."
 };
 
 type CommunityReview = BootstrapPayload["testimonials"][number];
@@ -295,7 +295,7 @@ const CommunityReviewCard = React.memo(function CommunityReviewCard({ reviews, c
           <Text style={styles.communityReviewStars}>{Array.from({ length: rating }).map(() => "★").join("")}</Text>
         </View>
         <Text style={styles.communityReviewLocation} numberOfLines={1}>📍 {featuredReview.city || city || "FairFares community"}</Text>
-        <Text style={[styles.communityReviewQuote, isLight && styles.textPrimaryLight]} numberOfLines={2}>“{String(featuredReview.message || communityReviewFallback.message).replace(/^“|”$/g, "")}”</Text>
+        <Text style={[styles.communityReviewQuote, isLight && styles.textPrimaryLight]} numberOfLines={featuredReview === communityReviewFallback ? undefined : 2}>“{String(featuredReview.message || communityReviewFallback.message).replace(/^“|”$/g, "")}”</Text>
       </View>
     </View>
   );
