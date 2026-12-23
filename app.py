@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from bisect import bisect_left
+from functools import lru_cache
+
 import trip_push
 import housing_locality as locality
 from notification_copy import localized_push, carpool_promo_copy
@@ -3633,6 +3636,9 @@ def create_db_backup(reason: str = "manual") -> Path:
     backup_path = BACKUP_DIR / f"fairfares-{timestamp}-{safe_reason}.sqlite3"
     with sqlite3.connect(DB_PATH) as source, sqlite3.connect(backup_path) as destination:
         source.backup(destination)
+        if destination.execute("SELECT 1 FROM sqlite_master WHERE name='popular_stop_cache'").fetchone():
+            destination.execute("PRAGMA secure_delete=ON")
+            destination.execute("DELETE FROM popular_stop_cache")
     prune_db_backups()
     return backup_path
 
@@ -4180,6 +4186,8 @@ for _rate_limited_group_path in (
     "/api/chat/groups/leave",
 ):
     API_WRITE_RATE_LIMITS[_rate_limited_group_path] = ("chat-group", 30, 60)
+
+API_WRITE_RATE_LIMITS["/api/mobile/ride-places/selection"] = ("public-stop-selection", 12, 60)
 
 for _rate_limited_marketplace_path in (
     "/api/mobile/housing", "/api/mobile/housing/complete", "/api/mobile/rides", "/api/mobile/rides/dispatch", "/api/mobile/rides/report",
@@ -7260,6 +7268,27 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_product_analytics_actor_time
             ON product_analytics_events(anonymous_id, user_id, occurred_at);
+
+            CREATE TABLE IF NOT EXISTS popular_stop_ids (
+                match_key TEXT PRIMARY KEY,
+                google_id TEXT NOT NULL,
+                retry_after INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS popular_stop_cache (
+                match_key TEXT PRIMARY KEY REFERENCES popular_stop_ids(match_key) ON DELETE CASCADE,
+                lat REAL NOT NULL, lng REAL NOT NULL, expires INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS popular_stop_expiry ON popular_stop_cache(expires);
+            DELETE FROM popular_stop_cache WHERE expires <= CAST(strftime('%s','now') AS INTEGER);
+
+            CREATE TABLE IF NOT EXISTS public_stop_votes (
+                place_id TEXT NOT NULL,
+                voter TEXT NOT NULL,
+                selected_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(place_id, voter)
+            );
+            CREATE INDEX IF NOT EXISTS public_stop_votes_age ON public_stop_votes(selected_at);
+            DELETE FROM public_stop_votes WHERE selected_at <= datetime('now', '-30 days');
 
             -- A local guardrail for the optional Google routing fallback.
             -- This is deliberately separate from provider billing so the API
@@ -18747,12 +18776,32 @@ def log_google_places_issue(operation: str, status: str, error_message: str = ""
     print(f"Google Places {safe_operation}: status={safe_status} category={category}", flush=True)
 
 
+def reserve_ride_text_search() -> bool:
+    """Count attempts, including errors, across workers sharing this database."""
+    try:
+        cap = int(os.getenv("FAIRFARES_RIDE_TEXT_SEARCH_DAILY_CAP", "100"))
+        if cap <= 0:
+            return False
+        with db(busy_timeout_ms=250) as con:
+            return con.execute("""
+                INSERT INTO route_provider_usage(provider, billing_period, request_count)
+                VALUES ('GOOGLE_RIDE_TEXT_SEARCH', date('now'), 1)
+                ON CONFLICT(provider, billing_period) DO UPDATE SET
+                    request_count = request_count + 1, updated_at = CURRENT_TIMESTAMP
+                WHERE request_count < ?
+            """, (cap,)).rowcount == 1
+    except (ValueError, OverflowError, sqlite3.Error):
+        return False
+
+
+GOOGLE_PLACES_BASE = "https://places.googleapis.com/v1/places/"
+
+
 def google_ride_place_text_search(city: str, query: str, *, use_city_bias: bool = True) -> dict[str, object]:
     """Resolve one submitted carpool location with Places API (New).
 
-    This intentionally runs only after the member submits a ride plan. Typing
-    never contacts Google: FairFares' own location catalogue remains the only
-    live suggestion source.
+    Only explicit expanded searches and legacy ride submissions use this. Typing
+    never contacts Google. A failed attempt still consumes one reservation.
     """
     if not google_ride_places_enabled():
         return {}
@@ -18781,13 +18830,15 @@ def google_ride_place_text_search(city: str, query: str, *, use_city_bias: bool 
                 "radius": 96560.0,
             }
         }
+    if not reserve_ride_text_search():
+        return {}
     try:
         response = google_api_post_json(
             "https://places.googleapis.com/v1/places:searchText",
             payload,
             {
                 "X-Goog-Api-Key": api_key,
-                "X-Goog-FieldMask": "places.formattedAddress,places.location",
+                "X-Goog-FieldMask": "places.formattedAddress,places.location,places.id,places.primaryType",
             },
             timeout=4,
         )
@@ -18817,6 +18868,7 @@ def google_ride_place_text_search(city: str, query: str, *, use_city_bias: bool 
         "lat": lat,
         "lng": lng,
         "source": "google-place-search",
+        "candidateId": place.get("id") if place.get("primaryType") in PUBLIC_STOP_TYPES else None,
     }
 
 
@@ -19648,70 +19700,6 @@ def cached_geo_location_point(query: str, *, city="") -> dict[str, object]:
     }
 
 
-def ride_search_text(query):
-    """Normalize carpool stop names without changing housing or named cities."""
-    query = re.sub(r"\bbusstation\b", "bus station", query, flags=re.I)
-    match = re.fullmatch(r"j\.?\s*b\.?\s*s\.?(?:\s+bus\s*(?:station|stand|tand))?", query, re.I)
-    return "Jubilee Bus Station, Secunderabad" if match else query
-
-
-def ride_local_name(text):
-    text = re.sub(r"\bbus\s*(?:stand|tand)\b", "bus stand", text, flags=re.I)
-    return re.sub(r"\bn\.?\s*g\.?\s*o\.?(?:['’]?s)?\s+colony\b", "NGOs Colony", text, flags=re.I)
-
-
-def ride_local_query(city, query):
-    """Separate named Indian stops/localities from unrestricted intercity searches."""
-    name, _, explicit = ride_local_name(query).partition(",")
-    country = inferred_location_country(locality.city_label(city))
-    if country != "IN":
-        return city, query, False
-    name = name.strip()
-    if not re.search(r"\b(?:bus stand|colony|nagar|gardens|enclave|layout|pally|palli)$", name, re.I):
-        return city, query, False
-    if explicit.strip():
-        target = locality.city_label(explicit.strip())
-        if locality.key(target) != locality.key(city):
-            city = target
-        elif "," in explicit.strip() and locality.region(target):
-            city = target
-    prefix = city.split(",")[0].strip()
-    if name.casefold().startswith(prefix.casefold() + " "):
-        name = name[len(prefix):].strip()
-    elif not explicit and name.lower().endswith(" bus stand"):
-        # A different city's bus stand is a valid intercity destination.
-        candidate = name[:-len(" bus stand")].strip()
-        known = locality.city_label(candidate)
-        if not locality.region(known):
-            known = next((c for c in locality.CITIES if locality.key(c) == locality.key(candidate)), "")
-        if not known:
-            matches = location_catalog_suggestions(candidate, country_code="IN", cities_only=True, limit=3)
-            known = next((m["label"] for m in matches if locality.key(m["label"]) == locality.key(candidate)), "")
-        if known:
-            city, name = known, "bus stand"
-    elif not explicit:
-        # Some city names also end in locality terms such as Nagar.
-        matches = location_catalog_suggestions(name, country_code="IN", cities_only=True, limit=3)
-        if any(locality.key(m["label"]) == locality.key(name) for m in matches):
-            return city, query, False
-    return city, name, True
-
-
-def ride_local_match(city, query, label, provider_city=""):
-    # Never accept a match on just the generic suffix (e.g. Oddera Colony).
-    main, *parts = label.split(",")
-    requested = locality.key(ride_local_name(query))
-    actual = locality.key(ride_local_name(main))
-    if requested != actual and not (requested == "busstand" and actual.endswith(requested)):
-        return False
-    if not city:
-        return True
-    if provider_city:
-        return locality.key(provider_city) == locality.key(city)
-    return any(locality.key(re.sub(r"\s*-?\s*\d{6}$", "", part.strip())) == locality.key(city)
-               for part in parts)
-
-
 def location_geo_client(city, area="", *, ride=False):
     """Reserve each HTTP attempt across workers sharing the housing database."""
     def request(url, timeout):
@@ -19762,26 +19750,18 @@ def location_geo_client(city, area="", *, ride=False):
     return request
 
 
-def geoapify_place_autocomplete(city: str, query: str, limit: int = 8, *, local=False) -> list[dict[str, object]]:
-    """Find a typed place without exposing the Geoapify key to the app.
-
-    Local catalogue matches always win. This only fills genuine gaps (such as
-    Kamareddy) and is intentionally delayed/cached by the caller so typing
-    does not turn into a request per keypress.
-    """
+def geoapify_place_autocomplete(city: str, query: str, limit: int = 8) -> list[dict[str, object]]:
+    """Pass typed carpool text to Geoapify without geographic or name filters."""
     api_key = geoapify_routing_key()
-    clean_query = normalize_accommodation_place_label(query)
+    clean_query = query.strip()
     if not api_key or len(clean_query) < 3:
         return []
-    city_point = ride_point(city, allow_refresh=False) if city else {}
-    params: dict[str, str] = {
-        "text": f"{clean_query}, {city.split(',')[0]}" if local else clean_query,
+    params = {
+        "text": clean_query,
         "limit": str(max(1, min(int(limit or 8), 8))),
         "format": "json",
         "apiKey": api_key,
     }
-    if valid_ride_coordinate_pair(city_point.get("lat"), city_point.get("lng")):
-        params["bias"] = f"proximity:{float(city_point['lng'])},{float(city_point['lat'])}"
     try:
         payload = location_geo_client(city, ride=True)(
             f"https://api.geoapify.com/v1/geocode/autocomplete?{urllib.parse.urlencode(params)}", timeout=8)
@@ -19792,19 +19772,9 @@ def geoapify_place_autocomplete(city: str, query: str, limit: int = 8, *, local=
         return []
     places: list[dict[str, object]] = []
     seen: set[str] = set()
-    parent, _, state, _, country, _ = place_scope(city, clean_query)
     for item in results:
         if not isinstance(item, dict):
             continue
-        if local and not ride_local_match(city, clean_query, str(item.get("formatted") or ""), item.get("city")):
-            continue
-        if parent and local:
-            actual_state = locality.region("city," + str(item.get("state") or item.get("state_code") or ""))
-            actual_country = str(item.get("country_code") or "").upper()
-            if (item.get("city") and locality.key(str(item["city"])) != parent
-                    or country and actual_country and actual_country != country
-                    or country == "IN" and state and actual_state and actual_state != state):
-                continue
         label = normalize_accommodation_place_label(str(item.get("formatted") or ""))
         try:
             lat = float(item.get("lat") or 0)
@@ -19816,6 +19786,9 @@ def geoapify_place_autocomplete(city: str, query: str, limit: int = 8, *, local=
             continue
         seen.add(key)
         parts = [part.strip() for part in label.split(",") if part.strip()]
+        rank = item.get("rank")
+        score = rank.get("confidence") if isinstance(rank, dict) else None
+        weak = type(score) in (float, int) and 0 <= score < 0.5
         places.append({
             "label": label,
             "main": parts[0] if parts else label,
@@ -19827,14 +19800,13 @@ def geoapify_place_autocomplete(city: str, query: str, limit: int = 8, *, local=
             "placeId": clean_text_value(item.get("place_id"), 160),
             "icon": ride_place_icon_source(label),
             "imageUrl": "",
+            "lowConfidence": weak,
+            "privatePoint": not geo_location_cacheable(item, label),
             "_geoapify_raw": item,
         })
         if len(places) >= max(1, min(int(limit or 8), 8)):
             break
-    # Preserve provider relevance within each group, including nearby towns.
-    if parent:
-        places.sort(key=lambda p: locality.key(str(p["_geoapify_raw"].get("city") or "")) != parent)
-    save_geo_location_cache(places)
+    save_geo_location_cache([p for p in places if not p["lowConfidence"]])
     # Raw provider metadata is deliberately server-only.
     for place in places:
         place.pop("_geoapify_raw", None)
@@ -22278,6 +22250,21 @@ def ride_known_popular_cities(query: str, city: str, limit: int = 8, *, exact: b
     return matches
 
 
+def ride_address_is_private(label: str) -> bool:
+    """Also protect recognizable street addresses from clients predating privatePoints."""
+    return bool(re.search(
+        r"^\s*\d+(?:[/-]\d+)*(?:[A-Za-z]?\s|,|$)|"
+        r"\b(?:flat|apartment|apt|unit|house|door|plot|h[.]?no)[ .#:-]*\d|"
+        r"\b(?:street|road|avenue|lane|drive|boulevard|rd|st|ave|ln|blvd)\s+\d+\b",
+        str(label or ""), re.I))
+
+
+@lru_cache(maxsize=1024)
+def public_ride_area(lat, lng):
+    # Use the coarse public cell only. Never cache an exact private coordinate.
+    return offline_reverse_city_label(lat, lng, max_distance_miles=15) or "Private stop"
+
+
 def ride_active_route_places(query: str, limit: int = 10) -> list[dict[str, object]]:
     """Offer route endpoints already used by active FairFares carpool posts.
 
@@ -22296,13 +22283,13 @@ def ride_active_route_places(query: str, limit: int = 10) -> list[dict[str, obje
                 SELECT origin_label AS label, origin_lat AS lat, origin_lng AS lng,
                        MAX(created_at) AS last_used
                 FROM ride_posts
-                WHERE status = 'ACTIVE' AND TRIM(origin_label) <> ''
+                WHERE status = 'ACTIVE' AND (private_points & 1) = 0 AND TRIM(origin_label) <> ''
                 GROUP BY LOWER(TRIM(origin_label)), origin_lat, origin_lng
                 UNION ALL
                 SELECT destination_label AS label, destination_lat AS lat, destination_lng AS lng,
                        MAX(created_at) AS last_used
                 FROM ride_posts
-                WHERE status = 'ACTIVE' AND TRIM(destination_label) <> ''
+                WHERE status = 'ACTIVE' AND (private_points & 2) = 0 AND TRIM(destination_label) <> ''
                 GROUP BY LOWER(TRIM(destination_label)), destination_lat, destination_lng
                 ORDER BY last_used DESC
                 LIMIT 160
@@ -22315,7 +22302,7 @@ def ride_active_route_places(query: str, limit: int = 10) -> list[dict[str, obje
     for row in rows:
         label = dedupe_repeated_location_label(normalize_accommodation_place_label(str(row["label"] or "")))
         normalized = normalize_location_catalog_search(label)
-        if not label or not normalized or needle not in normalized:
+        if not label or not normalized or needle not in normalized or ride_address_is_private(label):
             continue
         key = label.casefold()
         if key in seen:
@@ -22324,17 +22311,248 @@ def ride_active_route_places(query: str, limit: int = 10) -> list[dict[str, obje
         if not valid_ride_coordinate_pair(lat, lng):
             continue
         seen.add(key)
-        places.append({"label": label, "lat": lat, "lng": lng, "imageUrl": ""})
+        places.append({"label": label, "lat": lat, "lng": lng, "imageUrl": "", "source": "active-route"})
         if len(places) >= max(1, min(int(limit or 10), 20)):
             break
     return places
 
 
-def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_city_bias: bool = True, cities_only: bool = False, resolve_exact: bool = False) -> list[dict[str, object]]:
+def public_stop_key(text: str) -> str:
+    # Ignore spacing and punctuation only in this index. Preserve Indic vowel signs.
+    return re.sub(r"[\s,().-]+", "", text.casefold())
+
+
+@lru_cache(maxsize=1)
+def public_stop_index():
+    """Only reviewed public records enter this index. Never import rider queries."""
+    index = {}
+    try:
+        records = json.loads((BASE_DIR / "public_ride_stops.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, []
+    for stop in records:
+        if not valid_ride_coordinate_pair(stop.get("lat"), stop.get("lng")):
+            continue
+        if not re.fullmatch(r"https://www[.]openstreetmap[.]org/(node|way|relation)/[0-9]+", stop.get("source", "")):
+            continue
+        label = f"{stop['name']}, {stop['area']}"
+        for name in [label, stop["name"], *stop["aliases"]]:
+            key = public_stop_key(name)
+            if len(key) >= 3:
+                index.setdefault(key, {})[stop["source"]] = stop
+    return index, sorted(index)
+
+
+def public_ride_stops(query: str, limit: int):
+    key = public_stop_key(query)
+    if len(key) < 3:
+        return [], False
+    index, keys = public_stop_index()
+    exact = key in index
+    matches = {}
+    pos = bisect_left(keys, key)
+    while pos < len(keys) and keys[pos].startswith(key):
+        for source, stop in index[keys[pos]].items():
+            # A town name alone is not a request for its transit station.
+            if exact or not public_stop_key(stop["area"].split(",")[0]).startswith(key):
+                matches[source] = stop
+        if exact or len(matches) >= limit:
+            break
+        pos += 1
+    return [{
+        "label": f"{stop['name']}, {stop['area']}", "main": stop["name"],
+        "secondary": stop["area"], "lat": stop["lat"], "lng": stop["lng"],
+        "source": "public-stop", "distanceMiles": None, "placeId": "",
+        "icon": "pin", "imageUrl": "",
+    } for stop in list(matches.values())[:limit]], exact
+
+
+PUBLIC_STOP_TYPES = frozenset({
+    "bus_station", "bus_stop", "train_station", "subway_station", "transit_station",
+    "light_rail_station", "airport", "international_airport", "movie_theater",
+})
+PUBLIC_STOP_THRESHOLD = 3
+
+
+# Only a digest of the user-supplied context is shared. Never store Google
+# display text or coordinates in the permanent public catalogue.
+_STOP_TTL = 30 * 86400
+
+
+def expire_stop_points():
+    with db() as con:
+        con.execute("DELETE FROM popular_stop_cache WHERE expires <= ?", (int(time.time()),))
+
+
+def stop_cache_housekeeping():
+    while True:
+        time.sleep(300)
+        try:
+            expire_stop_points()
+        except sqlite3.Error:
+            continue
+
+
+def stop_search_key(city, query):
+    if not city.strip() or len(query.strip()) < 3 or ride_address_is_private(query):
+        return ""
+    parts = [" ".join(x.casefold().split()) for x in (city, query)]
+    return hmac.new(application_secret().encode(), json.dumps(parts).encode(), hashlib.sha256).hexdigest()
+
+
+def stop_selection_token(place_id, account, expires, key, lat, lng):
+    body = f"{place_id}:{expires}:{key}:{lat}:{lng}"
+    signature = hmac.new(application_secret().encode(), f"stop-choice:{account}:{body}".encode(), hashlib.sha256).hexdigest()
+    return f"{body}:{signature}"
+
+
+def record_stop_selection(token: str, account: int) -> bool:
+    if not isinstance(token, str) or len(token) > 800 or not token.isascii() or account <= 0:
+        return False
+    try:
+        place_id, expiry, key, lat, lng, _ = token.split(":")
+        expires = int(expiry)
+        point = (float(lat), float(lng))
+    except ValueError:
+        return False
+    if (expires <= time.time() or not valid_ride_coordinate_pair(*point)
+            or not hmac.compare_digest(token, stop_selection_token(place_id, account, expires, key, lat, lng))):
+        return False
+    if not key:
+        return True
+    google_id = place_id
+    place_id = key + ":" + hashlib.sha256(place_id.encode()).hexdigest()
+    voter = hmac.new(application_secret().encode(), f"stop-vote:{place_id}:{account}".encode(),
+                     hashlib.sha256).hexdigest()
+    with db(busy_timeout_ms=250) as con:
+        con.execute("DELETE FROM public_stop_votes WHERE selected_at <= datetime('now', '-30 days')")
+        con.execute("""
+            INSERT INTO public_stop_votes(place_id, voter) VALUES (?, ?)
+            ON CONFLICT(place_id, voter) DO UPDATE SET selected_at = CURRENT_TIMESTAMP
+        """, (place_id, voter))
+        votes = con.execute("SELECT count(*) FROM public_stop_votes WHERE place_id=?", (place_id,)).fetchone()[0]
+        if votes >= PUBLIC_STOP_THRESHOLD:
+            con.execute("INSERT OR IGNORE INTO popular_stop_ids(match_key, google_id) VALUES (?,?)",
+                        (place_id, google_id))
+            cache_stop_point(con, place_id, *point, expires - 900)
+    return True
+
+
+def cache_stop_point(con, match_key, lat, lng, fetched):
+    con.execute("""INSERT INTO popular_stop_cache(match_key, lat, lng, expires) VALUES (?,?,?,?)
+        ON CONFLICT(match_key) DO UPDATE SET lat=excluded.lat, lng=excluded.lng, expires=excluded.expires
+        WHERE excluded.expires >= popular_stop_cache.expires""",
+        (match_key, lat, lng, fetched + _STOP_TTL))
+
+
+def popular_stop_match(con, key):
+    # Permanent IDs preserve the threshold across expiry. Any conflicting
+    # selection within 30 days or multiple qualified IDs blocks reuse.
+    rows = con.execute("""SELECT p.*, c.lat, c.lng, c.expires
+        FROM popular_stop_ids p LEFT JOIN popular_stop_cache c USING(match_key)
+        WHERE p.match_key >= ? AND p.match_key < ? LIMIT 2""", (key + ":", key + ";")).fetchall()
+    if len(rows) != 1:
+        return None
+    if con.execute("""SELECT 1 FROM public_stop_votes WHERE place_id >= ? AND place_id < ?
+            AND place_id != ? AND selected_at > datetime('now','-30 days') LIMIT 1""",
+            (key + ":", key + ";", rows[0]["match_key"])).fetchone():
+        return None
+    return rows[0]
+
+
+def automatic_stop(city, query):
+    if not google_ride_places_enabled() or not (key := stop_search_key(city, query)):
+        return None
+    with db() as con:
+        row = popular_stop_match(con, key)
+    if not row or (row["expires"] or 0) <= time.time():
+        return None
+    lat, lng = row["lat"], row["lng"]
+    return {"label": query, "main": query, "secondary": "", "source": "popular-google-stop",
+            "privatePoint": True, "distanceMiles": None, "lat": lat, "lng": lng}
+
+
+def refresh_expired_stop(city, query):
+    """Only explicit expanded searches may refresh. None means use ordinary text search."""
+    if not google_ride_places_enabled() or not (key := stop_search_key(city, query)):
+        return None
+    now = int(time.time())
+    with db() as con:
+        row = popular_stop_match(con, key)
+        if not row or (row["expires"] or 0) > now:
+            return None
+        # Claim this refresh across workers without holding a lock during HTTP.
+        if not con.execute("""UPDATE popular_stop_ids SET retry_after=?
+                WHERE match_key=? AND retry_after<=? AND NOT EXISTS
+                (SELECT 1 FROM popular_stop_cache WHERE match_key=? AND expires>?)""",
+                (now+60, row["match_key"], now, row["match_key"], now)).rowcount:
+            return {}
+    if not reserve_ride_text_search():
+        return {}
+    req = urllib.request.Request(GOOGLE_PLACES_BASE + urllib.parse.quote(row["google_id"], safe=""),
+        headers={"X-Goog-Api-Key": os.environ.get("GOOGLE_PLACES_API_KEY", ""),
+                 "X-Goog-FieldMask": "id,location,formattedAddress,primaryType"})
+    try:
+        with urllib.request.urlopen(req, timeout=4) as response:
+            place = json.load(response)
+        if place.get("id") != row["google_id"] or place.get("primaryType") not in PUBLIC_STOP_TYPES:
+            with db() as con:
+                con.execute("DELETE FROM popular_stop_ids WHERE match_key=?", (row["match_key"],))
+            return {}
+        lat, lng = float(place["location"]["latitude"]), float(place["location"]["longitude"])
+        label = clean_google_place_prediction(place["formattedAddress"])
+        if not label or not valid_ride_coordinate_pair(lat, lng):
+            return {}
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            with db() as con:
+                con.execute("DELETE FROM popular_stop_ids WHERE match_key=?", (row["match_key"],))
+        return {}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+    with db() as con:
+        cache_stop_point(con, row["match_key"], lat, lng, now)
+    return {"label": label, "lat": lat, "lng": lng, "candidateId": row["google_id"]}
+
+
+def ride_extra_place(city: str, query: str, account: int = 0) -> list[dict[str, object]]:
+    """One explicit search, even when a local result has the same name."""
+    if len(query.strip()) < 3:
+        return []
+    point = refresh_expired_stop(city, query)
+    if point is None:
+        point = google_ride_place_text_search(city, query, use_city_bias=False)
+    label = str(point.get("label") or "").strip()
+    if not label or not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")):
+        return []
+    main, _, secondary = label.partition(",")
+    place_id = point.get("candidateId")
+    vote = {}
+    if account > 0 and stop_search_key(city, query) and isinstance(place_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,512}", place_id):
+        vote["selectionToken"] = stop_selection_token(place_id, account, int(time.time()) + 900, stop_search_key(city, query), point["lat"], point["lng"])
+    return [{**vote, "label": label, "main": main, "secondary": secondary.strip(),
+             "lat": point["lat"], "lng": point["lng"], "source": "google-place-search",
+             "distanceMiles": None, "placeId": "", "icon": "pin", "imageUrl": ""}]
+
+
+def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_city_bias: bool = True, cities_only: bool = False, resolve_exact: bool = False, local_only: bool = False) -> list[dict[str, object]]:
     city = normalize_accommodation_place_label(city)
-    query = normalize_accommodation_place_label(query)
-    if not cities_only:
-        query = ride_search_text(query)
+    query = normalize_accommodation_place_label(query) if cities_only or resolve_exact else (query or "").strip()
+    stops = []
+    if not cities_only and len(query) >= 3:
+        limit = max(1, min(int(limit or 10), 20))
+        stops, exact_stop = public_ride_stops(query, limit)
+        if exact_stop:
+            return stops
+
+    def with_stops(rows):
+        if not stops:
+            return rows
+        known = {public_stop_key(stop["label"]) for stop in stops}
+        other = [row for row in rows if public_stop_key(row["label"]) not in known]
+        # Don't replace an exact city, metro or other provider's first result with a prefix.
+        return (other[:1] + stops + other[1:])[:limit]
+
     city_point = ride_point(city, allow_refresh=False)
     scope_city = city if use_city_bias else ""
     selected_country = inferred_location_country(city) if cities_only and city else ""
@@ -22355,7 +22573,7 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
         if not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")) and (known_cities := ride_known_popular_cities(query, city, limit=1, exact=True)):
             point = known_cities[0]
         # One paid lookup, and only after the member taps Find rides/List ride.
-        if not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")):
+        if not local_only and not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")):
             point = google_ride_place_text_search(city, query, use_city_bias=use_city_bias)
         # Do not fall through to Geocoding or a cache refresh here. The single
         # Places Text Search above is the only paid fallback for this submit.
@@ -22428,20 +22646,6 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
             return
         labels.append((clean, source))
 
-    local = named_area = False
-    if query and scope_city and not cities_only:
-        original = query
-        scope_city, query, named_area = ride_local_query(scope_city, query)
-        # Only constrain a named stop when the user supplied the city.
-        # A device/feed city should bias autocomplete, never fence it in.
-        local = named_area and ("," in original or scope_city != city or
-                                ride_local_name(original).casefold() != query.casefold())
-        if local and city != scope_city:
-            city = scope_city
-            city_point = ride_point(city, allow_refresh=False)
-    def matches_stop(label):
-        return not named_area or ride_local_match(scope_city if local else "", query, label)
-
     google_query = query
     if google_query and len(google_query) >= 2:
         query_country = inferred_location_country(query) or inferred_location_country(city)
@@ -22493,12 +22697,10 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
                 popular_points[label.lower()] = place
 
     if google_query and labels:
-        # Live suggestions are entirely local and do not spend Places quota.
+        # The catalogue already supplied candidates.
         pass
     elif google_query:
-        # A typed route point is verified only when the member submits the
-        # planner (resolve_exact=True). Keep this response local for all
-        # older clients that still request suggestions while typing.
+        # Keep popular cities as a fallback if autocomplete is unavailable.
         for place in ride_known_popular_cities(query, city, limit=limit):
             label = str(place.get("label") or "")
             add_label(label, "country-fallback")
@@ -22531,8 +22733,6 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
 
     suggestions: list[dict[str, object]] = []
     for label, source in labels:
-        if not matches_stop(label):
-            continue
         point = popular_points.get(label.lower())
         if point is None:
             try:
@@ -22563,32 +22763,37 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
         )
         if len(suggestions) >= max(1, min(int(limit or 10), 20)):
             break
-    # The curated FairFares catalogue is intentionally free and comes first.
-    # A durable cache of safe public provider results is second, so a city
-    # already found once remains available through deploys/restarts. Geoapify
-    # only fills genuine cache gaps; the short mobile cache absorbs keystroke
-    # bursts while the durable cache avoids provider dependence over time.
-    if not suggestions and google_query and len(google_query) >= 3 and not cities_only:
-        verified = verified_housing_place(scope_city, google_query)
-        suggestions = [verified] if verified else cached_geo_location_suggestions(google_query, limit=limit, city=scope_city)
-        suggestions = [p for p in suggestions if matches_stop(p["label"])]
-        if not suggestions:
-            cache_key = ("ride-geoapify-autocomplete", scope_city.casefold(), google_query.casefold(), int(limit or 10), local)
-            try:
-                provider_places, _cache_status = cached_mobile_search(
-                    cache_key,
-                    lambda: geoapify_place_autocomplete(scope_city, google_query, limit=limit, local=local),
-                )
-            except Exception:
-                provider_places = []
-            if isinstance(provider_places, list):
-                suggestions = [p for p in provider_places if matches_stop(p["label"])]
-            # When a fresh search is unavailable, still offer public matches
-            # outside the device city. Never widen a user-specified stop.
-            if not suggestions and scope_city and not local and "," not in google_query:
-                suggestions = [p for p in cached_geo_location_suggestions(google_query, limit=limit)
-                               if matches_stop(p["label"])]
-    return suggestions
+    if not cities_only and len(query) >= 3:
+        # An exact coordinate-bearing match saves a lookup. Keep all exact
+        # matches so users can distinguish towns with the same name.
+        exact_local = [p for p in suggestions
+                       if p["source"] != "country-fallback"
+                       and query.casefold() in (p["main"].casefold(), p["label"].casefold())
+                       and valid_ride_coordinate_pair(p["lat"], p["lng"])]
+        if exact_local:
+            return with_stops(exact_local + [p for p in suggestions if p not in exact_local])
+        # Reuse the whole ordered response first. A prefix match in our
+        # catalogue must never prevent a new provider search.
+        def lookup():
+            verified = verified_housing_place(scope_city, query)
+            if verified and query.casefold() in (verified["main"].casefold(), verified["label"].casefold()):
+                return [verified]
+            cached = cached_geo_location_suggestions(query, limit=limit, city=scope_city)
+            exact = [p for p in cached if query.casefold() in
+                     (p["main"].casefold(), p["label"].casefold())]
+            if exact:
+                return exact
+            return geoapify_place_autocomplete(scope_city, query, limit=limit)
+
+        places, _ = cached_mobile_search(
+            ("ride-geoapify-autocomplete", scope_city.casefold(), query, limit), lookup)
+        if places:
+            return with_stops(places)
+
+    if not suggestions and len(query) >= 3 and not cities_only:
+        verified = verified_housing_place(scope_city, query)
+        suggestions = [verified] if verified else cached_geo_location_suggestions(query, limit=limit)
+    return with_stops(suggestions)
 
 
 def ride_allowed_detour_miles(row: sqlite3.Row | dict[str, object]) -> float:
@@ -23324,6 +23529,9 @@ def mobile_ride_payload(
         "createdAt": row_value(row, "created_at"),
     }
     private_points = int(row_value(row, "private_points") or 0)
+    for bit, endpoint in ((1, "origin"), (2, "destination")):
+        if ride_address_is_private(payload[endpoint]):
+            private_points |= bit
     if private_points:
         payload["privatePoints"] = private_points
         if not (include_private_vehicle or share_points):
@@ -23333,6 +23541,9 @@ def mobile_ride_payload(
                         key = endpoint + axis
                         if payload[key] is not None:
                             payload[key] = round(payload[key], 2)
+                    payload[endpoint] = public_ride_area(payload[endpoint+"Lat"], payload[endpoint+"Lng"])
+            payload["title"] = f"{payload['origin']} → {payload['destination']}"
+            payload["city"] = payload["origin"]
     if include_private_vehicle:
         payload["licensePlate"] = row_value(row, "license_plate")
         payload["licenseState"] = row_value(row, "license_state")
@@ -33135,6 +33346,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "/api/mobile/community/update": self.api_mobile_update_community_post,
             "/api/mobile/community/status": self.api_mobile_update_community_status,
             "/api/mobile/community/delete": self.api_mobile_delete_community_post,
+            "/api/mobile/ride-places/selection": self.api_mobile_stop_selection,
             "/api/mobile/rides": self.api_mobile_create_ride,
             "/api/mobile/rides/manual-driver-verification": self.api_mobile_submit_manual_driver_verification,
             "/api/mobile/rides/dispatch": self.api_mobile_ride_dispatch_action,
@@ -47043,6 +47255,16 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         )
         self.send_json(options, headers={"X-Cache": cache_status})
 
+    def api_mobile_stop_selection(self) -> None:
+        member = self.current_user()
+        if not member or not mobile_user_is_verified(member):
+            self.send_json({"ok": False}, 403)
+            return
+        body = self.read_json_body()
+        token = body.get("selectionToken") if isinstance(body, dict) else None
+        ok = record_stop_selection(token, int(member["id"]))
+        self.send_json({"ok": ok}, 200 if ok else 400)
+
     def api_mobile_ride_places(self, parsed: urllib.parse.ParseResult) -> None:
         params = urllib.parse.parse_qs(parsed.query)
         city = clean_text_value((params.get("city", [""])[0] or ""), 120)
@@ -47054,10 +47276,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         use_city_bias = str(params.get("cityBias", ["1"])[0] or "1").strip().lower() not in {"0", "false", "no"}
         cities_only = str(params.get("citiesOnly", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
         resolve_exact = str(params.get("resolve", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
-        # Local catalogue suggestions are free and may be requested while
-        # typing. Exact resolution is the one branch that can use Places, so
-        # protect that narrow paid operation even for anonymous ride searches.
-        if resolve_exact:
+        extra = params.get("more") == ["1"] and not cities_only
+        local_only = params.get("localOnly") == ["1"]
+        if extra or resolve_exact:
             identity = self.request_rate_limit_identity()
             retry_after = max(
                 api_rate_limit_retry_after("ride-place-resolve", identity, 12, 60),
@@ -47070,15 +47291,18 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     {"Retry-After": str(retry_after)},
                 )
                 return
-        suggestions = ride_place_suggestions(
+        member = self.current_user() if extra else None
+        account = int(member["id"]) if member and mobile_user_is_verified(member) else 0
+        suggestions = ride_extra_place(city, query, account) if extra else ride_place_suggestions(
             city, query, limit=limit, use_city_bias=use_city_bias, cities_only=cities_only,
-            resolve_exact=resolve_exact,
+            resolve_exact=resolve_exact, local_only=local_only,
         )
         # Older mobile builds can still display a local row for a conventional
         # typed street address. Current planners verify the address only on
         # submission, so this branch never triggers a Google lookup.
         if (
             not suggestions
+            and not extra
             and not resolve_exact
             and not cities_only
             and city
@@ -47106,7 +47330,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 "query": query,
                 "suggestions": suggestions,
                 "placesEnabled": google_ride_places_enabled(),
-            }
+                "moreAvailable": google_ride_places_enabled(),
+                "popularStop": automatic_stop(city, query) if not (cities_only or extra or resolve_exact) else None,
+            }, headers={"Cache-Control": "private, no-store"}
         )
 
     def api_mobile_reverse_geocode(self, parsed: urllib.parse.ParseResult) -> None:
@@ -50236,6 +50462,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         # its displayed label must remain the label they selected. Regeocoding
         # here previously replaced POIs with their enclosing city name.
         private_points = int(payload["privatePoints"]) if str(payload.get("privatePoints")) in {"1", "2", "3"} else 0
+        if ride_address_is_private(origin):
+            private_points |= 1
+        if ride_address_is_private(destination):
+            private_points |= 2
         origin_point = ride_submission_point(origin, city, origin_lat, origin_lng)
         destination_point = ride_submission_point(destination, city, destination_lat, destination_lng)
         if not valid_ride_coordinate_pair(origin_lat, origin_lng) and ride_airport_resolution_is_broad(origin, origin_point):
@@ -50303,8 +50533,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                      int(row_value(existing, "id") or 0), int(row_value(user, "id") or 0)),
                 )
                 # Preserve GPS privacy when an older app edits an existing ride.
-                if "privatePoints" in payload:
-                    con.execute("UPDATE ride_posts SET private_points=? WHERE id=?", (private_points, existing["id"]))
+                if "privatePoints" not in payload:
+                    private_points |= int(existing["private_points"] or 0)
+                con.execute("UPDATE ride_posts SET private_points=? WHERE id=?", (private_points, existing["id"]))
                 if ride_type == "SCHEDULED_REQUEST":
                     con.execute("DELETE FROM ride_instances WHERE ride_post_id = ?", (int(row_value(existing, "id") or 0),))
                     create_ride_instances(con, int(row_value(existing, "id") or 0), start_date, end_date, days_of_week, pickup_time)
@@ -52257,6 +52488,7 @@ if __name__ == "__main__":
             raise
         init_db()
     auto_backup_on_startup()
+    threading.Thread(target=stop_cache_housekeeping, daemon=True, name="stop-cache-expiry").start()
     start_mobile_push_scheduler()
     trip_push.start(db, cached_push_eta)
     start_promotional_push_scheduler()

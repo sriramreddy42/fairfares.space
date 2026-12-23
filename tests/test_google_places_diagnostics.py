@@ -9,6 +9,10 @@ import app
 class GooglePlacesDiagnosticsTest(unittest.TestCase):
     def setUp(self):
         app._GOOGLE_PLACES_ISSUE_LOGGED_AT.clear()
+        # These request diagnostics run without a database. Budget tests use real SQLite.
+        budget = patch.object(app, "reserve_ride_text_search", return_value=True)
+        budget.start()
+        self.addCleanup(budget.stop)
 
     def tearDown(self):
         app._GOOGLE_PLACES_ISSUE_LOGGED_AT.clear()
@@ -30,7 +34,7 @@ class GooglePlacesDiagnosticsTest(unittest.TestCase):
         url, body, headers = request.call_args.args[:3]
         self.assertEqual(url, "https://places.googleapis.com/v1/places:searchText")
         self.assertEqual(body["textQuery"], "Union Station")
-        self.assertEqual(headers["X-Goog-FieldMask"], "places.formattedAddress,places.location")
+        self.assertEqual(headers["X-Goog-FieldMask"], "places.formattedAddress,places.location,places.id,places.primaryType")
         self.assertNotIn("private-key", str(body))
 
     def test_text_search_only_runs_after_exact_resolution_and_not_while_typing(self):
@@ -94,9 +98,9 @@ class GooglePlacesDiagnosticsTest(unittest.TestCase):
         self.assertEqual(len(suggestions), 4)
         self.assertTrue(all(item["source"] == "static-popular" for item in suggestions))
 
-    def test_places_service_is_declared_only_for_carpool_text_resolution(self):
+    def test_places_endpoints_are_limited_to_search_and_details(self):
         source = Path(app.__file__).read_text(encoding="utf-8")
-        self.assertEqual(source.count("https://places.googleapis.com/"), 1)
+        self.assertEqual(source.count("https://places.googleapis.com/"), 2)
         self.assertIn("https://places.googleapis.com/v1/places:searchText", source)
         self.assertNotIn("places.googleapis.com/v1/places:searchNearby", source)
 

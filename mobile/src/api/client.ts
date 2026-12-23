@@ -445,6 +445,7 @@ export async function reviewRentalHandoff(bookingId: number, action: "APPROVE_PI
 }
 
 type RequestOptions = {
+  singleAttempt?: boolean;
   silentNetworkFailure?: boolean;
   silentServerFailure?: boolean;
   attempts?: number;
@@ -480,13 +481,13 @@ async function request<T>(path: string, init: RequestInit = {}, options: Request
     || path === "/api/chat/communities"
     || path === "/api/mobile/profile";
   const isMediaUpload = isAttachmentUpload || isAvatarUpload || isCommunityVideoUpload;
-  const candidateUrls = isAttachmentUpload ? uniqueUrls([activeApiBase, API_URL]) : API_CANDIDATES;
+  const candidateUrls = options.singleAttempt ? [activeApiBase] : isAttachmentUpload ? uniqueUrls([activeApiBase, API_URL]) : API_CANDIDATES;
   for (const baseUrl of candidateUrls) {
     const method = String(init.method || "GET").toUpperCase();
     // Render deploys and upstream gateways may briefly return a proxy-generated
     // 502 without application CORS headers. Browsers surface that as a network
     // TypeError, so remote idempotent GETs need a slightly longer retry window.
-    const attempts = options.attempts || (method === "GET" ? (EXPLICIT_API_URL ? 4 : 2) : 1);
+    const attempts = options.singleAttempt ? 1 : options.attempts || (method === "GET" ? (EXPLICIT_API_URL ? 4 : 2) : 1);
     const liveLocation = path.split("?", 1)[0] === "/api/mobile/rides/driver-location";
     const retryDelay = (attempt: number) => ([500, 1250, 2500][attempt] || 2500)
       + (liveLocation ? Math.floor(Math.random() * 750) : 0);
@@ -965,7 +966,14 @@ export async function getRideActivity(options: { force?: boolean } = {}) {
   });
 }
 
+export function recentRideActivity(): RidePost[] {
+  return (activityReadCache.get("rides")?.value as RidePost[] | undefined) ?? [];
+}
+
 export type RidePlaceSuggestion = {
+  privatePoint?: boolean;
+  selectionToken?: string;
+  lowConfidence?: boolean;
   label: string;
   main: string;
   secondary: string;
@@ -976,12 +984,30 @@ export type RidePlaceSuggestion = {
   imageUrl?: string;
 };
 
+export async function recordPublicStopSelection(selectionToken: string) {
+  return request<{ ok: boolean }>("/api/mobile/ride-places/selection", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ selectionToken })
+  }, { singleAttempt: true });
+}
+
 export async function getRidePlaceSuggestions(city: string, query = "", useCityBias = true, citiesOnly = false, resolveExact = false) {
+  const payload = await ridePlaceSearch(city, query, useCityBias, citiesOnly, resolveExact);
+  return payload.suggestions || [];
+}
+
+export async function ridePlaceSearch(city: string, query = "", useCityBias = true, citiesOnly = false, resolveExact = false, more = false) {
   const params = new URLSearchParams({ city, q: query, limit: "12", cityBias: useCityBias ? "1" : "0" });
   if (citiesOnly) params.set("citiesOnly", "1");
-  if (resolveExact) params.set("resolve", "1");
-  const payload = await request<{ ok: boolean; suggestions: RidePlaceSuggestion[] }>(`/api/mobile/ride-places?${params.toString()}`);
-  return payload.suggestions || [];
+  if (resolveExact) {
+    params.set("resolve", "1");
+    params.set("localOnly", "1");
+  }
+  if (more) params.set("more", "1");
+  return request<{ ok: boolean; suggestions: RidePlaceSuggestion[]; moreAvailable?: boolean; popularStop?: RidePlaceSuggestion | null }>(
+    `/api/mobile/ride-places?${params.toString()}`, {}, { singleAttempt: more }
+  );
 }
 
 export async function reverseGeocodeRideLocation(latitude: number, longitude: number) {

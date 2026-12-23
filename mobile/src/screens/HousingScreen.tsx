@@ -1,3 +1,6 @@
+import { usePersonalStops } from "../utils/usePersonalStops";
+import { favoriteLimit, personalStop, privateStop, rankedStops, stopKey, type PersonalStop } from "../utils/personalStops";
+import { createRideSelections } from "../utils/rideSelection";
 import { pickupLabels, resolvePickupPosition, usablePickupFix, withinPickupDeadline } from "../utils/ridePickup";
 import { listingError, type ListingStep } from "../utils/rideListing";
 import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
@@ -7,7 +10,7 @@ import * as Location from "expo-location";
 import { BlurView } from "expo-blur";
 import { ActivityIndicator, Alert, AppState, Image, ImageBackground, ImageSourcePropType, KeyboardAvoidingView, LayoutAnimation, LayoutChangeEvent, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { absoluteAssetUrl, createMobileRide, deleteMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivity, getRideDriverLocation, getRideAvailability, getRides, getRidePlaceSuggestions, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, reverseGeocodeRideLocation, RideDispatchAction, rideMapUrl, RidePlaceSuggestion, submitRideDriverManualVerification, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
+import { absoluteAssetUrl, createMobileRide, deleteMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivity, getRideDriverLocation, getRideAvailability, getRides, getRidePlaceSuggestions, recentRideActivity, recordPublicStopSelection, ridePlaceSearch, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, reverseGeocodeRideLocation, RideDispatchAction, rideMapUrl, RidePlaceSuggestion, submitRideDriverManualVerification, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
 import { appAssets } from "../assets";
 import { HousingCard } from "../components/HousingCard";
 import { DateTimeField } from "../components/DateTimeField";
@@ -750,6 +753,16 @@ export function HousingScreen({
   const [ridePlannerStage, setRidePlannerStage] = useState<"plan" | "choices">("plan");
   const [rideFocusedField, setRideFocusedField] = useState<"origin" | "destination">("destination");
   const [rideLocalSuggestions, setRideLocalSuggestions] = useState<RidePlaceSuggestion[]>([]);
+  const memberId = Number(data?.user?.id || 0);
+  const personal = usePersonalStops(memberId, ridePlannerOpen);
+  const [showAllStops, setShowAllStops] = useState(false);
+  useEffect(() => setShowAllStops(false), [ridePlannerOpen, rideFocusedField, memberId]);
+  const rideSelections = useMemo(createRideSelections, [ridePlannerOpen, data?.user?.id]);
+  const selectionContext = JSON.stringify([data?.location.city, discoveryLocation,
+    rideFocusedField === "destination" ? [rideForm.originLat, rideForm.originLng] : null]);
+  const extraSearch = useRef<(() => void) | null>(null);
+  const [extraState, setExtraState] = useState<"hidden" | "ready" | "loading" | "empty" | "error" | "found">("hidden");
+  const [extraPlace, setExtraPlace] = useState<RidePlaceSuggestion | null>(null);
   const [rideLocalSuggestionsBusy, setRideLocalSuggestionsBusy] = useState(false);
   const [rideEditorLoading, setRideEditorLoading] = useState(false);
   const [ridePopularPlaces, setRidePopularPlaces] = useState<RidePlaceSuggestion[]>([]);
@@ -1442,6 +1455,9 @@ export function HousingScreen({
 
   useEffect(() => {
     let cancelled = false;
+    setExtraState("hidden");
+    setExtraPlace(null);
+    extraSearch.current = null;
     if (!ridePlannerOpen || ridePlannerStage !== "plan") {
       setRideLocalSuggestions([]);
       setRideLocalSuggestionsBusy(false);
@@ -1453,20 +1469,45 @@ export function HousingScreen({
       setRideLocalSuggestionsBusy(false);
       return;
     }
+    const recent = rideSelections.find(rideFocusedField, query, selectionContext);
+    if (recent) {
+      setExtraPlace({ ...recent, label: query, main: query, secondary: "", distanceMiles: null, source: "previous-selection" });
+    }
+    setRideLocalSuggestions([]);
+    setRideLocalSuggestionsBusy(true);
     const timer = setTimeout(() => {
-      setRideLocalSuggestionsBusy(true);
       const cityBias = rideForm.city || data?.location.city || discoveryLocation || "";
       // FairFares' local catalogue is checked first; Geoapify fills gaps such
       // as a city that has not appeared in a FairFares post yet.
-      void getRidePlaceSuggestions(cityBias, query, Boolean(cityBias))
-        .then((places) => {
-          if (!cancelled) setRideLocalSuggestions(places.filter((place) => place.source !== "google"));
+      void ridePlaceSearch(cityBias, query, Boolean(cityBias))
+        .then(({ suggestions, moreAvailable, popularStop }) => {
+          if (cancelled) return;
+          const places = suggestions.filter(place => place.source !== "google");
+          setRideLocalSuggestions(places);
+          if (!recent && popularStop && !places.some(p => p.lat === popularStop.lat && p.lng === popularStop.lng)) {
+            setExtraPlace(popularStop);
+          }
+          if (!moreAvailable) return;
+          setExtraState("ready");
+          extraSearch.current = () => {
+            extraSearch.current = null;
+            setExtraState("loading");
+            void ridePlaceSearch(cityBias, query, false, false, false, true)
+              .then(({ suggestions: matches }) => {
+                if (cancelled) return;
+                const match = matches.find(item => item.source === "google-place-search"
+                  && !places.slice(0, 5).some(place => place.lat === item.lat && place.lng === item.lng));
+                setExtraPlace(match ?? null);
+                setExtraState(match ? "found" : "empty");
+              })
+              .catch(() => { if (!cancelled) setExtraState("error"); });
+          };
         })
         .catch(() => { if (!cancelled) setRideLocalSuggestions([]); })
         .finally(() => { if (!cancelled) setRideLocalSuggestionsBusy(false); });
-    }, 320);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [data?.location.city, discoveryLocation, rideFocusedField, rideForm.city, rideForm.destination, rideForm.origin, ridePlannerOpen, ridePlannerStage]);
+    }, 500);
+    return () => { cancelled = true; extraSearch.current = null; clearTimeout(timer); };
+  }, [rideSelections, selectionContext, data?.location.city, discoveryLocation, rideFocusedField, rideForm.city, rideForm.destination, rideForm.origin, ridePlannerOpen, ridePlannerStage]);
 
   useEffect(() => {
     // Popular cities belong to the user's current country. Housing and ride
@@ -1834,6 +1875,19 @@ export function HousingScreen({
     const selectedField = rideFocusedField;
     if (selectedField === "origin") cancelPickupDetection();
     const hasCoordinates = hasRideCoordinates(place.lat, place.lng);
+    if (place.source === "previous-selection" && !rideSelections.find(selectedField, rideForm[selectedField], selectionContext)) {
+      setExtraPlace(null);
+      return;
+    }
+    const stop = personalStop(place, rideForm[selectedField]);
+    if (stop && place.source !== "personal") personal.change(stop, "use");
+    if (place.source === "google-place-search" && hasCoordinates) {
+      // A failed selection signal must never block pickup or destination selection.
+      if (place.selectionToken) void recordPublicStopSelection(place.selectionToken).catch(() => undefined);
+      rideSelections.remember(selectedField, rideForm[selectedField], selectionContext, place.lat, place.lng);
+    } else if (place.source !== "previous-selection") {
+      rideSelections.forget(selectedField);
+    }
     selectedRideSuggestionRef.current = place.label;
     selectedRideLabelsRef.current[selectedField] = place.label;
     rideSuggestionSelectionGuardRef.current = {
@@ -1845,7 +1899,9 @@ export function HousingScreen({
     setRideForm((current) => ({
       ...current,
       [selectedField]: place.label,
-      privatePoints: (current.privatePoints ?? 0) & (selectedField === "origin" ? 2 : 1),
+      privatePoints: privateStop(place)
+        ? (current.privatePoints ?? 0) | (selectedField === "origin" ? 1 : 2)
+        : (current.privatePoints ?? 0) & (selectedField === "origin" ? 2 : 1),
       ...(selectedField === "origin"
         ? { city: place.label, originLat: hasCoordinates ? place.lat : null, originLng: hasCoordinates ? place.lng : null }
         : { destinationLat: hasCoordinates ? place.lat : null, destinationLng: hasCoordinates ? place.lng : null })
@@ -1854,6 +1910,36 @@ export function HousingScreen({
       setRideFocusedField("destination");
       requestAnimationFrame(() => rideDestinationInputRef.current?.focus());
     }
+  }
+
+  function choosePersonalStop(row: PersonalStop) {
+    setShowAllStops(false);
+    if (row.lat == null || row.lng == null) {
+      rideSuggestionSelectionGuardRef.current = null;
+      handleRideLocationTextChange(rideFocusedField, row.label);
+      return;
+    }
+    personal.change(row, "use");
+    chooseLocalRidePlace({ label: row.label, main: row.label, secondary: "", distanceMiles: null,
+      lat: row.lat, lng: row.lng, privatePoint: row.privatePoint, source: "personal" });
+  }
+
+  function toggleFavorite(row: PersonalStop) {
+    if (row.favorite) return personal.change(row, "unstar");
+    const favorites = personal.rows.filter(stop => stop.favorite);
+    function save(kind: "star" | "home" | "work") {
+      if (favorites.length >= favoriteLimit && (kind === "star" || !favorites.some(item => item.favorite === kind))) {
+        Alert.alert(t("stopFull"));
+        return;
+      }
+      personal.change(row, kind);
+    }
+    Alert.alert(t("stopStar"), row.label, [
+      { text: t("stopHome"), onPress: () => save("home") },
+      { text: t("stopWork"), onPress: () => save("work") },
+      { text: t("stopFavorite"), onPress: () => save("star") },
+      ...(Platform.OS === "ios" ? [{ text: t("cancel"), style: "cancel" as const }] : [])
+    ], { cancelable: true });
   }
 
   function handleRideLocationTextChange(field: "origin" | "destination", text: string) {
@@ -2115,18 +2201,13 @@ export function HousingScreen({
       let destinationPoint: RidePlaceSuggestion | undefined = selectedDestination;
       if (!destinationAlreadyPicked) {
         const broadDestination = looksLikeBroadRideCityQuery(effectiveDestination);
-        let destinationMatches = await getRidePlaceSuggestions(
+        const destinationMatches = await getRidePlaceSuggestions(
           broadDestination ? "" : routeCity,
           effectiveDestination,
           false,
           false,
           true
         );
-        if (!destinationMatches.length && broadDestination) {
-          destinationMatches = await getRidePlaceSuggestions(routeCity, effectiveDestination, false, false, true);
-        } else if (!destinationMatches.length) {
-          destinationMatches = await getRidePlaceSuggestions("", effectiveDestination, false, false, true);
-        }
         destinationPoint = await resolvePlace(effectiveDestination, destinationMatches, "Confirm destination");
         if (!destinationPoint) return;
         if (destinationPoint?.label && selectedRideLabelsRef.current.destination !== effectiveDestination) {
@@ -3563,12 +3644,12 @@ export function HousingScreen({
     setRideForm((current) => {
       const next = { ...current, [key]: value };
       if (key === "origin") {
-        next.privatePoints = (current.privatePoints ?? 0) & 2;
+        next.privatePoints = (current.privatePoints ?? 0) | 1;
         next.originLat = null;
         next.originLng = null;
       }
       if (key === "destination") {
-        next.privatePoints = (current.privatePoints ?? 0) & 1;
+        next.privatePoints = (current.privatePoints ?? 0) | 2;
         next.destinationLat = null;
         next.destinationLng = null;
       }
@@ -3635,6 +3716,9 @@ export function HousingScreen({
       && currentRideLocation?.coords.latitude === rideForm.originLat
       && currentRideLocation?.coords.longitude === rideForm.originLng ? currentRideLocation?.detail : "";
     const activeRideInput = rideFocusedField === "origin" ? rideForm.origin : rideForm.destination;
+    const matchingStops = rankedStops(personal.rows, rideActivityRows.length ? rideActivityRows : recentRideActivity(),
+      memberId, activeRideInput).filter(({ row }) => !(extraPlace?.source === "previous-selection" && row.lat == null));
+    const visibleStops = matchingStops.slice(0, showAllStops ? undefined : 3);
     const showingRideLocalSuggestions = rideLocalSuggestionsBusy
       || (activeRideInput.trim().length >= 3 && activeRideInput.trim() !== selectedRideSuggestionRef.current);
     const driverOffers = rideRows.filter((ride) => ride.role === "DRIVER");
@@ -3877,12 +3961,68 @@ export function HousingScreen({
                 </TouchableOpacity>
               </View> : null}
 
+              {(!listingRide || showingListingRoutePage) && personal.failed ? <Text style={styles.rideSuggestionHelp}>{t("stopStorageError")}</Text> : null}
+              {(!listingRide || showingListingRoutePage) && visibleStops.length > 0 ? (
+                <View style={styles.rideSuggestionList}>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                    <Text style={styles.rideSuggestionHelp}>{t("myRideStops")}</Text>
+                    {matchingStops.length > 3 ? <TouchableOpacity onPress={() => setShowAllStops(!showAllStops)} accessibilityRole="button">
+                      <Text style={[styles.rideSuggestionHelp, { color: theme.colors.brand }]}>{t(showAllStops ? "stopLess" : "stopShowAll")}</Text>
+                    </TouchableOpacity> : null}
+                  </View>
+                  {visibleStops.map(({ row, completed }) => (
+                    <View key={stopKey(row)} style={styles.rideSuggestionRow}>
+                      <TouchableOpacity accessibilityRole="button" style={styles.rideSuggestionCopy} onPress={() => choosePersonalStop(row)}>
+                        <Text style={styles.rideSuggestionTitle} numberOfLines={2}>{row.label}</Text>
+                        <Text style={styles.rideSuggestionMeta}>{row.favorite === "home" ? t("stopHome") : row.favorite === "work" ? t("stopWork") : row.favorite ? t("stopFavorite") : completed >= 2 ? t("stopFrequent") : t("stopRecent")}{row.lat == null ? " · " + t("stopSearchAgain") : ""}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={styles.personalStopAction} accessibilityRole="button" accessibilityLabel={t(row.favorite ? "stopUnstar" : "stopStar")} onPress={() => toggleFavorite(row)}>
+                        <Text style={{ color: theme.colors.brand, fontSize: 25 }}>{row.favorite ? "★" : "☆"}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={styles.personalStopAction} accessibilityRole="button" accessibilityLabel={t("stopRemove")} onPress={() => personal.change(row, "remove")}>
+                        <Text style={{ color: theme.colors.text, fontSize: 22 }}>×</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                  {visibleStops.some(({ row }) => row.osm) ? <Text accessibilityRole="link" style={styles.rideSuggestionHelp}
+                    onPress={() => void Linking.openURL("https://www.openstreetmap.org/copyright")}>© OpenStreetMap contributors</Text> : null}
+                </View>
+              ) : null}
+
               {showingRideLocalSuggestions ? (
                 <View style={styles.rideSuggestionList}>
-                  <Text style={styles.rideSuggestionHelp}>{t("fairFaresSuggestions")}</Text>
+                  {extraState === "ready" ? (
+                    <TouchableOpacity accessibilityRole="button" style={styles.rideSuggestionRow} onPress={() => extraSearch.current?.()}>
+                      <Text style={[styles.rideSuggestionTitle, { color: theme.colors.brand }]}>{t("searchMorePlaces")}</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {extraState === "loading" ? <ActivityIndicator accessibilityRole="progressbar" color={theme.colors.brand} /> : null}
+                  {extraState === "empty" || extraState === "error" ? (
+                    <Text accessibilityLiveRegion="polite" style={styles.rideSuggestionHelp}>{t(extraState === "empty" ? "noExtraPlaces" : "extraPlacesError")}</Text>
+                  ) : null}
+                  {extraPlace?.source === "popular-google-stop" && extraState !== "loading" ? (
+                    <TouchableOpacity accessibilityRole="link" onPress={() => void Linking.openURL(
+                      `https://www.google.com/maps/search/?api=1&query=${extraPlace.lat}%2C${extraPlace.lng}`
+                    )}>
+                      <Text style={[styles.rideSuggestionHelp, { color: theme.colors.brand }]}>{t("popularGoogleStop")} ↗</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  {extraPlace && extraState !== "loading" ? (
+                    <TouchableOpacity accessibilityRole="button" style={styles.rideSuggestionRow} onPress={() => chooseLocalRidePlace(extraPlace)}>
+                      <View style={styles.rideSuggestionCopy}>
+                        {extraPlace.source === "previous-selection" ? <Text style={styles.rideSuggestionHelp}>{t("previousStop")}</Text> : null}
+                        <Text style={styles.rideSuggestionTitle}>{extraPlace.label}</Text>
+                        <Text style={{ fontSize: 14, color: theme.colors.text }}>Google Maps</Text>
+                      </View>
+                    </TouchableOpacity>
+                  ) : null}
+                  {rideLocalSuggestions.length ? <Text style={styles.rideSuggestionHelp}>{t("fairFaresSuggestions")}</Text> : null}
                   {rideLocalSuggestionsBusy ? <View style={styles.rideSuggestionLoading} accessibilityRole="progressbar"><ActivityIndicator size="small" color={theme.colors.brand} /><Text style={styles.rideSuggestionHelp}>{t("findingPlaces")}</Text></View> : null}
-                  {!rideLocalSuggestionsBusy && !rideLocalSuggestions.length ? (
+                  {!extraPlace && !rideLocalSuggestionsBusy && !rideLocalSuggestions.length && (extraState === "ready" || extraState === "hidden") ? (
                     <Text style={styles.rideSuggestionHelp}>{t("noMatchingPlace")}</Text>
+                  ) : null}
+                  {rideLocalSuggestions[0]?.lowConfidence ? (
+                    <Text style={styles.rideSuggestionHelp}>{t("checkPlaceCity")}</Text>
                   ) : null}
                   {rideLocalSuggestions.slice(0, 5).map((place) => (
                     <TouchableOpacity key={`${place.label}-${place.source}`} style={styles.rideSuggestionRow} onPress={() => chooseLocalRidePlace(place)}>
@@ -3896,6 +4036,12 @@ export function HousingScreen({
                       </View>
                     </TouchableOpacity>
                   ))}
+                  {rideLocalSuggestions.slice(0, 5).some(place => place.source === "public-stop") ? (
+                    <Text accessibilityRole="link" style={styles.rideSuggestionHelp}
+                      onPress={() => void Linking.openURL("https://www.openstreetmap.org/copyright")}>
+                      © OpenStreetMap contributors
+                    </Text>
+                  ) : null}
                 </View>
               ) : null}
 
@@ -6494,6 +6640,7 @@ const styles = StyleSheet.create({
   rideCurrentLocationPrimaryTitle: { color: "#f7f7f8", fontSize: 16, fontWeight: "900" },
   rideCurrentLocationPrimaryMeta: { color: "#9da1a8", fontSize: 13, marginTop: 2 },
   rideSuggestionList: { borderTopWidth: 1, borderTopColor: "rgba(255,255,255,0.16)" },
+  personalStopAction: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   rideSuggestionHelp: { color: "#9da1a8", fontSize: 14, paddingVertical: 12, fontWeight: "800" },
   rideSuggestionRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: "rgba(255,255,255,0.08)" },
   rideSuggestionDistance: { width: 56, alignItems: "center" },

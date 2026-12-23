@@ -1,0 +1,18 @@
+[
+  {
+    "name": "Kamareddy Bus Station",
+    "area": "Kamareddy, Telangana, India",
+    "lat": 18.3263514,
+    "lng": 78.3300213,
+    "source": "https://www.openstreetmap.org/node/11697858845",
+    "aliases": ["Kamareddy Bus Stand", "Kamareddy Bustand", "Bustand Kamareddy", "Bus Stand Kamareddy", "Bus Station Kamareddy", "Bus Stand Kamaredy", "Bustand Kamaredy", "TGSRTC Kamareddy Bus Station", "కామారెడ్డి బస్టాండ్"]
+  },
+  {
+    "name": "Jubilee Bus Station (JBS)",
+    "area": "Secunderabad, Telangana, India",
+    "lat": 17.4477753,
+    "lng": 78.4982500,
+    "source": "https://www.openstreetmap.org/node/13707490024",
+    "aliases": ["Jubilee Bus Station", "JBS Bus Station", "JBS Bus Stand", "JBS Bustand", "Jubilee Bus Stand", "JBS Secunderabad Bus Station", "జూబ్లీ బస్ స్టేషన్", "జేబీఎస్ బస్టాండ్"]
+  }
+]

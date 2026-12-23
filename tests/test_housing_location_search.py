@@ -4,77 +4,266 @@ import unittest
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import app
 
 
 class HousingLocationSearchTest(unittest.TestCase):
-    def test_ride_jbs_cross_city_and_cache(self):
+    def test_only_selected_public_places_count(self):
+        handler = Mock()
+        handler.client_ip.return_value = "127.0.0.1"
+        handler.current_user.return_value = {"id": self.user_id, "is_verified": 1}
+        query = urllib.parse.urlparse("/api/mobile/ride-places?city=Kamareddy&q=priyatakies&more=1")
+        place = {"id": "public_cinema", "formattedAddress": "Cinema, Test Town",
+                 "location": {"latitude": 18.3, "longitude": 78.3}}
+        with patch.object(app, "google_ride_places_enabled", return_value=True), patch.object(
+                app, "reserve_ride_text_search", return_value=True), patch.object(
+                app, "api_rate_limit_retry_after", return_value=0), patch.dict(
+                os.environ, GOOGLE_PLACES_API_KEY="test"), patch.object(
+                app, "google_api_post_json", return_value={"places": [place]}) as remote:
+            for kind in ("street_address", "premise", "apartment_complex", None):
+                place["primaryType"] = kind
+                app.FairFaresHandler.api_mobile_ride_places(handler, query)
+                self.assertNotIn("selectionToken", handler.send_json.call_args.args[0]["suggestions"][0])
+            place["primaryType"] = "movie_theater"
+            app.FairFaresHandler.api_mobile_ride_places(handler, query)
+            token = handler.send_json.call_args.args[0]["suggestions"][0]["selectionToken"]
+            with app.db() as con:
+                self.assertEqual(con.execute("SELECT COUNT(*) FROM public_stop_votes").fetchone()[0], 0)
+            handler.read_json_body.return_value = {"selectionToken": token}
+            app.FairFaresHandler.api_mobile_stop_selection(handler)
+            self.assertTrue(handler.send_json.call_args.args[0]["ok"])
+            handler.current_user.return_value = None
+            app.FairFaresHandler.api_mobile_stop_selection(handler)
+            self.assertEqual(handler.send_json.call_args.args[1], 403)
+            self.assertEqual(remote.call_count, 5)
+            with app.db() as con:
+                vote = con.execute("SELECT * FROM public_stop_votes").fetchone()
+                self.assertEqual(set(vote.keys()), {"place_id", "voter", "selected_at"})
+                self.assertNotIn("public_cinema", vote["place_id"])
+
+    @patch.object(app, "google_ride_places_enabled", return_value=True)
+    def test_public_stop_automatic_reuse(self, enabled):
+        import time
+        city, query = "Kamareddy", "PriyaTalkies"
+        key = app.stop_search_key(city, query)
+        def token(user, pid="Cinema", offset=900, scope=key):
+            return app.stop_selection_token(pid, user, int(time.time())+offset, scope, 18.32, 78.34)
+        self.assertFalse(app.record_stop_selection(token(1), 2))
+        self.assertFalse(app.record_stop_selection(token(1).replace("Cinema", "Other"), 1))
+        self.assertFalse(app.record_stop_selection(token(1, offset=-1), 1))
+        for user in (1,1,1,2):
+            self.assertTrue(app.record_stop_selection(token(user), user))
+        self.assertIsNone(app.automatic_stop(city, query))
+        self.assertTrue(app.record_stop_selection(token(3), 3))
+        result = app.automatic_stop("kamareddy", "priyatalkies")
+        self.assertEqual(result["lat"], 18.32)
+        self.assertEqual(result["label"], "priyatalkies")
+        self.assertIsNone(app.automatic_stop("Delhi", query))
+        self.assertIsNone(app.automatic_stop(city, "Priya"))
+        self.assertFalse(app.stop_search_key(city, "123 Home Street"))
+        self.assertFalse(app.stop_search_key("", query))
+        other = app.stop_search_key(city, "Other Cinema")
+        app.record_stop_selection(token(4, scope=other), 4)
+        self.assertIsNone(app.automatic_stop(city, "Other Cinema"))
+        with patch.object(app.time, "time", return_value=time.time()+86401):
+            self.assertIsNotNone(app.automatic_stop(city, query))
+        app.record_stop_selection(token(4, "Different"), 4)
+        app.record_stop_selection(token(1), 1)
+        self.assertIsNone(app.automatic_stop(city, query))
+        with patch.object(app.time, "time", return_value=time.time()+86401):
+            self.assertIsNone(app.automatic_stop(city, query))
+
+    @patch.object(app, "google_ride_places_enabled", return_value=True)
+    def test_stop_restart_expiry_backup_and_refresh(self, enabled):
+        import time, io, json, sqlite3
+        city, query = "Kamareddy", "priyatakies"
+        now = int(time.time())
+        for user in (1, 2, 3):
+            token = app.stop_selection_token("testCinema", user, now + 900, app.stop_search_key(city, query), 18.32, 78.34)
+            self.assertTrue(app.record_stop_selection(token, user))
+        app.init_db()
+        self.assertEqual(app.automatic_stop(city, query)["lat"], 18.32)
+        with patch.object(app, "BACKUP_DIR", Path(self.temp_dir.name)/"backups"):
+            with sqlite3.connect(app.create_db_backup("test")) as backup:
+                self.assertEqual(backup.execute("SELECT count(*) FROM popular_stop_cache").fetchone()[0], 0)
+                self.assertEqual(backup.execute("SELECT google_id FROM popular_stop_ids").fetchone()[0], "testCinema")
+        payload = {"id":"testCinema", "primaryType":"movie_theater", "formattedAddress":"Cinema, Town",
+                   "location":{"latitude":18.33,"longitude":78.35}}
+        with patch.object(app.time, "time", return_value=now+30*86400), patch.object(
+                app.urllib.request, "urlopen", return_value=io.BytesIO(json.dumps(payload).encode())) as remote, patch.object(
+                app, "reserve_ride_text_search", return_value=True) as budget:
+            self.assertIsNone(app.automatic_stop(city, query))
+            app.expire_stop_points()
+            remote.assert_not_called()
+            with app.db() as con:
+                self.assertEqual(con.execute("SELECT COUNT(*) FROM popular_stop_cache").fetchone()[0], 0)
+                con.execute("DELETE FROM public_stop_votes")
+            self.assertEqual(app.ride_extra_place(city, query)[0]["lat"], 18.33)
+            self.assertEqual(app.automatic_stop(city, query)["lat"], 18.33)
+            self.assertTrue(remote.call_args.args[0].full_url.endswith("/places/testCinema"))
+            remote.assert_called_once()
+            budget.assert_called_once()
+
+    @patch.object(app, "google_ride_places_enabled", return_value=True)
+    def test_stop_refresh_failure_and_concurrency(self, enabled):
+        import time
+        key = app.stop_search_key("Town", "Cinema") + ":test"
+        with app.db() as con:
+            con.execute("INSERT INTO popular_stop_ids(match_key,google_id) VALUES (?, 'Cinema')", (key,))
+        with patch.object(app, "reserve_ride_text_search", return_value=True) as budget, patch.object(
+                app.urllib.request, "urlopen", side_effect=TimeoutError()) as remote, patch.object(
+                app, "google_ride_place_text_search") as fallback:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertFalse(any(pool.map(lambda _: app.ride_extra_place("Town", "Cinema"), range(6))))
+            budget.assert_called_once()
+            remote.assert_called_once()
+            fallback.assert_not_called()
+            self.assertIsNone(app.automatic_stop("Town", "Cinema"))
+            with patch.object(app.time, "time", return_value=time.time()+65):
+                budget.return_value = False
+                self.assertFalse(app.ride_extra_place("Town", "Cinema"))
+                remote.assert_called_once()
+                fallback.assert_not_called()
+
+    def test_private_address_not_in_public_ride_labels_or_suggestions(self):
+        address = "5-8-330/3 Sriram Nagar Colony, Kamareddy"
+        with app.db() as con:
+            con.execute("""INSERT INTO ride_posts
+                (public_id,user_id,title,origin_label,city_label,origin_lat,origin_lng,
+                 destination_label,destination_lat,destination_lng)
+                VALUES ('private-ride', ?, ?, ?, ?, 18.326, 78.334, 'JBS', 17.44, 78.49)""",
+                (self.user_id, "Ride from " + address, address, address))
+            row = con.execute("SELECT * FROM ride_posts WHERE public_id='private-ride'").fetchone()
+        self.assertEqual(app.ride_active_route_places("Sriram Nagar"), [])
+        with patch.object(app, "public_ride_area", return_value="Kamareddy"):
+            public = app.mobile_ride_payload(row, allow_google_routes=False)
+            self.assertEqual(public["privatePoints"], 1)
+            self.assertNotIn("Sriram Nagar", str(public))
+            self.assertEqual(public["originLat"], 18.33)
+            self.assertEqual(public["destination"], "JBS")
+            confirmed = app.mobile_ride_payload(row, allow_google_routes=False, share_points=True)
+            self.assertEqual(confirmed["origin"], address)
+            self.assertEqual(confirmed["originLat"], 18.326)
+
+    def test_active_suggestions_exclude_each_private_endpoint(self):
+        with app.db() as con:
+            for mask in range(4):
+                con.execute("""INSERT INTO ride_posts
+                    (public_id,user_id,origin_label,origin_lat,origin_lng,
+                     destination_label,destination_lat,destination_lng,private_points)
+                    VALUES (?, ?, ?, 18.3, 78.3, ?, 17.4, 78.4, ?)""",
+                    (f"route{mask}", self.user_id, f"Testhub pickup {mask}", f"Testhub drop {mask}", mask))
+        labels = {p["label"] for p in app.ride_active_route_places("Testhub")}
+        self.assertEqual(labels, {"Testhub pickup 0", "Testhub drop 0", "Testhub pickup 2", "Testhub drop 1"})
+
+    def test_ride_exact_landmark_saves_request_but_prefix_does_not(self):
+        with patch.object(app, "geoapify_place_autocomplete", return_value=[]) as geo:
+            result = app.ride_place_suggestions("Denver, CO", "16th Street Mall")
+            self.assertEqual(result[0]["main"], "16th Street Mall")
+            geo.assert_not_called()
+            app.ride_place_suggestions("Denver, CO", "16th Street Ma")
+            geo.assert_called_once()
+
+    def test_public_stop_reuse_and_submission_skip_providers(self):
+        with patch.object(app, "geoapify_place_autocomplete") as geo, patch.object(
+                app, "google_ride_place_text_search") as google:
+            for query, expected in [
+                    ("bustand kamareddy", "Kamareddy Bus Station"),
+                    ("busstand kamaredy", "Kamareddy Bus Station"),
+                    ("Bus Stand, Kamareddy", "Kamareddy Bus Station"),
+                    ("కామారెడ్డి బస్టాండ్", "Kamareddy Bus Station"),
+                    ("jbs busstation", "Jubilee Bus Station (JBS)"),
+                    ("జేబీఎస్ బస్టాండ్", "Jubilee Bus Station (JBS)")]:
+                first = app.ride_place_suggestions("", query)
+                self.assertEqual(first[0]["main"], expected)
+                self.assertEqual(first[0]["source"], "public-stop")
+                self.assertEqual(first, app.ride_place_suggestions("Delhi", query))
+                self.assertEqual(first, app.ride_place_suggestions("", first[0]["label"], resolve_exact=True))
+                self.assertEqual(first, app.ride_place_suggestions("", query, resolve_exact=True))
+            geo.assert_not_called()
+            google.assert_not_called()
+
+    def test_public_stop_prefix_keeps_alternatives(self):
+        metro = {"label": "JBS Metro", "source": "geoapify-autocomplete"}
+        with patch.object(app, "geoapify_place_autocomplete", return_value=[metro]) as geo:
+            result = app.ride_place_suggestions("", "JBS", limit=2)
+            self.assertEqual([r["source"] for r in result], ["geoapify-autocomplete", "public-stop"])
+            geo.assert_called_once()
+            self.assertFalse(app.public_ride_stops("JBS Metro", 2)[0])
+            self.assertFalse(app.public_ride_stops("Kamareddy Bus Station Road", 2)[0])
+
+    @patch.object(app, "public_ride_stops", return_value=([], False))
+    def test_ride_weak_result_not_persisted(self, _catalogue):
         with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
                 app, "location_geo_client") as client:
-            api = client.return_value
-            api.return_value = {"results": [dict(result_type="station", city="Secunderabad",
-                formatted="Jubilee Bus Station, Secunderabad, Telangana, India",
-                country_code="in", state="Telangana", lat=17.448, lon=78.498)]}
-            for term in ("jbs busstation", "JBS", "JBS Bus Stand"):
-                places = app.ride_place_suggestions("Hyderabad, TS, IN", term)
-                self.assertEqual(places[0]["main"], "Jubilee Bus Station")
-                app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
-            api.assert_called_once()
-            self.assertIn("Jubilee+Bus+Station", api.call_args.args[0])
+            client.return_value.return_value = {"results": [dict(result_type="station",
+                city="Lingampet", formatted="Lingampet Stop, Lingampet, TG, India",
+                rank={"confidence": 0.31}, country_code="in", lat=18.32, lon=78.34)]}
+            result = app.ride_place_suggestions("Kamareddy, TS, IN", "busstand kamaredy")
+            self.assertTrue(result[0]["lowConfidence"])
+            self.assertFalse(app.cached_geo_location_suggestions("Lingampet Stop"))
 
-    def test_ride_colony_city_priority_and_reuse(self):
-        city = "Kamareddy, TS, IN"
-        def place(name, parent):
-            return dict(result_type="suburb", city=parent, country_code="in",
-                        state="Telangana", formatted=f"{name}, {parent}, TG, India",
-                        lat=18.32, lon=78.34)
-        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
-                app, "location_geo_client") as client:
-            api = client.return_value
-            api.return_value = {"results": [place("NGOs Colony", "Bengaluru"),
-                place("Oddera Colony", "Kamareddy"), place("NGO Colony", "Kamareddy")]}
-            result = app.ride_place_suggestions(city, "NGOs Colony")
-            self.assertEqual([p["main"] for p in result], ["NGO Colony", "NGOs Colony"])
-            self.assertIn("Kamareddy", result[0]["label"])
-            app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
-            again = app.ride_place_suggestions(city, "NGO Colony, Kamareddy")
-            self.assertEqual(again[0]["source"], "geoapify-cache")
-            api.assert_called_once()
+    def test_extra_search_only_on_explicit_request(self):
+        point = {"label": "Bus Stand, Kamareddy", "lat": 18.32, "lng": 78.34}
+        with patch.object(app, "google_ride_place_text_search", return_value=point) as lookup:
+            self.assertEqual(app.ride_extra_place("", " ab "), [])
+            self.assertFalse(app.ride_place_suggestions("", "Unlisted Stop 891", resolve_exact=True, local_only=True))
+            lookup.assert_not_called()
+            result = app.ride_extra_place("", "bustand kamareddy")
+            lookup.assert_called_once_with("", "bustand kamareddy", use_city_bias=False)
+            self.assertEqual(result[0]["secondary"], "Kamareddy")
+            self.assertEqual(result[0]["lat"], point["lat"])
+            lookup.return_value = {}
+            self.assertEqual(app.ride_extra_place("", "missing"), [])
 
-    def test_ride_local_miss_rejects_wrong_labels_and_caches_miss(self):
-        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
-                app, "location_geo_client") as client:
-            api = client.return_value
-            api.return_value = {"results": [
-                dict(result_type="suburb", formatted="NGOs Colony, Bengaluru, KA, India",
-                     lat=13.01, lon=77.53),
-                dict(result_type="suburb", formatted="Oddera Colony, Kamareddy, TG, India",
-                     city="Kamareddy", lat=18.32, lon=78.34)]}
-            for query in ("NGOs Colony, Kamareddy", "NGO Colony, Kamareddy"):
-                self.assertEqual(app.ride_place_suggestions("Kamareddy, TS, IN", query), [])
-            api.assert_called_once()
+    def test_ride_text_budget_is_atomic(self):
+        with patch.dict(os.environ, FAIRFARES_RIDE_TEXT_SEARCH_DAILY_CAP="2"):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertEqual(sum(pool.map(lambda _: app.reserve_ride_text_search(), range(8))), 2)
+        for cap in ("0", "-1", "invalid"):
+            with patch.dict(os.environ, FAIRFARES_RIDE_TEXT_SEARCH_DAILY_CAP=cap):
+                self.assertFalse(app.reserve_ride_text_search())
 
-    def test_ride_bus_stand_aliases_and_intercity(self):
+    def test_ride_text_budget_counts_failures_and_stops(self):
+        with patch.dict(os.environ, FAIRFARES_ENABLE_GOOGLE_LOCATION_FALLBACK="1",
+                        GOOGLE_PLACES_API_KEY="test", FAIRFARES_RIDE_TEXT_SEARCH_DAILY_CAP="1"), patch.object(
+                app, "google_api_post_json", return_value={"places": []}) as remote:
+            for _ in range(2):
+                self.assertFalse(app.google_ride_place_text_search("", "Example Stop"))
+            remote.assert_called_once()
+
+    @patch.object(app, "public_ride_stops", return_value=([], False))
+    def test_ride_direct_autocomplete_preserves_text_and_order(self, _catalogue):
         city = "Kamareddy, TS, IN"
         with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
                 app, "location_geo_client") as client:
             api = client.return_value
             api.return_value = {"results": [dict(result_type="station", city=c,
                 formatted=f"Patha Bus Stand, {c}, TG, India", state="Telangana",
-                country_code="in", lat=18.32, lon=78.34) for c in ("Lingampet","Kamareddy","Nizamabad")]}
-            for q in ("Kamareddy bustand", "busstand", "Bus Stand, Kamareddy"):
-                app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
-                result = app.ride_place_suggestions(city, q)
-                self.assertEqual([p["label"] for p in result], ["Patha Bus Stand, Kamareddy, TG, India"])
-            api.assert_called_once()
-            self.assertIn("bus+stand%2C+Kamareddy", api.call_args.args[0])
-            result = app.ride_place_suggestions(city, "Nizamabad bus stand")
-            self.assertEqual([p["label"] for p in result], ["Patha Bus Stand, Nizamabad, TG, India"])
-            self.assertEqual(api.call_count, 2)
+                country_code="in", lat=18.32, lon=78.34) for c in ("Lingampet", "Kamareddy", "Nizamabad")]}
+            for q in ("busstand kamaredy", "bustand kamareddy", "Kamareddy bustand",
+                      "JBS", "jbs busstation", "NGO Colony", "Bus Stand, Kamareddy"):
+                places = app.ride_place_suggestions(city, q)
+                params = urllib.parse.parse_qs(urllib.parse.urlsplit(api.call_args.args[0]).query)
+                self.assertEqual(params["text"], [q])
+                self.assertNotIn("filter", params)
+                self.assertNotIn("bias", params)
+                self.assertEqual([p["label"].split(", ")[1] for p in places],
+                                 ["Lingampet", "Kamareddy", "Nizamabad"])
+                self.assertEqual(app.ride_place_suggestions(city, q), places)
+            self.assertEqual(api.call_count, 7)
+
+    def test_ride_direct_miss_cached(self):
+        with patch.object(app, "geoapify_place_autocomplete", return_value=[]) as remote:
+            for _ in range(2):
+                self.assertEqual(app.ride_place_suggestions("Hyderabad, TS, IN", "Unknownville Station"), [])
+            remote.assert_called_once()
 
     def setUp(self):
+        app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
+        self.addCleanup(app.invalidate_mobile_search_cache, "ride-geoapify-autocomplete")
         self.temp_dir = tempfile.TemporaryDirectory()
         self.old_db_path = os.environ.get("FAIRFARES_DB_PATH")
         self.old_seed = os.environ.get("FAIRFARES_SEED_DEFAULTS")
