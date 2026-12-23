@@ -10,7 +10,21 @@ import app
 
 
 class HousingLocationSearchTest(unittest.TestCase):
-    def test_ride_colony_city_filter_and_reuse(self):
+    def test_ride_jbs_cross_city_and_cache(self):
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
+                app, "location_geo_client") as client:
+            api = client.return_value
+            api.return_value = {"results": [dict(result_type="station", city="Secunderabad",
+                formatted="Jubilee Bus Station, Secunderabad, Telangana, India",
+                country_code="in", state="Telangana", lat=17.448, lon=78.498)]}
+            for term in ("jbs busstation", "JBS", "JBS Bus Stand"):
+                places = app.ride_place_suggestions("Hyderabad, TS, IN", term)
+                self.assertEqual(places[0]["main"], "Jubilee Bus Station")
+                app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
+            api.assert_called_once()
+            self.assertIn("Jubilee+Bus+Station", api.call_args.args[0])
+
+    def test_ride_colony_city_priority_and_reuse(self):
         city = "Kamareddy, TS, IN"
         def place(name, parent):
             return dict(result_type="suburb", city=parent, country_code="in",
@@ -21,10 +35,9 @@ class HousingLocationSearchTest(unittest.TestCase):
             api = client.return_value
             api.return_value = {"results": [place("NGOs Colony", "Bengaluru"),
                 place("Oddera Colony", "Kamareddy"), place("NGO Colony", "Kamareddy")]}
-            with patch.object(app, "cached_geo_location_suggestions", return_value=[
-                    {"label": "NGOs Colony, Bengaluru, KA, India"}]):
-                result = app.ride_place_suggestions(city, "NGOs Colony")
-            self.assertEqual([p["main"] for p in result], ["NGO Colony"])
+            result = app.ride_place_suggestions(city, "NGOs Colony")
+            self.assertEqual([p["main"] for p in result], ["NGO Colony", "NGOs Colony"])
+            self.assertIn("Kamareddy", result[0]["label"])
             app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
             again = app.ride_place_suggestions(city, "NGO Colony, Kamareddy")
             self.assertEqual(again[0]["source"], "geoapify-cache")
@@ -39,7 +52,7 @@ class HousingLocationSearchTest(unittest.TestCase):
                      lat=13.01, lon=77.53),
                 dict(result_type="suburb", formatted="Oddera Colony, Kamareddy, TG, India",
                      city="Kamareddy", lat=18.32, lon=78.34)]}
-            for query in ("NGOs Colony", "NGO Colony, Kamareddy"):
+            for query in ("NGOs Colony, Kamareddy", "NGO Colony, Kamareddy"):
                 self.assertEqual(app.ride_place_suggestions("Kamareddy, TS, IN", query), [])
             api.assert_called_once()
 

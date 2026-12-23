@@ -19648,6 +19648,13 @@ def cached_geo_location_point(query: str, *, city="") -> dict[str, object]:
     }
 
 
+def ride_search_text(query):
+    """Normalize carpool stop names without changing housing or named cities."""
+    query = re.sub(r"\bbusstation\b", "bus station", query, flags=re.I)
+    match = re.fullmatch(r"j\.?\s*b\.?\s*s\.?(?:\s+bus\s*(?:station|stand|tand))?", query, re.I)
+    return "Jubilee Bus Station, Secunderabad" if match else query
+
+
 def ride_local_name(text):
     text = re.sub(r"\bbus\s*(?:stand|tand)\b", "bus stand", text, flags=re.I)
     return re.sub(r"\bn\.?\s*g\.?\s*o\.?(?:['’]?s)?\s+colony\b", "NGOs Colony", text, flags=re.I)
@@ -19697,6 +19704,8 @@ def ride_local_match(city, query, label, provider_city=""):
     actual = locality.key(ride_local_name(main))
     if requested != actual and not (requested == "busstand" and actual.endswith(requested)):
         return False
+    if not city:
+        return True
     if provider_city:
         return locality.key(provider_city) == locality.key(city)
     return any(locality.key(re.sub(r"\s*-?\s*\d{6}$", "", part.strip())) == locality.key(city)
@@ -19789,7 +19798,7 @@ def geoapify_place_autocomplete(city: str, query: str, limit: int = 8, *, local=
             continue
         if local and not ride_local_match(city, clean_query, str(item.get("formatted") or ""), item.get("city")):
             continue
-        if parent and (local or item.get("result_type") not in ("city", "town", "municipality", "village")):
+        if parent and local:
             actual_state = locality.region("city," + str(item.get("state") or item.get("state_code") or ""))
             actual_country = str(item.get("country_code") or "").upper()
             if (item.get("city") and locality.key(str(item["city"])) != parent
@@ -19822,6 +19831,9 @@ def geoapify_place_autocomplete(city: str, query: str, limit: int = 8, *, local=
         })
         if len(places) >= max(1, min(int(limit or 8), 8)):
             break
+    # Preserve provider relevance within each group, including nearby towns.
+    if parent:
+        places.sort(key=lambda p: locality.key(str(p["_geoapify_raw"].get("city") or "")) != parent)
     save_geo_location_cache(places)
     # Raw provider metadata is deliberately server-only.
     for place in places:
@@ -22321,6 +22333,8 @@ def ride_active_route_places(query: str, limit: int = 10) -> list[dict[str, obje
 def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_city_bias: bool = True, cities_only: bool = False, resolve_exact: bool = False) -> list[dict[str, object]]:
     city = normalize_accommodation_place_label(city)
     query = normalize_accommodation_place_label(query)
+    if not cities_only:
+        query = ride_search_text(query)
     city_point = ride_point(city, allow_refresh=False)
     scope_city = city if use_city_bias else ""
     selected_country = inferred_location_country(city) if cities_only and city else ""
@@ -22414,12 +22428,20 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
             return
         labels.append((clean, source))
 
-    local = False
+    local = named_area = False
     if query and scope_city and not cities_only:
-        scope_city, query, local = ride_local_query(scope_city, query)
+        original = query
+        scope_city, query, named_area = ride_local_query(scope_city, query)
+        # Only constrain a named stop when the user supplied the city.
+        # A device/feed city should bias autocomplete, never fence it in.
+        local = named_area and ("," in original or scope_city != city or
+                                ride_local_name(original).casefold() != query.casefold())
         if local and city != scope_city:
             city = scope_city
             city_point = ride_point(city, allow_refresh=False)
+    def matches_stop(label):
+        return not named_area or ride_local_match(scope_city if local else "", query, label)
+
     google_query = query
     if google_query and len(google_query) >= 2:
         query_country = inferred_location_country(query) or inferred_location_country(city)
@@ -22509,7 +22531,7 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
 
     suggestions: list[dict[str, object]] = []
     for label, source in labels:
-        if local and not ride_local_match(scope_city, query, label):
+        if not matches_stop(label):
             continue
         point = popular_points.get(label.lower())
         if point is None:
@@ -22549,8 +22571,7 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
     if not suggestions and google_query and len(google_query) >= 3 and not cities_only:
         verified = verified_housing_place(scope_city, google_query)
         suggestions = [verified] if verified else cached_geo_location_suggestions(google_query, limit=limit, city=scope_city)
-        if local:
-            suggestions = [p for p in suggestions if ride_local_match(scope_city, query, p["label"])]
+        suggestions = [p for p in suggestions if matches_stop(p["label"])]
         if not suggestions:
             cache_key = ("ride-geoapify-autocomplete", scope_city.casefold(), google_query.casefold(), int(limit or 10), local)
             try:
@@ -22561,7 +22582,12 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
             except Exception:
                 provider_places = []
             if isinstance(provider_places, list):
-                suggestions = provider_places
+                suggestions = [p for p in provider_places if matches_stop(p["label"])]
+            # When a fresh search is unavailable, still offer public matches
+            # outside the device city. Never widen a user-specified stop.
+            if not suggestions and scope_city and not local and "," not in google_query:
+                suggestions = [p for p in cached_geo_location_suggestions(google_query, limit=limit)
+                               if matches_stop(p["label"])]
     return suggestions
 
 
