@@ -45895,11 +45895,25 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     (provider, subject),
                 ).fetchone()
                 user = con.execute("SELECT * FROM users WHERE id = ?", (int(identity["user_id"]),)).fetchone() if identity else None
+                existing = find_user_by_email(con, email) if email and not user else None
+                candidate = user or existing
+                pending_google = (
+                    provider == "google" and candidate is not None
+                    and not int(row_value(candidate, "guest_account") or 0)
+                    and not int(row_value(candidate, "is_verified") or 0)
+                )
+                # A third-party mailbox can change owners after Google verified it.
+                if pending_google and not (
+                    email and email == normalize_email(row_value(candidate, "email"))
+                    and claims.get("email_verified") in {True, "true", "True", 1}
+                    and (email.endswith("@gmail.com") or str(claims.get("hd") or "").strip())
+                ):
+                    self.send_json({"ok": False, "error": "Verify your FairFares email first. Sign in with your email and password to receive a new link."}, 403)
+                    return
                 if not user:
                     if not email:
                         self.send_json({"ok": False, "error": "Share your email with the identity provider to create the account."}, 400)
                         return
-                    existing = find_user_by_email(con, email)
                     if existing:
                         user_id = int(existing["id"])
                         if int(row_value(existing, "guest_account") or 0):
@@ -45947,6 +45961,16 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 if self.blocked_by_abuse_fingerprint(con, user=user, provider=provider, provider_subject=subject):
                     self.send_abuse_blocked()
                     return
+                if pending_google:
+                    # The password chosen before mailbox ownership was established
+                    # must never become an alternate way into the activated account.
+                    con.execute(
+                        """UPDATE users SET is_verified = 1, verified_at = CURRENT_TIMESTAMP,
+                                  password_hash = ?
+                           WHERE id = ? AND is_verified = 0 AND email = ?""",
+                        (hash_password(secrets.token_urlsafe(48)), user_id, candidate["email"]),
+                    )
+                    user = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
                 has_current_consent = bool(
                     row_value(user, "consented_at")
                     and row_value(user, "terms_version") == TERMS_VERSION
@@ -45984,6 +46008,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         "accountCreated": account_created,
                     })
                     return
+                # Older clients only open the continuation modal for phoneRequired.
+                consent_only = bool(payload.get("supportsConsentOnly") is True and canonical_e164_phone(row_value(user, "phone")))
                 continuation = secrets.token_urlsafe(32)
                 expires_at = (datetime.now(UTC) + timedelta(minutes=SOCIAL_AUTH_CONTINUATION_MINUTES)).strftime("%Y-%m-%d %H:%M:%S")
                 con.execute(
@@ -45992,7 +46018,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 )
             self.send_json({
                 "ok": True,
-                "phoneRequired": True,
+                "phoneRequired": not consent_only,
+                "consentOnly": consent_only,
                 "continuationToken": continuation,
                 "user": mobile_user_payload(user),
                 "accountCreated": account_created,
@@ -46010,7 +46037,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if not consented and not legacy_consent_grace:
             self.send_json({"ok": False, "error": "Agree to the Terms, Community Guidelines, and acknowledge the Privacy Policy to continue."}, 400)
             return
-        if not continuation or not phone:
+        keep_phone = payload.get("consentOnly") is True and consented
+        if not continuation or (not phone and not keep_phone):
             self.send_json({"ok": False, "error": "Choose a country code and enter a valid mobile number."}, 400)
             return
         token_hash = auth_token_hash(continuation)
@@ -46023,12 +46051,17 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 self.send_json({"ok": False, "error": "This sign-in expired. Start social sign-in again."}, 401)
                 return
             user_id = int(row["user_id"])
-            continuation_user = con.execute("SELECT suspended_at FROM users WHERE id = ?", (user_id,)).fetchone()
+            continuation_user = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             if continuation_user and row_value(continuation_user, "suspended_at"):
                 con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
                 self.send_json({"ok": False, "error": "This account has been suspended. Contact FairFares support if you believe this is a mistake."}, 403)
                 return
-            if self.blocked_by_abuse_fingerprint(con, user=con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone(), phone=phone):
+            if keep_phone:
+                phone = canonical_e164_phone(row_value(continuation_user, "phone"))
+                if not phone:
+                    self.send_json({"ok": False, "error": "A mobile number is required. Start sign-in again."}, 400)
+                    return
+            if self.blocked_by_abuse_fingerprint(con, user=continuation_user, phone=phone):
                 self.send_abuse_blocked()
                 return
             owner = find_other_user_by_phone(con, phone, user_id)
@@ -46041,7 +46074,14 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     "recoveryEmailHint": masked_email_hint(row_value(owner_user, "email")),
                 }, 409)
                 return
-            if consented:
+            if consented and phone == canonical_e164_phone(row_value(continuation_user, "phone")):
+                # Consent alone must preserve phone verification and privacy settings.
+                con.execute(
+                    """UPDATE users SET consented_at = ?, terms_version = ?, privacy_version = ?,
+                           community_guidelines_version = ? WHERE id = ?""",
+                    (consented_at, TERMS_VERSION, PRIVACY_VERSION, COMMUNITY_GUIDELINES_VERSION, user_id),
+                )
+            elif consented:
                 con.execute(
                     """UPDATE users
                        SET phone = ?, phone_verified_at = NULL, chat_phone_discoverable = 1,

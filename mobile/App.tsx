@@ -422,6 +422,7 @@ function FairFaresApp() {
   const [signupCallingCode, setSignupCallingCode] = useState("+1");
   const [signupCountryOpen, setSignupCountryOpen] = useState(false);
   const [signupConsentAccepted, setSignupConsentAccepted] = useState(false);
+  const [socialConsentOnly, setSocialConsentOnly] = useState(false);
   const [socialConsentAccepted, setSocialConsentAccepted] = useState(false);
   const [password, setPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
@@ -2990,9 +2991,9 @@ function FairFaresApp() {
     if (payload.accountCreated) {
       void trackProductEvent("signup_completed", { source: "social_signup" });
     }
-    if (payload.phoneRequired && payload.continuationToken) {
-      // Social signup consent is collected only beside the required phone
-      // number. Never inherit a checkbox previously used by manual signup.
+    if ((payload.phoneRequired || payload.consentOnly) && payload.continuationToken) {
+      setSocialConsentOnly(payload.consentOnly === true);
+      setSignupPhone("");
       setSocialConsentAccepted(false);
       pendingSocialContinuationRef.current = payload.continuationToken;
       setSocialContinuation("");
@@ -3106,14 +3107,14 @@ function FairFaresApp() {
     }
     const nationalPhone = signupPhone.replace(/\D/g, "").replace(/^0+/, "");
     const e164Phone = `${signupCallingCode}${nationalPhone}`;
-    if (!/^\+[1-9]\d{7,14}$/.test(e164Phone)) {
+    if (!socialConsentOnly && !/^\+[1-9]\d{7,14}$/.test(e164Phone)) {
       setAuthMessage("Choose your country code and enter a valid mobile number.");
       return;
     }
     setAuthBusy(true);
-    setAuthMessage("Saving phone number...");
+    setAuthMessage(socialConsentOnly ? "Saving your agreement..." : "Saving phone number...");
     try {
-      const payload = await completeSocialPhone(socialContinuation, nationalPhone, signupCallingCode, socialConsentAccepted);
+      const payload = await completeSocialPhone(socialContinuation, nationalPhone, signupCallingCode, socialConsentAccepted, socialConsentOnly);
       completeSocialLogin(payload.user);
     } catch (error) {
       const recovery = (error as Error & { fairFaresPayload?: { recoveryEmailHint?: string } })?.fairFaresPayload;
@@ -3123,6 +3124,10 @@ function FairFaresApp() {
     } finally {
       setAuthBusy(false);
     }
+  }
+
+  function showEmailActivation(message: string) {
+    Alert.alert(language === "te" ? "మీ ఇమెయిల్‌ను వెరిఫై చేయండి" : "Verify your email", message);
   }
 
   async function submitLogin() {
@@ -3159,7 +3164,11 @@ function FairFaresApp() {
       // preparing Chitthi encryption must not keep the login modal blocked.
       runPostLoginTasks(Number(payload.user?.id || 0), chatRecovery);
     } catch (error) {
-      setAuthMessage(error instanceof Error ? error.message : "Login failed. Please try again.");
+      const message = error instanceof Error ? error.message : "Login failed. Please try again.";
+      setAuthMessage(message);
+      if ((error as { fairFaresPayload?: { activationRequired?: boolean } } | null)?.fairFaresPayload?.activationRequired === true) {
+        showEmailActivation(message);
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -3199,12 +3208,17 @@ function FairFaresApp() {
       const payload = await mobileSignup(cleanName, cleanEmail, nationalPhone, password, signupCallingCode, signupConsentAccepted, signupCompany.trim());
       void trackProductEvent("signup_completed", { source: "email_signup" });
       const authenticatedPassword = password;
-      setAuthMessage(payload.message || "Account created. Please activate your account from email before logging in.");
+      const message = payload.message || "Open the verification link in your email, then sign in.";
+      setAuthMessage(message);
       setSignupName("");
       setSignupPhone("");
-      setIdentifier("");
+      setIdentifier(payload.activationRequired ? cleanEmail : "");
       setPassword("");
       setSignupConsentAccepted(false);
+      if (payload.activationRequired) {
+        setAuthMode("login");
+        showEmailActivation(message);
+      }
       if (!payload.activationRequired && payload.token) {
         const chatRecovery = beginChatIdentityRecovery(Number(payload.user?.id || 0), authenticatedPassword, 1_500);
         if (payload.user) {
@@ -4218,6 +4232,10 @@ function FairFaresApp() {
             keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             showsVerticalScrollIndicator={false}
           >
+            {socialConsentOnly ? <>
+              <Text style={styles.modalTitle}>{language === "te" ? "నిబంధనలు చదవండి" : "Review our terms"}</Text>
+              <Text style={styles.modalCopy}>{language === "te" ? "కొనసాగడానికి కింద ఉన్న నిబంధనలు చదివి అంగీకరించండి." : "Please review and accept the current terms to continue."}</Text>
+            </> : <>
             <Text style={styles.modalTitle}>Add your mobile number</Text>
             <Text style={styles.modalCopy}>Google or Apple verified your identity. Add a mobile number for booking updates and account contact. No verification code will be sent.</Text>
             <View style={styles.signupPhoneRow}>
@@ -4241,6 +4259,7 @@ function FairFaresApp() {
                 style={[styles.input, styles.signupPhoneInput]}
               />
             </View>
+            </>}
             <View style={styles.signupConsentRow}>
               <TouchableOpacity
                 style={[styles.signupConsentBox, socialConsentAccepted && styles.signupConsentBoxChecked]}

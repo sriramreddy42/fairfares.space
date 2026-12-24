@@ -1627,6 +1627,82 @@ class MobileAuthTest(unittest.TestCase):
             self.assertEqual(int(duplicate["id"]), owner_id)
             self.assertIsNone(app.find_other_user_by_phone(con, "+13035550123", owner_id))
 
+    def test_google_activation_for_existing_mobile_accounts(self):
+        server, thread = self.start_server()
+        try:
+            for index, (email, linked, hd, allowed) in enumerate([
+                ("first@gmail.com", False, "", True),
+                ("linked@gmail.com", True, "", True),
+                ("work@example.com", False, "example.com", True),
+                ("external@example.com", False, "", False),
+                ("changed@gmail.com", True, "", False),
+            ]):
+                subject = f"test-google-{index}"
+                with app.db() as con:
+                    uid = con.execute(
+                        """INSERT INTO users(name,email,phone,password_hash,is_verified,consented_at,
+                        terms_version,privacy_version,community_guidelines_version)
+                        VALUES('Member',?,?,?,0,CURRENT_TIMESTAMP,?,?,?)""",
+                        (email, f"+1937555010{index}", app.hash_password("OldPassword123!"),
+                         app.TERMS_VERSION, app.PRIVACY_VERSION, app.COMMUNITY_GUIDELINES_VERSION),
+                    ).lastrowid
+                    if linked:
+                        con.execute("INSERT INTO auth_identities(user_id,provider,provider_subject,provider_email) VALUES(?,'google',?,?)", (uid, subject, email))
+                claims = dict(sub=subject, email="different@gmail.com" if index == 4 else email, email_verified=True, hd=hd)
+                with mock.patch.object(app, "verify_google_identity_token", return_value=claims):
+                    body = {"provider": "google", "identityToken": "test", "consentUiPresented": True}
+                    if allowed:
+                        status, result = self.post_json(server, "/api/mobile/auth/oauth", body)
+                        self.assertEqual(status, 200)
+                        self.assertEqual(result["user"]["id"], uid)
+                        self.assertTrue(result["user"]["isVerified"])
+                    else:
+                        with self.assertRaises(urllib.error.HTTPError) as error:
+                            self.post_json(server, "/api/mobile/auth/oauth", body)
+                        self.assertEqual(error.exception.code, 403)
+                with app.db() as con:
+                    row = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+                    self.assertEqual(bool(row["is_verified"]), allowed)
+                    self.assertEqual(app.verify_password("OldPassword123!", row["password_hash"]), not allowed)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+    def test_google_consent_only_preserves_saved_phone_and_refreshes_verification(self):
+        server, thread = self.start_server()
+        try:
+            with app.db() as con:
+                con.execute("""INSERT INTO users(name,email,phone,password_hash,is_verified,
+                    phone_verified_at,chat_phone_discoverable) VALUES('Test','terms@gmail.com',
+                    '+19375550198',?,0,CURRENT_TIMESTAMP,0)""", (app.hash_password("Pending123!"),))
+            claims = dict(sub="terms-member", email="terms@gmail.com", email_verified=True)
+            body = dict(provider="google", identityToken="test", consentUiPresented=True, supportsConsentOnly=True)
+            with mock.patch.object(app, "verify_google_identity_token", return_value=claims):
+                _, first = self.post_json(server, "/api/mobile/auth/oauth", body)
+                self.assertTrue(first["user"]["isVerified"])
+                self.assertTrue(first["consentOnly"])
+                self.assertFalse(first["phoneRequired"])
+                self.assertFalse(first.get("token"))
+                _, legacy = self.post_json(server, "/api/mobile/auth/oauth", dict(body, supportsConsentOnly=False))
+                self.assertTrue(legacy["phoneRequired"])
+                _, result = self.post_json(server, "/api/mobile/auth/phone/complete", dict(
+                    continuationToken=first["continuationToken"], consentOnly=True,
+                    consentAccepted=True, consentUiPresented=True))
+                self.assertTrue(result["token"])
+                self.assertEqual(result["user"]["phone"], "+19375550198")
+                self.assertTrue(result["user"]["phoneVerified"])
+                self.assertFalse(result["user"]["chatPhoneDiscoverable"])
+                self.assertFalse(result["user"]["consentPending"])
+                _, repeat = self.post_json(server, "/api/mobile/auth/oauth", body)
+                self.assertTrue(repeat["token"])
+                self.assertFalse(repeat.get("phoneRequired"))
+                self.assertFalse(repeat.get("consentOnly"))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
     def test_social_login_collects_phone_without_sms_before_issuing_session(self):
         server, thread = self.start_server()
         try:

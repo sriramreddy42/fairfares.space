@@ -237,10 +237,10 @@ export function ProfileScreen({
   }, [mapProfile, chatPhoneDiscoverable, dateOfBirth, email, name, phone, profileDirty, user?.id]);
 
   const displayName = user?.name || "FairFares Guest";
-  const accountEmailBadge = user?.isVerified ? `${t("email")} ✓` : `${t("email")} · ${t("optional")}`;
   const accountPhoneBadge = user?.phone ? `${t("phone")} ✓` : t("phone");
+  const emailChanged = Boolean(user && email.trim().toLowerCase() !== user.email.trim().toLowerCase());
   const sensitiveChanged = Boolean(user && (
-    email.trim().toLowerCase() !== user.email.toLowerCase()
+    emailChanged
     || phone.replace(/\D/g, "") !== String(user.phone || "").replace(/\D/g, "")
   ));
   const completingInitialPhone = Boolean(user && !String(user.phone || "").replace(/\D/g, "") && phone.replace(/\D/g, ""));
@@ -572,7 +572,6 @@ export function ProfileScreen({
             <View style={styles.accountAvatarStudioIdentityCopy}>
               <Text style={styles.accountAvatarStudioName} numberOfLines={1}>{displayName}</Text>
               <View style={styles.accountAvatarStudioStatusRow}>
-                <View style={styles.accountAvatarStudioStatus}><Text style={styles.accountAvatarStudioStatusText}>{accountEmailBadge}</Text></View>
                 <Text style={styles.accountAvatarStudioPhone}>{accountPhoneBadge}</Text>
               </View>
             </View>
@@ -584,7 +583,6 @@ export function ProfileScreen({
         <View style={styles.heroCopy}>
           <SectionHeader eyebrow={t("account")} title={displayName} />
           <View style={styles.badgeRow}>
-            <View style={styles.badge}><Text style={styles.badgeText}>{accountEmailBadge}</Text></View>
             <View style={styles.badge}><Text style={styles.badgeText}>{accountPhoneBadge}</Text></View>
           </View>
         </View>
@@ -715,7 +713,9 @@ export function ProfileScreen({
             {dateOfBirth ? <TouchableOpacity style={styles.secondaryButton} onPress={() => { setDateOfBirth(""); setProfileDirty(true); }}><Text style={styles.secondaryButtonText}>{t("removeBirthday")}</Text></TouchableOpacity> : null}
             {sensitiveChanged && !completingInitialPhone ? (
             <>
-              <Text style={styles.securityNote}>Current password is required to change email or phone. Email changes require activation before the next login.</Text>
+              <Text style={styles.securityNote}>{emailChanged
+                ? (language === "te" ? "మీ ప్రస్తుత పాస్‌వర్డ్ ఇవ్వండి. తర్వాత మీ కొత్త ఇమెయిల్‌కు పంపిన లింక్‌తో వెరిఫై చేయండి." : "Enter your current password, then verify your new email using the link we send you.")
+                : (language === "te" ? "ఫోన్ నంబర్ మార్చడానికి మీ ప్రస్తుత పాస్‌వర్డ్ ఇవ్వండి." : "Enter your current password to change your phone number.")}</Text>
               <Text style={styles.label}>Current password</Text>
               <TextInput value={currentPassword} onChangeText={(value) => { setCurrentPassword(value); setProfileDirty(true); }} style={styles.input} placeholder="Current password" placeholderTextColor={theme.colors.muted} secureTextEntry />
             </>
@@ -1006,8 +1006,6 @@ const styles = StyleSheet.create({
   accountAvatarStudioIdentityCopy: { flex: 1, minWidth: 0 },
   accountAvatarStudioName: { color: "#ffffff", fontSize: 15, lineHeight: 20, fontWeight: "900" },
   accountAvatarStudioStatusRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, marginTop: 3 },
-  accountAvatarStudioStatus: { borderRadius: theme.radius.pill, backgroundColor: "rgba(94,196,122,0.16)", borderWidth: 1, borderColor: "rgba(156,233,204,0.40)", paddingHorizontal: 7, paddingVertical: 3 },
-  accountAvatarStudioStatusText: { color: "#a9f1d4", fontSize: 9, fontWeight: "900" },
   accountAvatarStudioPhone: { color: "#b9c7dc", fontSize: 10, fontWeight: "700" },
   accountAvatarStudioAccountLabel: { color: "#9fb0c8", fontSize: 9, fontWeight: "900", letterSpacing: 1.1 },
   accountAvatarIdentity: { paddingHorizontal: 20, paddingBottom: 15, flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 14 },

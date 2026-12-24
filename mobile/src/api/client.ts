@@ -3874,6 +3874,7 @@ export type MobileSocialAuthPayload = {
   token?: string;
   user?: BootstrapPayload["user"];
   phoneRequired?: boolean;
+  consentOnly?: boolean;
   continuationToken?: string;
   accountCreated?: boolean;
 };
@@ -3883,17 +3884,17 @@ export async function mobileSocialLogin(provider: "google" | "apple", identityTo
   const payload = await request<MobileSocialAuthPayload>("/api/mobile/auth/oauth", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(communityGuestToken ? { "X-FairFares-Guest-Token": communityGuestToken } : {}) },
-    body: JSON.stringify({ provider, identityToken, name, consentAccepted, consentUiPresented: true })
+    body: JSON.stringify({ provider, identityToken, name, consentAccepted, consentUiPresented: true, supportsConsentOnly: true })
   });
   if (payload.token) await setAuthToken(payload.token);
   return payload;
 }
 
-export async function completeSocialPhone(continuationToken: string, phone: string, countryCode: string, consentAccepted: boolean) {
+export async function completeSocialPhone(continuationToken: string, phone: string, countryCode: string, consentAccepted: boolean, consentOnly = false) {
   const payload = await request<{ ok: boolean; token: string; user: BootstrapPayload["user"] }>("/api/mobile/auth/phone/complete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ continuationToken, phone, countryCode, consentAccepted, consentUiPresented: true })
+    body: JSON.stringify({ continuationToken, ...(consentOnly ? { consentOnly } : { phone, countryCode }), consentAccepted, consentUiPresented: true })
   });
   await setAuthToken(payload.token);
   return payload;
