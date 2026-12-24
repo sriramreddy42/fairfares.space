@@ -71,6 +71,10 @@ def localized_push(language, title, body, data):
     if data.get("diagnosticId") or kind == "NOTIFICATION_TEST":
         category = CATEGORIES.get(data.get("testCategory"), "FairFares")
         return f"{category} నోటిఫికేషన్ టెస్ట్", "మీ ఫోన్‌కి నోటిఫికేషన్లు వస్తున్నాయి!"
+    if data.get("repeatCount"):
+        label = {"ACCEPTED":"రైడ్‌లు ఖరారయ్యాయి", "DECLINED":"డ్రైవర్ అభ్యర్థనను తిరస్కరించారు",
+                 "CANCELLED":"రైడ్‌లు రద్దయ్యాయి"}.get(status, "రైడ్‌లు బుక్ అయ్యాయి" if kind == "CARPOOL_INSTANT_BOOKING" else "కొత్త రైడ్ అభ్యర్థన")
+        return label, f"{data['repeatCount']} తేదీలు · వివరాల కోసం యాక్టివిటీ చూడండి."
     if kind == "CARPOOL_MATCH":
         route = body.removeprefix("A ride is available for ").removesuffix(". Open FairFares to view it.")
         return "మీ రూట్‌లో రైడ్ దొరికింది!", f"{route} వెళ్లాలనుకుంటున్నారా? రైడ్ వివరాలు చూడండి."

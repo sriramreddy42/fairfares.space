@@ -1,6 +1,7 @@
 """Device-scoped updates for already-started FairFares trips."""
 from __future__ import annotations
 
+from carpool_segments import mixed_stop_order
 import os
 import re
 import threading
@@ -30,7 +31,19 @@ def rider_plan(con, dispatch_id):
         return None
     waiting = target["status"] == "ACCEPTED"
     pickups = [r for r in rows if r["status"] != "IN_PROGRESS" and r["journey_phase"] != "DROPOFF"]
+    offer = con.execute("""SELECT o.origin_lat,o.origin_lng,o.destination_lat,o.destination_lng
+        FROM ride_posts o JOIN ride_dispatch_notifications d ON o.id=d.driver_ride_post_id
+        WHERE d.id=?""", (dispatch_id,)).fetchone()
     points = []
+    if offer:
+        order = mixed_stop_order(offer, ((r["id"], r["status"], r["journey_phase"], r) for r in rows))
+        by_id = {r["id"]: r for r in rows}
+        for key, pickup in sorted(order, key=order.get):
+            prefix = "origin" if pickup else "destination"
+            points.append((by_id[key][prefix+"_lat"], by_id[key][prefix+"_lng"]))
+            if key == dispatch_id:
+                return {"points": tuple(points), "before": len(points)-1, "waiting": waiting,
+                        "pickup": bool(pickups), "mixed": True}
     for group, field, prefix in [(pickups, "stop_order", "origin"), (rows, "dropoff_order", "destination")]:
         if len(group) > 1 and (any(not r[field] for r in group) or len({r[field] for r in group}) != len(group)):
             return None
@@ -43,7 +56,7 @@ def rider_plan(con, dispatch_id):
 
 def progress_label(plan):
     count = plan["before"]
-    if plan["waiting"]:
+    if plan["waiting"] and not plan.get("mixed"):
         return f"{count} pickup{'s' if count != 1 else ''} before you"
     if count:
         return f"{count} stop{'s' if count != 1 else ''} before yours"

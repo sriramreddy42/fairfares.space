@@ -1,0 +1,152 @@
+# GHMC Corporation Wards, https://www.ghmc.gov.in/Documents/Wards.pdf
+# Ward numbers follow line order. Name benchmark only, not boundary or pin data.
+Kapra
+Dr.A.S.Rao Nagar
+Cherlapally
+Meerpet H.B.Colony
+Mallapur
+Nacharam
+Chilkanagar
+Habsiguda
+Ramanthapur
+Uppal
+Nagole
+Mansoorabad
+Hayathnagar
+B.N.Reddy
+Vanasthalipuram
+Hasthinapuram
+Champapet
+Lingojiguda
+Saroornagar
+R.K.Puram
+Kothapet
+Chaitaynapuri
+Gaddiannaram
+Saidabad
+Moosarambagh
+Old Malakpet
+Akberbagh
+Azampura
+Chawani
+Dabeerpura
+Rein Bazar
+Pathergatti
+Moghalpura
+Talabchanchalam
+Gowlipura
+Lalitha bagh
+Kurmagida
+I S Sadan
+Santosh Nagar
+Riyasathnagar
+Kanchanbagh
+Barkas
+Chandrayagutta
+Uppuguda
+Jangamet
+Falaknuma
+Nawab Saheb Kunta
+Shahalibanda
+Ghansi Bazar
+Begum Bazar
+Goshamahal
+Puranapool
+Doodh Bowli
+Jahanuma
+Ramnasthpura
+Kishanbagh
+Suleman Nagar
+Shastripuram
+Mailardevpally
+Rajendra Nagar
+Attapur
+Ziaguda
+Mangalhat
+Dattatreya Nagar
+Karwan
+Langer House
+Golconda
+Tolichowki
+Nanal Nagar
+Mehdipatnam
+Gudimalkapur
+Asif Nagar
+Vijaynagar Colony
+Ahmednagar
+Red Hills
+Mallepally
+Jambagh
+Gunfoundry
+Himayatnagar
+Kachiguda
+Nallakunta
+Golnaka
+Amberpet
+Baghamberpet
+Adikmet
+Musheerabad
+Ramnagar
+Bholakpur
+Gandhi Nagar
+Kavadiguda
+Khairatabad
+Venkateshwara Colony
+Banjara Hills
+Shaikpet
+Jubliee Hills
+Yousufguda
+Somajiguda
+Ameerpet
+Vengal Rao Nagar
+Sanath Nagar
+Erragadda
+Rahamathnagar
+Borabanda
+Kondapur
+Gachobowli
+Serilingampally
+Madhapur
+Miyapur
+Hafeezpet
+Chandanagar
+Bharathi nagar
+Ramachandrapuram
+Patancheruvu
+KPHB Colony
+Balaji nagar
+Allapur
+Moosapet
+Fathenagar
+Old Bowenpally
+Balanagar
+Kukatpally
+Vivekananda Nagar Colony
+Hydernagar
+Alwyncolony
+Gajularamaram
+Jagathgirigutta
+Ranga Reddy Nagar
+Chintal
+Suraram
+Subash Nagar
+Quthbullapur
+Jeedimetla
+Macha Bollarum
+Alwal
+Venkatapuram
+Neredmet
+Vinayak nagar
+Moula Ali
+East Anand Bagh
+Malkajgiri
+Goutham nagar
+Addagutta
+Tarnaka
+Mettuguda
+Seethapalmandi
+Boudhnagar
+Bansilapet
+Ramgopalpet
+Begumpet
+Monda Market

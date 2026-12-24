@@ -517,6 +517,72 @@ class MobileAuthTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
+    def test_india_owner_locality_registration(self):
+        self.check_india_owner_locality(False)
+
+    def test_india_owner_geoapify_match(self):
+        self.check_india_owner_locality(True)
+
+    def check_india_owner_locality(self, matched):
+        app.invalidate_mobile_search_cache("housing-geoapify")
+        provider = {"results": [dict(country_code="in", city="Kamareddy", state="Telangana",
+                                     result_type="suburb", suburb="Lotus Colony", lat=18.32, lon=78.35)]}
+        with app.db() as con:
+            con.execute(
+                "INSERT INTO users (name, email, phone, password_hash, is_verified) VALUES (?, ?, ?, ?, 1)",
+                ("Typed Address Owner", "typed-address@example.com", "+13035550111", app.hash_password("TypedAddressPassword123!")),
+            )
+            user_id = int(con.execute("SELECT last_insert_rowid()").fetchone()[0])
+            con.execute("INSERT INTO sessions (token, user_id) VALUES ('typed-address-token', ?)", (user_id,))
+        server, thread = self.start_server()
+        try:
+            payload = {
+                "postMode": "HAVE_PLACE", "category": "single_room",
+                "title": "Quiet furnished room", "description": "A furnished private room near downtown is available now.",
+                "streetAddress": "123 Example Street", "city": "Kamareddy, Telangana, IN",
+                "primaryNeighborhood": "Lotus Colony", "moveInDate": "2099-09-15", "rentMin": "900",
+                "rentPeriod": "MONTH", "accommodates": "1", "contactName": "Typed Address Owner",
+                "contactEmail": "typed-address@example.com", "contactPhone": "+13035550111",
+                "images": ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="],
+            }
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/api/mobile/housing",
+                data=json.dumps(payload).encode("utf-8"), method="POST",
+                headers={"Content-Type": "application/json", "Authorization": "Bearer typed-address-token"},
+            )
+            with mock.patch.dict(os.environ, {"FAIRFARES_ENABLE_GOOGLE_LOCATION_FALLBACK": "0"}, clear=False), \
+                 mock.patch.object(app, "geoapify_routing_key", return_value="test"), \
+                 mock.patch.object(app, "google_api_get", return_value=provider if matched else {"results": []}) as lookup:
+                with urllib.request.urlopen(request, timeout=5) as response:
+                    status = response.status
+                    result = json.loads(response.read().decode("utf-8"))
+
+            self.assertEqual(status, 201)
+            lookup.assert_called_once()
+            url = lookup.call_args.args[0]
+            self.assertTrue(url.startswith("https://api.geoapify.com/"))
+            self.assertNotIn("Example", url)
+            self.assertIn("Lotus+Colony", url)
+            with app.db() as con:
+                row = con.execute("SELECT * FROM accommodation_posts WHERE public_id=?", (result["post"]["id"],)).fetchone()
+                self.assertTrue(row["locality_id"])
+                self.assertEqual((row["lat"], row["lng"]), (18.32, 78.35) if matched else (0, 0))
+                self.assertIsNone(app.locality.register(con, row["city"], "H.No 12-34", user_id))
+                self.assertIsNone(app.locality.register(con, row["city"], "1234567890", user_id))
+                duplicate = app.locality.register(con, "Kamareddy, TS, India", "LotusColony", user_id)
+                self.assertEqual(duplicate["id"], row["locality_id"])
+                self.assertEqual(duplicate["status"], "VERIFIED" if matched else "PENDING")
+                con.execute("UPDATE accommodation_posts SET visibility_status='EXPIRED' WHERE id=?", (row["id"],))
+            self.assertIn("Lotus Colony", app.accommodation_location_options("Kamareddy", "Lotu")["suggested"])
+            self.assertNotIn("Lotus Colony", app.accommodation_location_options("Hyderabad, Telangana, India", "Lotu")["suggested"])
+            public = app.mobile_housing_posts_for_viewer([result["post"]], 0)[0]
+            self.assertEqual(public["streetAddress"], "")
+            self.assertNotIn("123 Example", public["addressLabel"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
     def test_housing_listing_with_typed_street_uses_city_fallback_without_google_maps(self):
         with app.db() as con:
             con.execute(

@@ -4,7 +4,9 @@ from bisect import bisect_left
 from functools import lru_cache
 
 import trip_push
+from carpool_segments import valid_ride_coordinate_pair, carpool_segment, mixed_stop_order
 import housing_locality as locality
+import housing_geography as geography
 from notification_copy import localized_push, carpool_promo_copy
 import hashlib
 import hmac
@@ -349,7 +351,7 @@ POST_RETURN_FEE_RULES = (
     ("Extra mileage", "PER_MILE", 0.15, "Mileage over agreed allowance", 50),
 )
 ASSET_VERSION = "20260811-navigation-detail-motion"
-BACKEND_RELEASE = "carpool-location-ios-92"
+BACKEND_RELEASE = "fairfares-0.1.22-carpool"
 DEFAULT_CORS_ALLOWED_ORIGINS = {
     "https://fairfares.onrender.com",
     "https://fairfare.space",
@@ -9089,6 +9091,8 @@ def init_db() -> None:
         )
         ensure_column(con, "housing_localities", "geo_lat", "geo_lat REAL")
         ensure_column(con, "housing_localities", "geo_lng", "geo_lng REAL")
+        ensure_column(con, "accommodation_posts", "locality_id", "locality_id INTEGER REFERENCES housing_localities(id)")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_housing_locality_posts ON accommodation_posts(locality_id)")
         ensure_column(con, "accommodation_posts", "primary_neighborhood", "primary_neighborhood TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "accommodation_posts", "apartment_name", "apartment_name TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "accommodation_posts", "accommodates", "accommodates INTEGER NOT NULL DEFAULT 0")
@@ -9143,6 +9147,10 @@ def init_db() -> None:
         ensure_column(con, "ride_posts", "preferences", "preferences TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_posts", "notes", "notes TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_posts", "status", "status TEXT NOT NULL DEFAULT 'ACTIVE'")
+        ensure_column(con, "ride_posts", "repeat_series", "repeat_series TEXT")
+        ensure_column(con, "ride_dispatch_notifications", "request_group", "request_group TEXT")
+        con.execute("CREATE INDEX IF NOT EXISTS ride_series_dates ON ride_posts(repeat_series,pickup_date) WHERE repeat_series IS NOT NULL")
+        con.execute("CREATE INDEX IF NOT EXISTS dispatch_group ON ride_dispatch_notifications(request_group) WHERE request_group IS NOT NULL")
         ensure_column(con, "ride_dispatch_notifications", "booking_kind", "booking_kind TEXT NOT NULL DEFAULT 'LEGACY'")
         ensure_column(con, "ride_dispatch_notifications", "dropoff_distance_miles", "dropoff_distance_miles REAL NOT NULL DEFAULT 0")
         ensure_column(con, "ride_dispatch_notifications", "route_deviation_miles", "route_deviation_miles REAL NOT NULL DEFAULT 0")
@@ -19077,8 +19085,14 @@ def accommodation_city_suggestions(query: str, limit: int = 8, *, include_google
         if label and label.casefold() not in seen:
             seen.add(label.casefold())
             suggestions.append(label)
-        if len(suggestions) >= limit:
-            return suggestions
+
+    # Keep exact and international results ahead of near matches. An alias
+    # prefix such as "Vishak" can compete with smaller towns starting there.
+    if (len(query) >= 3 and "," not in query and
+            all(s.endswith(", IN") and locality.key(s) != locality.key(query) for s in suggestions)):
+        with db() as con:
+            hints = locality.city_hints(con, query, limit)
+        suggestions = list(dict.fromkeys([*hints, *suggestions]))
 
     # A partial local result is still a successful result. City selection does
     # not make a Places request; Places is restricted to carpool routes.
@@ -19700,56 +19714,6 @@ def cached_geo_location_point(query: str, *, city="") -> dict[str, object]:
     }
 
 
-def location_geo_client(city, area="", *, ride=False):
-    """Reserve each HTTP attempt across workers sharing the housing database."""
-    def request(url, timeout):
-        endpoint = urllib.parse.urlsplit(url).path
-        boundary = endpoint == "/v1/boundaries/part-of"
-        try:
-            total_limit = int(os.getenv("LOCATION_GEOAPIFY_REQUESTS_24H", "100"))
-            limit = total_limit if ride else int(os.getenv("HOUSING_GEOAPIFY_REQUESTS_24H", "50"))
-            boundary_limit = int(os.getenv("HOUSING_GEOAPIFY_BOUNDARIES_24H", "3")) if boundary else 0
-        except ValueError:
-            limit = 0
-        if limit <= 0:
-            raise RuntimeError("Location enrichment disabled")
-        scope = (endpoint, locality.region(city), locality.key(city), locality.key(area))
-        # Ride queries may contain private addresses. Keep only an anonymous
-        # budget entry. Existing single-flight and public caches handle reuse.
-        fingerprint = "" if ride else hashlib.sha256(json.dumps(scope).encode()).hexdigest()
-        try:
-            with db(busy_timeout_ms=250) as con:
-                con.execute("BEGIN IMMEDIATE")
-                now = time.time()
-                cutoff = now - 86400
-                if not ride and con.execute("SELECT 1 FROM housing_geo_requests WHERE fingerprint=? AND retry_at>?",
-                               (fingerprint, now)).fetchone():
-                    raise RuntimeError("Recent housing lookup")
-                total, housing, polygons = con.execute("""SELECT count(*),
-                    count(CASE WHEN feature IN ('housing','boundary') THEN 1 END),
-                    count(CASE WHEN feature='boundary' THEN 1 END)
-                    FROM housing_geo_requests WHERE requested_at>?""", (cutoff,)).fetchone()
-                if boundary and polygons >= boundary_limit:
-                    raise RuntimeError("Housing boundary limit reached")
-                if total >= total_limit or (not ride and housing >= limit):
-                    raise RuntimeError("Location request limit reached")
-                con.execute("DELETE FROM housing_geo_requests WHERE requested_at<=?", (cutoff,))
-                ident = con.execute("""INSERT INTO housing_geo_requests(fingerprint,requested_at,retry_at,feature)
-                                      VALUES (?,?,?,?)""", (fingerprint, now, now + 600, "ride" if ride else "boundary" if boundary else "housing")).lastrowid
-        except sqlite3.Error as exc:
-            raise RuntimeError("Housing budget unavailable") from exc
-        # No database lock during network I/O. Errors retain the short cooldown.
-        response = google_api_get(url, timeout=timeout)
-        if area or (not ride and not boundary and isinstance(response, dict) and not response.get("results")):
-            try:
-                with db(busy_timeout_ms=250) as con:
-                    con.execute("UPDATE housing_geo_requests SET retry_at=? WHERE id=?", (now + 21600, ident))
-            except sqlite3.Error:
-                pass  # The attempt is already counted.
-        return response
-    return request
-
-
 def geoapify_place_autocomplete(city: str, query: str, limit: int = 8) -> list[dict[str, object]]:
     """Pass typed carpool text to Geoapify without geographic or name filters."""
     api_key = geoapify_routing_key()
@@ -20332,6 +20296,9 @@ def accommodation_post_map_payload(posts: list[sqlite3.Row], selected_location: 
         first_lat = float(row_value(first_post, "lat") or 0)
         first_lng = float(row_value(first_post, "lng") or 0)
         first_label = accommodation_address_label(first_post, selected_location)
+        if row_value(first_post, "country") == "IN":
+            first_label = row_value(first_post, "city")
+            first_lat, first_lng = round(first_lat, 2), round(first_lng, 2)
         if first_lat and first_lng:
             center = {"label": first_label, "lat": first_lat, "lng": first_lng}
         elif first_label:
@@ -20376,7 +20343,13 @@ def accommodation_post_map_payload(posts: list[sqlite3.Row], selected_location: 
         # Older records may have been geocoded from only the street name. Let
         # Google Maps resolve the full saved address in the browser so those
         # pins are corrected without trusting potentially stale coordinates.
-        if row_value(row, "street_address") and os.environ.get("GOOGLE_MAPS_API_KEY", "").strip():
+        public_area = row_value(row, "area_or_apartment")
+        if row_value(row, "country") == "IN":
+            public_area = locality.public_name(row_value(row, "primary_neighborhood"))
+            location_label = ", ".join(filter(None, (public_area, row_value(row, "city"))))
+            lat, lng = round(lat, 2), round(lng, 2)
+            point_source = "approximate"
+        elif row_value(row, "street_address") and os.environ.get("GOOGLE_MAPS_API_KEY", "").strip():
             lat = 0
             lng = 0
             point_source = "full_address_geocode"
@@ -20394,7 +20367,7 @@ def accommodation_post_map_payload(posts: list[sqlite3.Row], selected_location: 
                 "mode": accommodation_mode_label(row),
                 "category": option_label(ACCOMMODATION_CATEGORIES, row_value(row, "category"), "Housing"),
                 "location": location_label,
-                "area": row_value(row, "area_or_apartment"),
+                "area": public_area,
                 "workLocation": row_value(row, "work_school_location"),
                 "moveIn": row_value(row, "move_in_date"),
                 "bedrooms": int(row_value(row, "bedroom_count") or 0),
@@ -21520,6 +21493,7 @@ def mobile_housing_post_payload(
         "city": row_value(row, "city"),
         "streetAddress": row_value(row, "street_address"),
         "zipCode": row_value(row, "zip_code"),
+        "localityId": row_value(row, "locality_id"),
         "primaryNeighborhood": row_value(row, "primary_neighborhood"),
         "apartmentName": row_value(row, "apartment_name"),
         "rentMin": float(row_value(row, "rent_min") or 0),
@@ -21613,9 +21587,18 @@ def mobile_housing_posts_for_viewer(posts: list[dict[str, object]], viewer_id: i
     """Copy public housing payloads and retain direct contact only for the owner."""
     visible_posts = [dict(post) for post in posts]
     for post in visible_posts:
-        if int(post.get("posterUserId") or 0) != int(viewer_id or 0):
+        if not viewer_id or int(post.get("posterUserId") or 0) != int(viewer_id or 0):
             post["contactEmail"] = ""
             post["contactPhone"] = ""
+            if post.get("country") == "IN" and post.get("mode") == "HAVE_PLACE":
+                post["streetAddress"] = post["apartmentName"] = ""
+                post["area"] = locality.public_name(post.get("primaryNeighborhood"))
+                post["primaryNeighborhood"] = post["area"]
+                post["addressLabel"] = ", ".join(filter(None, (post["area"], post.get("city"))))
+                post["locationApproximate"] = True
+                for axis in ("lat", "lng"):
+                    if post.get(axis):
+                        post[axis] = round(float(post[axis]), 2)
     return visible_posts
 
 
@@ -21677,10 +21660,13 @@ def mobile_ask_housing_offer_posts(
 
     search_radius = max(0.0, min(100.0, float_from_value(radius) or 0.0))
     area_search = bool(area.strip())
+    india = bool(city and inferred_location_country(city) == "IN")
     results: list[tuple[int, float, dict[str, object]]] = []
     for row in rows:
         post_city = clean_text_value(row_value(row, "city"), 120)
-        if selected_cities and post_city.casefold() not in selected_cities:
+        if india and (locality.key(city) != locality.key(post_city) or locality.region(city) != locality.region(post_city)):
+            continue
+        if not india and selected_cities and post_city.casefold() not in selected_cities:
             continue
         try:
             details = json.loads(str(row_value(row, "details_json") or "{}"))
@@ -21692,13 +21678,17 @@ def mobile_ask_housing_offer_posts(
         rent_value = float_from_value(rent)
         if requested_budget and (not rent_value or rent_value > requested_budget):
             continue
+        if india and (search_radius or (area_search and not locality.matches(city, area, [row_value(row, "area")]))):
+            continue
         point = accommodation_location_point(post_city, allow_refresh=False) if post_city else {}
         lat = float(point.get("lat") or 0)
         lng = float(point.get("lng") or 0)
         distance = None
         if center_lat and center_lng and lat and lng:
             distance = round(distance_miles_between(center_lat, center_lng, lat, lng), 1)
-        if (area_search or search_radius) and center_lat and center_lng:
+        if india:
+            distance = None
+        elif (area_search or search_radius) and center_lat and center_lng:
             max_distance = search_radius or 60.0
             if distance is None or distance > max_distance:
                 continue
@@ -21719,12 +21709,13 @@ def mobile_ask_housing_offer_posts(
         except ValueError:
             pass
         results.append((
-            1,
+            0 if india and area_search else 1,
             float(distance if distance is not None else 9999),
             {
                 # Prefixing keeps this card distinct from a true accommodation
                 # listing while sourceId preserves the Ask post identity.
                 "id": f"ASK-{post_id}",
+                **({"localityMatch": "exact"} if india and area_search else {}),
                 "sourceKind": "ASK_COMMUNITY",
                 "sourceId": post_id,
                 "title": clean_text_value(row_value(row, "title"), 140) or "Community housing offer",
@@ -21831,22 +21822,6 @@ def normalize_ride_type(value: object) -> str:
 
 def ride_role_for_type(ride_type: str) -> str:
     return "DRIVER" if ride_type == "CARPOOL_OFFER" else "RIDER"
-
-
-def valid_ride_coordinate_pair(latitude: object, longitude: object) -> bool:
-    """Accept real map coordinates while rejecting malformed values and 0,0."""
-    try:
-        lat = float(latitude)
-        lng = float(longitude)
-    except (TypeError, ValueError):
-        return False
-    return (
-        math.isfinite(lat)
-        and math.isfinite(lng)
-        and -90 <= lat <= 90
-        and -180 <= lng <= 180
-        and not (abs(lat) < 0.0001 and abs(lng) < 0.0001)
-    )
 
 
 def missing_ride_coordinate_pair(latitude: object, longitude: object) -> bool:
@@ -23230,26 +23205,20 @@ def ride_post_expired(
     return bool(trip_date and trip_date < current.date())
 
 
-def ride_pickup_no_show_eligible(
-    row: sqlite3.Row | dict[str, object],
-    now: datetime | None = None,
-) -> bool:
-    """Allow a rider to report a missing driver shortly after pickup time.
-
-    This is shorter than listing expiry: a rider needs a safe way to close a
-    failed pickup before the route vanishes from matching. Flexible-time and
-    legacy date-only rides retain the arrived-state reporting path.
-    """
-    pickup_at = ride_post_pickup_at(row)
-    if not pickup_at:
-        return False
-    current = now or datetime.now(pickup_at.tzinfo)
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=pickup_at.tzinfo)
-    else:
-        current = current.astimezone(pickup_at.tzinfo)
-    grace_minutes = positive_int_env("FAIRFARES_RIDE_NO_SHOW_MINUTES", 10)
-    return current >= pickup_at + timedelta(minutes=grace_minutes)
+def driver_no_show_deadline(con, request_row, offer_id, status, phase):
+    """Use this rider's scheduled time, even when another stop is first."""
+    if phase != "PICKUP" or status not in ("ACCEPTED", "EN_ROUTE", "ARRIVED"):
+        return None
+    pickup = ride_post_pickup_at(request_row)
+    if pickup is None:
+        return None
+    started = status in ("EN_ROUTE", "ARRIVED") or (offer_id and con.execute(
+        """SELECT 1 FROM ride_dispatch_notifications WHERE driver_ride_post_id = ?
+           AND (status IN ('EN_ROUTE','ARRIVED','IN_PROGRESS')
+                OR (status='COMPLETED' AND started_at IS NOT NULL)) LIMIT 1""",
+        (offer_id,),
+    ).fetchone())
+    return pickup + timedelta(minutes=10 if started else 0)
 
 
 def ride_effective_status(row: sqlite3.Row | dict[str, object]) -> str:
@@ -23257,6 +23226,17 @@ def ride_effective_status(row: sqlite3.Row | dict[str, object]) -> str:
     if ride_post_expired(row) and status in {"ACTIVE", "OPEN", "PENDING", "LISTED"}:
         return "EXPIRED"
     return status
+
+
+def continuing_pickup(con, offer_id, status, now=None):
+    """Protect confirmed later pickups during a running trip, never stale pending matches."""
+    if status not in ("ACCEPTED", "EN_ROUTE", "ARRIVED"):
+        return False
+    cutoff = ((now or datetime.now(timezone.utc)).astimezone(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+    return bool(con.execute("""SELECT 1 FROM ride_dispatch_notifications
+        WHERE driver_ride_post_id=? AND started_at>=?
+          AND status IN ('IN_PROGRESS','EN_ROUTE','ARRIVED','COMPLETED') LIMIT 1""",
+        (offer_id, cutoff)).fetchone())
 
 
 def live_dispatch_current(con: sqlite3.Connection, dispatch: sqlite3.Row) -> bool:
@@ -23269,9 +23249,10 @@ def live_dispatch_current(con: sqlite3.Connection, dispatch: sqlite3.Row) -> boo
         (dispatch["request_ride_post_id"], dispatch["driver_ride_post_id"]),
     ).fetchall()
     now = datetime.now(FAIRFARES_TZ)
-    return len(posts) == 2 and all(
-        post["status"] not in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"} and not ride_post_expired(post, now)
-        for post in posts
+    if len(posts) != 2 or any(post["status"] in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"} for post in posts):
+        return False
+    return not any(ride_post_expired(post, now) for post in posts) or continuing_pickup(
+        con, dispatch["driver_ride_post_id"], dispatch["status"], now
     )
 
 
@@ -23287,7 +23268,7 @@ def expire_stale_ride_dispatches(con: sqlite3.Connection, now: datetime | None =
     """
     rows = con.execute(
         """
-        SELECT notifications.id, requests.*,
+        SELECT notifications.id, requests.*, notifications.driver_ride_post_id, notifications.status AS match_status,
                driver_posts.pickup_date AS driver_pickup_date,
                driver_posts.start_date AS driver_start_date,
                driver_posts.pickup_time AS driver_pickup_time,
@@ -23313,7 +23294,10 @@ def expire_stale_ride_dispatches(con: sqlite3.Connection, now: datetime | None =
             "city_label": row_value(row, "driver_city_label"),
         }
         driver_status = str(row_value(row, "driver_status") or "ACTIVE").upper()
-        if ride_post_expired(row, now) or ride_post_expired(driver_timing, now) or driver_status in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"}:
+        if driver_status in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"} or (
+            (ride_post_expired(row, now) or ride_post_expired(driver_timing, now))
+            and not continuing_pickup(con, row["driver_ride_post_id"], row["match_status"], now)
+        ):
             expired_ids.append(int(row_value(row, "id") or 0))
     if not expired_ids:
         return 0
@@ -23342,25 +23326,146 @@ def saved_route_fits_offer(request: sqlite3.Row, offer: sqlite3.Row) -> bool:
                 and ride_route_direction_compatible(offer, pickup, dropoff))
 
 
-def carpool_availability(con: sqlite3.Connection, offer_ids: list[str]) -> dict[str, dict[str, object]]:
-    """One inventory query per page. Count passengers, not booking rows."""
+def carpool_availability(con: sqlite3.Connection, offer_ids: list[str], trip=None) -> dict[str, dict[str, object]]:
+    """One query per page. Only the busiest part of the requested leg limits seats."""
     if not offer_ids:
         return {}
     rows = con.execute(f"""
         SELECT o.public_id, o.seats, o.pickup_date, o.start_date, o.pickup_time,
                o.origin_label, o.destination_label, o.city_label,
-               COALESCE(SUM(r.seats), 0) AS taken,
-               MAX(CASE WHEN d.status='IN_PROGRESS' OR d.journey_phase='DROPOFF' THEN 1 ELSE 0 END) AS started
+               o.origin_lat, o.origin_lng, o.destination_lat, o.destination_lng,
+               d.status, d.journey_phase, r.seats AS passengers,
+               r.origin_lat AS p_lat, r.origin_lng AS p_lng,
+               r.destination_lat AS q_lat, r.destination_lng AS q_lng
         FROM ride_posts o
         LEFT JOIN ride_dispatch_notifications d ON d.driver_ride_post_id=o.id
-            AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+            AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS','COMPLETED')
         LEFT JOIN ride_posts r ON r.id=d.request_ride_post_id
         WHERE o.public_id IN ({','.join('?' for _ in offer_ids)})
           AND o.status='ACTIVE' AND o.ride_type='CARPOOL_OFFER'
-        GROUP BY o.id
-    """, offer_ids).fetchall()
-    return {r["public_id"]: {"availableSeats": max(0, int(r["seats"]) - int(r["taken"])),
-                             "bookingClosed": bool(r["started"]) or ride_post_expired(r)} for r in rows}
+    """, offer_ids)
+    offers, events, closed = {}, {}, set()
+    for row in rows:
+        key = row["public_id"]
+        if key not in offers:
+            offers[key] = (row, carpool_segment(row, trip))
+            events[key] = []
+        if row["status"] in ("IN_PROGRESS", "COMPLETED") or row["journey_phase"] == "DROPOFF":
+            closed.add(key)
+        if not row["passengers"] or row["status"] == "COMPLETED":
+            continue
+        start, end = carpool_segment(row, dict(origin_lat=row["p_lat"], origin_lng=row["p_lng"],
+                                               destination_lat=row["q_lat"], destination_lng=row["q_lng"]))
+        left, right = offers[key][1]
+        # The driver is already committed to this pickup. Do not insert a
+        # passenger whose entire journey needs to finish before that stop.
+        if row["status"] in ("EN_ROUTE", "ARRIVED") and right <= start:
+            closed.add(key)
+        start, end = max(left, start), min(right, end)
+        if start < end:
+            seats = int(row["passengers"])
+            events[key].extend(((start, seats), (end, -seats)))
+    result = {}
+    for key, (offer, _) in offers.items():
+        used = peak = 0
+        # Negative changes sort first at a shared stop.
+        for _, delta in sorted(events[key]):
+            used += delta
+            peak = max(peak, used)
+        result[key] = {"availableSeats": max(0, int(offer["seats"]) - peak),
+                       "bookingClosed": key in closed or ride_post_expired(offer)}
+    return result
+
+
+def repeat_offers(con, ids):
+    """Only siblings of the same published departure, excluding edited variants."""
+    if not ids:
+        return {}
+    rows = con.execute(f"""
+        SELECT a.public_id AS anchor, b.* FROM ride_posts a JOIN ride_posts b
+          ON a.repeat_series=b.repeat_series AND a.user_id=b.user_id
+         AND a.origin_lat=b.origin_lat AND a.origin_lng=b.origin_lng
+         AND a.destination_lat=b.destination_lat AND a.destination_lng=b.destination_lng
+         AND a.pickup_time=b.pickup_time AND a.approval_required=b.approval_required
+         AND a.contribution_per_seat IS b.contribution_per_seat
+         AND b.pickup_date>=a.pickup_date
+        WHERE a.public_id IN ({','.join('?' for _ in ids)}) AND a.repeat_series IS NOT NULL
+          AND b.status='ACTIVE' AND b.ride_type='CARPOOL_OFFER'
+        ORDER BY b.pickup_date""", ids)
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["anchor"], []).append(row)
+    return groups
+
+
+def search_inventory(con, ids, trip):
+    groups = repeat_offers(con, ids)
+    keys = list(dict.fromkeys(ids + [r["public_id"] for group in groups.values() for r in group]))
+    inventory = {}
+    for start in range(0, len(keys), 400):
+        inventory.update(carpool_availability(con, keys[start:start+400], trip))
+    for key, group in groups.items():
+        if key in inventory and len(group) > 1:
+            inventory[key]["repeatDates"] = [
+                {"id": r["public_id"], "date": r["pickup_date"],
+                 "availableSeats": inventory[r["public_id"]]["availableSeats"],
+                 "bookingClosed": inventory[r["public_id"]]["bookingClosed"]}
+                for r in group if r["public_id"] in inventory
+            ]
+    return inventory
+
+
+def book_repeat_dates(con, request, offer, ids):
+    """Extend the first successful request inside the same write transaction."""
+    key = offer["public_id"]
+    siblings = {r["public_id"]: r for r in repeat_offers(con, [key]).get(key, [])}
+    if not set(ids).issubset(siblings) or len({siblings[i]["pickup_date"] for i in ids}) != len(ids):
+        raise ValueError("These dates no longer belong to the same departure.")
+    group = secrets.token_hex(16)
+    inventory = carpool_availability(con, ids[1:], request)
+    for index, public_id in enumerate(ids):
+        target = siblings[public_id]
+        rid = request["id"]
+        if index:
+            day = target["pickup_date"]
+            error = carpool_booking_error(inventory.get(public_id), request["seats"])
+            if error:
+                raise ValueError(f"{day} · {error}")
+            existing = con.execute("""SELECT r.*, d.status AS prior, d.booking_kind
+                FROM ride_posts r LEFT JOIN ride_dispatch_notifications d
+                ON d.request_ride_post_id=r.id AND d.driver_ride_post_id=?
+                WHERE r.user_id=? AND r.ride_type='CARPOOL_REQUEST' AND r.status IN ('ACTIVE','ACCEPTED')
+                  AND (d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS','PENDING')
+                    OR (r.pickup_date=? AND r.pickup_time=? AND r.origin_label=? AND r.destination_label=?))
+                ORDER BY d.status IS NULL,r.id DESC LIMIT 1""",
+                (target["id"], request["user_id"], day, target["pickup_time"],
+                 request["origin_label"], request["destination_label"])).fetchone()
+            if existing:
+                if (existing["status"] != "ACTIVE" or existing["prior"] and
+                    (existing["prior"] != "PENDING" or existing["booking_kind"] != "MATCH")
+                    or any(existing[k] != request[k] for k in
+                           ("origin_lat","origin_lng","destination_lat","destination_lng","seats","pickup_time"))):
+                    raise ValueError(f"{day} already has a request. Check Activity.")
+                rid = existing["id"]
+            else:
+                rid = con.execute("""INSERT INTO ride_posts
+                    (public_id,user_id,ride_type,rider_role,title,origin_label,origin_lat,origin_lng,
+                     destination_label,destination_lat,destination_lng,city_label,pickup_date,pickup_time,
+                     start_date,seats,luggage,accessibility,max_detour_minutes,max_pickup_distance_miles,
+                     departure_flex_minutes,contribution_per_seat,approval_required,preferences,notes,private_points,status)
+                    SELECT ?,user_id,ride_type,rider_role,title,origin_label,origin_lat,origin_lng,
+                     destination_label,destination_lat,destination_lng,city_label,?,?,?,seats,luggage,
+                     accessibility,max_detour_minutes,max_pickup_distance_miles,departure_flex_minutes,
+                     contribution_per_seat,approval_required,preferences,notes,private_points,'ACTIVE'
+                    FROM ride_posts WHERE id=?""",
+                    (ride_public_id(), day, target["pickup_time"], day, request["id"])).lastrowid
+            child = con.execute("SELECT * FROM ride_posts WHERE id=?", (rid,)).fetchone()
+            result = create_ride_dispatch_notifications(con, child, request["user_id"], target["id"],
+                                                        allow_instant_accept=True, booking_kind="REQUEST")
+            if not (result["instantAccepted"] or result["notifiedCount"]):
+                raise ValueError(f"{day} is unavailable. Refresh and select dates again.")
+        con.execute("""UPDATE ride_dispatch_notifications SET request_group=?
+                       WHERE request_ride_post_id=? AND driver_ride_post_id=?""", (group, rid, target["id"]))
 
 
 def carpool_booking_error(availability: dict[str, object] | None, seats: int) -> str:
@@ -23388,7 +23493,7 @@ def queued_carpool_status_is_stale(con: sqlite3.Connection, notification_data: d
         pending = con.execute("""SELECT 1 FROM ride_dispatch_notifications
             WHERE request_ride_post_id=? AND driver_ride_post_id=? AND status='PENDING' AND booking_kind='MATCH'""",
             (request["id"], offer["id"])).fetchone()
-        return not pending or bool(carpool_booking_error(carpool_availability(con, [offer_id]).get(offer_id), request["seats"]))
+        return not pending or bool(carpool_booking_error(carpool_availability(con, [offer_id], request).get(offer_id), request["seats"]))
     if str(notification_data.get("type") or "").upper() != "CARPOOL_STATUS":
         return False
     status = str(notification_data.get("status") or "").upper()
@@ -23488,7 +23593,7 @@ def mobile_ride_payload(
         "pickupTime": row_value(row, "pickup_time"),
         # This is calculated in the ride's own timezone (for example IST for
         # an India route), not the viewer's device timezone.
-        "canReportDriverNoShow": ride_pickup_no_show_eligible(row),
+        "canReportDriverNoShow": False,
         "startDate": row_value(row, "start_date"),
         "endDate": row_value(row, "end_date"),
         "daysOfWeek": [item.strip() for item in row_value(row, "days_of_week").split(",") if item.strip()],
@@ -23927,7 +24032,7 @@ def create_ride_dispatch_notifications(
         # the driver's offer.  Pending requests remain safe too because the
         # same calculation is repeated transactionally at driver acceptance.
         requested_seats = max(1, int(row_value(request_row, "seats") or 1))
-        inventory = carpool_availability(con, [driver["public_id"]])
+        inventory = carpool_availability(con, [driver["public_id"]], request_row)
         if carpool_booking_error(inventory.get(driver["public_id"]), requested_seats):
             continue
         cursor = con.execute(
@@ -23972,6 +24077,7 @@ def create_ride_dispatch_notifications(
                     (int(row_value(request_row, "id") or 0), dispatch_id),
                 )
                 con.execute("UPDATE ride_posts SET status = 'ACCEPTED' WHERE id = ?", (int(row_value(request_row, "id") or 0),))
+                replan_active_ride_stops(con, driver_user_id, int(driver["id"]))
                 instant_accepted = True
                 if driver_user_id:
                     instant_driver_user_ids.append(driver_user_id)
@@ -24077,7 +24183,7 @@ def replan_active_ride_stops(
     con: sqlite3.Connection,
     driver_user_id: int,
     driver_ride_post_id: int,
-) -> None:
+) -> int | None:
     """Persist the remaining fixed-stop plan for one driver's active ride.
 
     This is deliberately a small, deterministic planner.  It never uses a
@@ -24150,10 +24256,7 @@ def replan_active_ride_stops(
             ordered_pickups.append(locked)
         start = point(locked, locked_phase) or start
 
-    # Keep accepted pickups ahead of every drop-off.  This gives riders a
-    # stable, understandable rule: once confirmed, their fixed pickup order is
-    # optimized until the driver starts toward one; then that current stop is
-    # frozen and only the remaining stops can change.
+    # Preserve the proximity plan for overlapping trips.
     waiting_pickups = [
         row for row in rows
         if str(row_value(row, "status") or "").upper() == "ACCEPTED"
@@ -24170,13 +24273,6 @@ def replan_active_ride_stops(
         start = point(chosen, "PICKUP") or start
         waiting_pickups.remove(chosen)
 
-    # Riders already in the car are fixed to their agreed destinations.  They
-    # are sequenced after the remaining pickups unless a drop-off is already
-    # the locked current stop.
-    # Plan every confirmed rider's destination now, including riders who have
-    # not boarded yet.  That gives Maps a complete stable itinerary (all
-    # pickups, then all destinations), while later transitions simply remove
-    # completed stops instead of inventing a new destination order.
     future_dropoffs = [
         row for row in rows
         if not (locked and int(row_value(row, "dispatch_id") or 0) == int(row_value(locked, "dispatch_id") or 0)
@@ -24194,9 +24290,14 @@ def replan_active_ride_stops(
         start = point(chosen, "DROPOFF") or start
         future_dropoffs.remove(chosen)
 
-    # Orders are deliberately phase-specific.  A rider can be pickup #3 yet
-    # drop-off #1 after all passengers are onboard; one column cannot express
-    # both facts without making the client invent a different itinerary.
+    offer = con.execute("SELECT * FROM ride_posts WHERE id=?", (driver_ride_post_id,)).fetchone()
+    order = mixed_stop_order(offer, (
+        (r["dispatch_id"], r["status"], r["journey_phase"], r) for r in rows
+    ))
+    if order:
+        ordered_pickups.sort(key=lambda r: order[r["dispatch_id"], 1])
+        ordered_dropoffs.sort(key=lambda r: order[r["dispatch_id"], 0])
+
     active_ids = [int(row_value(row, "dispatch_id") or 0) for row in rows]
     if active_ids:
         placeholders = ",".join("?" for _ in active_ids)
@@ -24215,59 +24316,53 @@ def replan_active_ride_stops(
             (index, int(row_value(row, "dispatch_id") or 0)),
         )
 
-
-def promote_next_pickup_if_idle(
-    con: sqlite3.Connection,
-    driver_user_id: int,
-    driver_ride_post_id: int,
-) -> dict[str, object] | None:
-    """Start the next persisted pickup only when no stop is already active.
-
-    This is used after a future rider or the active pickup cancels.  It does
-    not choose a new route: ``replan_active_ride_stops`` has already written
-    the safe remaining order.  Keeping promotion here also prevents two
-    rider cards from ever becoming EN_ROUTE at the same time.
-    """
-    active = con.execute(
-        """
-        SELECT id FROM ride_dispatch_notifications
-        WHERE driver_user_id = ? AND driver_ride_post_id = ?
-          AND status IN ('EN_ROUTE', 'ARRIVED')
-        LIMIT 1
-        """,
-        (driver_user_id, driver_ride_post_id),
-    ).fetchone()
-    if active:
+    if locked:
         return None
-    next_row = con.execute(
-        """
-        SELECT notifications.id AS dispatch_id, requests.public_id AS ride_public_id,
-               requests.user_id AS rider_user_id, requests.origin_label AS pickup_label
-        FROM ride_dispatch_notifications notifications
-        JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
-        WHERE notifications.driver_user_id = ? AND notifications.driver_ride_post_id = ?
-          AND notifications.status = 'ACCEPTED'
-        ORDER BY CASE WHEN notifications.stop_order > 0 THEN notifications.stop_order ELSE 999999 END,
-                 notifications.id
-        LIMIT 1
-        """,
-        (driver_user_id, driver_ride_post_id),
-    ).fetchone()
-    if not next_row:
+    if order:
+        return min(order, key=order.get)[0]
+    return (ordered_pickups or ordered_dropoffs)[0]["dispatch_id"]
+
+
+def promote_planned_stop(con, dispatch_id):
+    row = con.execute("""
+        SELECT d.status, r.public_id, r.user_id, r.origin_label, r.destination_label
+        FROM ride_dispatch_notifications d JOIN ride_posts r ON r.id=d.request_ride_post_id
+        WHERE d.id=? AND d.status IN ('ACCEPTED','IN_PROGRESS')
+    """, (dispatch_id,)).fetchone()
+    if not row:
         return None
-    con.execute(
-        """
-        UPDATE ride_dispatch_notifications
-        SET status = 'EN_ROUTE', responded_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND status = 'ACCEPTED'
-        """,
-        (int(row_value(next_row, "dispatch_id") or 0),),
-    )
-    return {
-        "rideId": clean_text_value(row_value(next_row, "ride_public_id"), 40),
-        "riderUserId": int(row_value(next_row, "rider_user_id") or 0),
-        "pickupLabel": clean_text_value(row_value(next_row, "pickup_label"), 180),
-    }
+    dropoff = row["status"] == "IN_PROGRESS"
+    phase = "DROPOFF" if dropoff else "PICKUP"
+    con.execute("""UPDATE ride_dispatch_notifications SET status='EN_ROUTE', journey_phase=?,
+                   responded_at=CURRENT_TIMESTAMP WHERE id=?""", (phase, dispatch_id))
+    return {"rideId": row["public_id"], "riderUserId": row["user_id"], "phase": phase,
+            "pickupLabel": row["destination_label"] if dropoff else row["origin_label"]}
+
+
+def repeat_decision(user_id, group, ids, action):
+    """Use each date's normal transition and lock, reporting any changed dates."""
+    if (action not in {"ACCEPT","DECLINE","CANCELLED","RIDER_CANCELLED"} or
+        not isinstance(group, str) or not group or not isinstance(ids, list) or
+        not 1 <= len(ids) <= 20 or not all(isinstance(i,str) for i in ids) or len(set(ids)) != len(ids)):
+        return 400, {"ok": False, "error": "Check the selected dates."}
+    with db() as con:
+        rows = con.execute("""SELECT r.public_id,r.user_id,d.driver_user_id FROM ride_dispatch_notifications d
+            JOIN ride_posts r ON r.id=d.request_ride_post_id WHERE d.request_group=?""", (group,)).fetchall()
+    rider = action == "RIDER_CANCELLED"
+    if not set(ids).issubset({r["public_id"] for r in rows}) or any(
+            r["user_id" if rider else "driver_user_id"] != user_id for r in rows):
+        return 403, {"ok": False, "error": "These dates are unavailable."}
+    done, failed = [], []
+    for key in ids:
+        code, _ = apply_ride_dispatch_action(user_id, key, action, request_group=group)
+        (done if code == 200 else failed).append(key)
+    if done:
+        status = {"ACCEPT":"ACCEPTED","DECLINE":"DECLINED"}.get(action,"CANCELLED")
+        invalidate_mobile_search_cache("rides")
+        send_mobile_push_for_users([rows[0]["driver_user_id" if rider else "user_id"]],
+            "Repeat rides updated", f"{len(done)} rides · {status.lower()}. Check Activity for dates.",
+            {"type":"CARPOOL_STATUS", "status":status, "rideId":done[0], "repeatCount":len(done), "target":"activity"})
+    return 200, {"ok": True, "updated": done, "failed": failed}
 
 
 def apply_ride_dispatch_action(
@@ -24276,6 +24371,7 @@ def apply_ride_dispatch_action(
     action: str,
     *,
     cancellation_reason: str = "",
+    request_group: str = "",
     pickup_pin: str = "",
 ) -> tuple[int, dict[str, object]]:
     ride_public_id = clean_text_value(ride_public_id, 40)
@@ -24325,16 +24421,23 @@ def apply_ride_dispatch_action(
             return 403, {"ok": False, "error": "You cannot update this ride."}
         current_status = str(row_value(notification, "status") or "PENDING").upper()
         current_phase = str(row_value(notification, "journey_phase") or "PICKUP").upper()
+        if request_group:
+            expected = {"PENDING"} if action in ("ACCEPT","DECLINE") else {"ACCEPTED"}
+            if (notification["request_group"] != request_group or current_status not in expected
+                    or current_phase != "PICKUP"):
+                return 409, {"ok": False, "error": "This date has changed."}
         # The pickup deadline cannot end an onboard passenger's journey.
-        if current_phase == "PICKUP" and current_status != "IN_PROGRESS" and ride_post_expired(request_row):
+        if (current_phase == "PICKUP" and current_status != "IN_PROGRESS" and ride_post_expired(request_row)
+                and not continuing_pickup(con, notification["driver_ride_post_id"], current_status)):
             return 409, {"ok": False, "error": "This ride date has passed."}
         if current_phase != "PICKUP" and action in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW", "START_RIDE"}:
             return 409, {"ok": False, "error": "This rider has already boarded."}
-        if action == "RIDER_NO_SHOW" and not ride_pickup_no_show_eligible(request_row):
-            return 409, {
-                "ok": False,
-                "error": "You can report a driver no-show 10 minutes after the scheduled pickup time.",
-            }
+        if action == "RIDER_NO_SHOW":
+            deadline = driver_no_show_deadline(con, request_row, notification["driver_ride_post_id"], current_status, current_phase)
+            if deadline is None:
+                return 409, {"ok": False, "error": "This ride has no scheduled pickup awaiting the driver."}
+            if datetime.now(deadline.tzinfo) < deadline:
+                return 409, {"ok": False, "error": "You can report a driver no-show at the scheduled pickup time if the trip hasn't started, or 10 minutes after pickup time if it has."}
         if action == "DRIVER_NO_SHOW" and current_status != "ARRIVED":
             return 409, {"ok": False, "error": "Mark yourself arrived before reporting a rider no-show."}
         next_status = (
@@ -24362,6 +24465,29 @@ def apply_ride_dispatch_action(
         }
         if next_status not in valid_transitions.get(current_status, set()):
             return 409, {"ok": False, "error": f"Cannot change ride request from {current_status} to {next_status}."}
+        if action in ("EN_ROUTE", "START_RIDE"):
+            offer_id = notification["driver_ride_post_id"]
+            other = con.execute("""SELECT 1 FROM ride_dispatch_notifications
+                WHERE driver_ride_post_id=? AND id!=? AND status IN ('EN_ROUTE','ARRIVED') LIMIT 1""",
+                (offer_id, notification["id"])).fetchone()
+            if other:
+                return 409, {"ok": False, "error": "Finish the active stop first."}
+            if current_status == "ACCEPTED":
+                offer = con.execute("SELECT * FROM ride_posts WHERE id=?", (offer_id,)).fetchone()
+                start, _ = carpool_segment(offer, request_row)
+                earlier = con.execute("""SELECT r.* FROM ride_dispatch_notifications d
+                    JOIN ride_posts r ON r.id=d.request_ride_post_id
+                    WHERE d.driver_ride_post_id=? AND d.status IN ('ACCEPTED','IN_PROGRESS')""", (offer_id,))
+                if any(carpool_segment(offer, row)[1] <= start for row in earlier):
+                    return 409, {"ok": False, "error": "Complete the earlier leg first."}
+            if action == "START_RIDE":
+                capacity = con.execute("""SELECT o.seats - COALESCE(SUM(r.seats),0)
+                    FROM ride_posts o LEFT JOIN ride_dispatch_notifications d
+                    ON d.driver_ride_post_id=o.id AND d.status='IN_PROGRESS'
+                    LEFT JOIN ride_posts r ON r.id=d.request_ride_post_id WHERE o.id=? GROUP BY o.id""",
+                    (offer_id,)).fetchone()
+                if not capacity or request_row["seats"] > capacity[0]:
+                    return 409, {"ok": False, "error": "Complete the preceding drop-off first."}
         # A rider who is already onboard cannot silently disappear from an
         # active trip.  Normal cancellation is only for a future pickup;
         # onboard safety concerns go through the dedicated report flow.
@@ -24387,7 +24513,7 @@ def apply_ride_dispatch_action(
             if not driver_offer:
                 return 409, {"ok": False, "error": "This driver offer is no longer available."}
             offer_id = driver_offer["public_id"]
-            error = carpool_booking_error(carpool_availability(con, [offer_id]).get(offer_id), request_row["seats"])
+            error = carpool_booking_error(carpool_availability(con, [offer_id], request_row).get(offer_id), request_row["seats"])
             if error:
                 return 409, {"ok": False, "error": error}
         con.execute(
@@ -24412,233 +24538,41 @@ def apply_ride_dispatch_action(
         # Persist one shared plan after every state change.  The planner keeps
         # the active EN_ROUTE/ARRIVED stop locked, so accepting or cancelling
         # another rider can only affect later stops.
-        replan_active_ride_stops(
-            con,
-            int(row_value(notification, "driver_user_id") or 0),
-            int(row_value(notification, "driver_ride_post_id") or 0),
-        )
-        # Cancelling a future rider only changes future stop numbers.  If the
-        # cancelled rider was the one currently en route, there is no active
-        # pickup left; immediately expose the next persisted pickup instead
-        # of leaving the driver with an empty activity card.
-        if action in {"CANCELLED", "RIDER_CANCELLED"}:
-            promoted = promote_next_pickup_if_idle(
-                con,
-                int(row_value(notification, "driver_user_id") or 0),
-                int(row_value(notification, "driver_ride_post_id") or 0),
-            )
-            if promoted:
-                next_pickup_notification = promoted
-        # A driver can carry more than one confirmed rider. Once the current
-        # rider boards, immediately promote the closest *fixed* remaining
-        # pickup to EN_ROUTE. This is deliberately done in this transaction:
-        # there is never a moment where pickup one is in progress but the
-        # driver has no next destination, and the driver cannot accidentally
-        # start two pickups at once.
-        if action == "START_RIDE":
-            current_pickup_lat = float(row_value(request_row, "origin_lat") or 0)
-            current_pickup_lng = float(row_value(request_row, "origin_lng") or 0)
-            candidates = con.execute(
+        planned_id = replan_active_ride_stops(con, notification["driver_user_id"], notification["driver_ride_post_id"])
+        if planned_id and (action in {"START_RIDE", "COMPLETED"} or
+                           (next_status in {"CANCELLED", "NO_SHOW"} and current_status in {"EN_ROUTE", "ARRIVED"})):
+            next_pickup_notification = promote_planned_stop(con, planned_id)
+        if action == "COMPLETED" and not next_pickup_notification:
+            # The current row was marked COMPLETED above, and no onboard
+            # riders remain.  Contributions are an agreed expectation,
+            # not a FairFares payment or charge.
+            offer_id = notification["driver_ride_post_id"]
+            # Close this occurrence only after every passenger has finished.
+            journey_completed = bool(con.execute("""
+                UPDATE ride_posts SET status='COMPLETED', updated_at=CURRENT_TIMESTAMP
+                WHERE id=? AND ride_type='CARPOOL_OFFER' AND status='ACTIVE'
+                  AND NOT EXISTS (SELECT 1 FROM ride_dispatch_notifications
+                      WHERE driver_ride_post_id=? AND status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS'))
+            """, (offer_id, offer_id)).rowcount)
+            if journey_completed:
+                con.execute("""UPDATE ride_dispatch_notifications
+                    SET status='EXPIRED', responded_at=CURRENT_TIMESTAMP
+                    WHERE driver_ride_post_id=? AND status='PENDING'""", (offer_id,))
+            completion_summary = con.execute(
                 """
-                SELECT next_notification.id AS dispatch_id, next_notification.stop_order,
-                       next_request.public_id AS ride_public_id,
-                       next_request.user_id AS rider_user_id,
-                       next_request.origin_label AS pickup_label,
-                       next_request.origin_lat AS pickup_lat,
-                       next_request.origin_lng AS pickup_lng
-                FROM ride_dispatch_notifications next_notification
-                JOIN ride_posts next_request ON next_request.id = next_notification.request_ride_post_id
-                WHERE next_notification.driver_user_id = ?
-                  AND next_notification.driver_ride_post_id = ?
-                  AND next_notification.id != ?
-                  AND next_notification.status = 'ACCEPTED'
-                ORDER BY CASE WHEN COALESCE(next_notification.stop_order, 0) > 0 THEN next_notification.stop_order ELSE 999999 END,
-                         COALESCE(next_notification.responded_at, next_notification.notified_at), next_notification.id
-                """,
-                (
-                    int(row_value(notification, "driver_user_id") or 0),
-                    int(row_value(notification, "driver_ride_post_id") or 0),
-                    int(row_value(notification, "id") or 0),
-                ),
-            ).fetchall()
-            if candidates:
-                def pickup_sort_key(candidate: sqlite3.Row) -> tuple[float, str]:
-                    candidate_lat = float(row_value(candidate, "pickup_lat") or 0)
-                    candidate_lng = float(row_value(candidate, "pickup_lng") or 0)
-                    if all((current_pickup_lat, current_pickup_lng, candidate_lat, candidate_lng)):
-                        # This runs within BEGIN IMMEDIATE.  Do not invoke a
-                        # route provider here: provider usage accounting can
-                        # open a second SQLite write connection and deadlock
-                        # the pickup handoff. A deterministic straight-line
-                        # comparison is enough to choose the next *fixed*
-                        # pickup; live road ETA is then calculated normally
-                        # outside this transaction for the active rider.
-                        return (
-                            distance_miles_between(
-                                current_pickup_lat,
-                                current_pickup_lng,
-                                candidate_lat,
-                                candidate_lng,
-                            ),
-                            str(row_value(candidate, "ride_public_id") or ""),
-                        )
-                    return float("inf"), str(row_value(candidate, "ride_public_id") or "")
-
-                # The persisted plan is the source of truth.  Keep the
-                # distance fallback for older rows created before stop_order
-                # existed, so upgrading never strands an active ride.
-                planned = next((candidate for candidate in candidates if int(row_value(candidate, "stop_order") or 0) > 0), None)
-                next_candidate = planned or min(candidates, key=pickup_sort_key)
-                con.execute(
-                    """
-                    UPDATE ride_dispatch_notifications
-                    SET status = 'EN_ROUTE', responded_at = CURRENT_TIMESTAMP
-                    WHERE id = ? AND status = 'ACCEPTED'
-                    """,
-                    (int(row_value(next_candidate, "dispatch_id") or 0),),
-                )
-                next_pickup_notification = {
-                    "rideId": clean_text_value(row_value(next_candidate, "ride_public_id"), 40),
-                    "riderUserId": int(row_value(next_candidate, "rider_user_id") or 0),
-                    "pickupLabel": clean_text_value(row_value(next_candidate, "pickup_label"), 180),
-                }
-            else:
-                # All confirmed riders are now onboard. Start the fixed
-                # drop-off loop by choosing the nearest agreed destination;
-                # riders' live locations never influence this order.
-                dropoff_candidates = con.execute(
-                    """
-                    SELECT onboard.id AS dispatch_id, onboard.stop_order, onboard.dropoff_order,
-                           request.public_id AS ride_public_id,
-                           request.user_id AS rider_user_id,
-                           request.destination_label AS dropoff_label,
-                           request.destination_lat AS dropoff_lat,
-                           request.destination_lng AS dropoff_lng
-                    FROM ride_dispatch_notifications onboard
-                    JOIN ride_posts request ON request.id = onboard.request_ride_post_id
-                    WHERE onboard.driver_user_id = ?
-                      AND onboard.driver_ride_post_id = ?
-                      AND onboard.status = 'IN_PROGRESS'
-                      AND COALESCE(onboard.journey_phase, 'PICKUP') = 'ONBOARD'
-                    ORDER BY onboard.id
-                    """,
-                    (int(row_value(notification, "driver_user_id") or 0), int(row_value(notification, "driver_ride_post_id") or 0)),
-                ).fetchall()
-                if dropoff_candidates:
-                    def dropoff_sort_key(candidate: sqlite3.Row) -> tuple[float, str]:
-                        candidate_lat = float(row_value(candidate, "dropoff_lat") or 0)
-                        candidate_lng = float(row_value(candidate, "dropoff_lng") or 0)
-                        if all((current_pickup_lat, current_pickup_lng, candidate_lat, candidate_lng)):
-                            return (distance_miles_between(current_pickup_lat, current_pickup_lng, candidate_lat, candidate_lng), str(row_value(candidate, "ride_public_id") or ""))
-                        return float("inf"), str(row_value(candidate, "ride_public_id") or "")
-
-                    planned_dropoff = min(
-                        (candidate for candidate in dropoff_candidates if int(row_value(candidate, "dropoff_order") or 0) > 0),
-                        key=lambda candidate: int(row_value(candidate, "dropoff_order") or 0),
-                        default=None,
-                    )
-                    next_dropoff = planned_dropoff or min(dropoff_candidates, key=dropoff_sort_key)
-                    con.execute(
-                        """
-                        UPDATE ride_dispatch_notifications
-                        SET status = 'EN_ROUTE', journey_phase = 'DROPOFF',
-                            dropoff_order = CASE WHEN dropoff_order > 0 THEN dropoff_order ELSE 1 END,
-                            responded_at = CURRENT_TIMESTAMP
-                        WHERE id = ? AND status = 'IN_PROGRESS'
-                        """,
-                        (int(row_value(next_dropoff, "dispatch_id") or 0),),
-                    )
-                    next_pickup_notification = {
-                        "rideId": clean_text_value(row_value(next_dropoff, "ride_public_id"), 40),
-                        "riderUserId": int(row_value(next_dropoff, "rider_user_id") or 0),
-                        "pickupLabel": clean_text_value(row_value(next_dropoff, "dropoff_label"), 180),
-                        "phase": "DROPOFF",
-                    }
-        # Completing a drop-off immediately exposes the next agreed
-        # destination. This mirrors the pickup loop and leaves no ambiguous
-        # state between passengers.
-        if action == "COMPLETED" and current_phase == "DROPOFF":
-            current_dropoff_lat = float(row_value(request_row, "destination_lat") or 0)
-            current_dropoff_lng = float(row_value(request_row, "destination_lng") or 0)
-            dropoff_candidates = con.execute(
-                """
-                SELECT onboard.id AS dispatch_id, onboard.stop_order, onboard.dropoff_order,
-                       request.public_id AS ride_public_id,
-                       request.user_id AS rider_user_id,
-                       request.destination_label AS dropoff_label,
-                       request.destination_lat AS dropoff_lat,
-                       request.destination_lng AS dropoff_lng
-                FROM ride_dispatch_notifications onboard
-                JOIN ride_posts request ON request.id = onboard.request_ride_post_id
-                WHERE onboard.driver_user_id = ?
-                  AND onboard.driver_ride_post_id = ?
-                  AND onboard.status = 'IN_PROGRESS'
-                  AND COALESCE(onboard.journey_phase, 'PICKUP') = 'ONBOARD'
-                ORDER BY onboard.id
+                SELECT COALESCE(SUM(requests.seats), 0) AS rider_count,
+                       COALESCE(SUM(requests.seats * COALESCE(driver_posts.contribution_per_seat, 0)), 0) AS expected_total
+                FROM ride_dispatch_notifications completed
+                JOIN ride_posts requests ON requests.id = completed.request_ride_post_id
+                JOIN ride_posts driver_posts ON driver_posts.id = completed.driver_ride_post_id
+                WHERE completed.driver_user_id = ?
+                  AND completed.driver_ride_post_id = ?
+                  AND completed.status = 'COMPLETED'
                 """,
                 (int(row_value(notification, "driver_user_id") or 0), int(row_value(notification, "driver_ride_post_id") or 0)),
-            ).fetchall()
-            if dropoff_candidates:
-                planned_dropoff = min(
-                    (candidate for candidate in dropoff_candidates if int(row_value(candidate, "dropoff_order") or 0) > 0),
-                    key=lambda candidate: int(row_value(candidate, "dropoff_order") or 0),
-                    default=None,
-                )
-                next_dropoff = planned_dropoff or min(
-                    dropoff_candidates,
-                    key=lambda candidate: (
-                        distance_miles_between(current_dropoff_lat, current_dropoff_lng, float(row_value(candidate, "dropoff_lat") or 0), float(row_value(candidate, "dropoff_lng") or 0))
-                        if all((current_dropoff_lat, current_dropoff_lng, float(row_value(candidate, "dropoff_lat") or 0), float(row_value(candidate, "dropoff_lng") or 0))) else float("inf"),
-                        str(row_value(candidate, "ride_public_id") or ""),
-                    ),
-                )
-                con.execute(
-                    """
-                    UPDATE ride_dispatch_notifications
-                    SET status = 'EN_ROUTE', journey_phase = 'DROPOFF',
-                        dropoff_order = CASE WHEN dropoff_order > 0 THEN dropoff_order ELSE 1 END,
-                        responded_at = CURRENT_TIMESTAMP
-                    WHERE id = ? AND status = 'IN_PROGRESS'
-                    """,
-                    (int(row_value(next_dropoff, "dispatch_id") or 0),),
-                )
-                next_pickup_notification = {
-                    "rideId": clean_text_value(row_value(next_dropoff, "ride_public_id"), 40),
-                    "riderUserId": int(row_value(next_dropoff, "rider_user_id") or 0),
-                    "pickupLabel": clean_text_value(row_value(next_dropoff, "dropoff_label"), 180),
-                    "phase": "DROPOFF",
-                }
-            else:
-                # The current row was marked COMPLETED above, and no onboard
-                # riders remain.  Contributions are an agreed expectation,
-                # not a FairFares payment or charge.
-                offer_id = notification["driver_ride_post_id"]
-                # Close this occurrence only after every passenger has finished.
-                journey_completed = bool(con.execute("""
-                    UPDATE ride_posts SET status='COMPLETED', updated_at=CURRENT_TIMESTAMP
-                    WHERE id=? AND ride_type='CARPOOL_OFFER' AND status='ACTIVE'
-                      AND NOT EXISTS (SELECT 1 FROM ride_dispatch_notifications
-                          WHERE driver_ride_post_id=? AND status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS'))
-                """, (offer_id, offer_id)).rowcount)
-                if journey_completed:
-                    con.execute("""UPDATE ride_dispatch_notifications
-                        SET status='EXPIRED', responded_at=CURRENT_TIMESTAMP
-                        WHERE driver_ride_post_id=? AND status='PENDING'""", (offer_id,))
-                completion_summary = con.execute(
-                    """
-                    SELECT COALESCE(SUM(requests.seats), 0) AS rider_count,
-                           COALESCE(SUM(requests.seats * COALESCE(driver_posts.contribution_per_seat, 0)), 0) AS expected_total
-                    FROM ride_dispatch_notifications completed
-                    JOIN ride_posts requests ON requests.id = completed.request_ride_post_id
-                    JOIN ride_posts driver_posts ON driver_posts.id = completed.driver_ride_post_id
-                    WHERE completed.driver_user_id = ?
-                      AND completed.driver_ride_post_id = ?
-                      AND completed.status = 'COMPLETED'
-                    """,
-                    (int(row_value(notification, "driver_user_id") or 0), int(row_value(notification, "driver_ride_post_id") or 0)),
-                ).fetchone()
-                completed_rider_count = int(row_value(completion_summary, "rider_count") or 0)
-                expected_contribution_total = float(row_value(completion_summary, "expected_total") or 0)
+            ).fetchone()
+            completed_rider_count = int(row_value(completion_summary, "rider_count") or 0)
+            expected_contribution_total = float(row_value(completion_summary, "expected_total") or 0)
         if next_status == "ACCEPTED":
             con.execute(
                 """
@@ -24660,12 +24594,13 @@ def apply_ride_dispatch_action(
             con.execute(
                 """
                 UPDATE ride_dispatch_notifications
-                SET status = ?, responded_at = COALESCE(responded_at, CURRENT_TIMESTAMP),
+                SET status = CASE WHEN ? = 'NO_SHOW' AND status = 'PENDING' THEN 'DECLINED' ELSE ? END,
+                    responded_at = COALESCE(responded_at, CURRENT_TIMESTAMP),
                     cancellation_reason = ?, cancelled_by_user_id = ?
                 WHERE request_ride_post_id = ?
                   AND status IN ('PENDING', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
                 """,
-                (next_status, clean_text_value(cancellation_reason, 240), user_id, int(row_value(request_row, "id") or 0)),
+                (next_status, next_status, clean_text_value(cancellation_reason, 240), user_id, int(row_value(request_row, "id") or 0)),
             )
             con.execute("UPDATE ride_posts SET status = ? WHERE id = ?", (next_status, int(row_value(request_row, "id") or 0)))
         elif action in {"CANCELLED", "DRIVER_NO_SHOW"}:
@@ -24802,7 +24737,7 @@ def apply_ride_dispatch_action(
     # the next stop, both people are notified, while the actor's own most
     # recent notification still reflects the action they just performed.
     # Cancelling a saved search must not alert an unrequested driver.
-    if not (rider_action and current_status == "PENDING" and notification["booking_kind"] == "MATCH"):
+    if not request_group and not (rider_action and current_status == "PENDING" and notification["booking_kind"] == "MATCH"):
         send_mobile_push_for_users(
             [driver_user_id if rider_action else requester_user_id],
             push_title,
@@ -25193,6 +25128,60 @@ def mobile_rental_quote_payload(row: sqlite3.Row | dict[str, object]) -> dict[st
     }
 
 
+def india_housing_center(city):
+    with db() as con:
+        point = locality.exact_city(con, city)
+    if point:
+        return point
+    point = accommodation_location_point(city, allow_refresh=False)
+    # A prefix, station, or neighbourhood is not evidence of a city center.
+    label = point.get("label") or ""
+    if (point.get("source") != "offline-catalogue" and locality.key(label) == locality.key(city)
+            and locality.region(label) == locality.region(city)):
+        return point
+    return {}
+
+
+def housing_search_city(value):
+    """Complete unqualified city names only when the local catalogue is unambiguous."""
+    label = locality.city_label(value.strip())
+    if len(label) < 3 or label in locality.CITIES:
+        return label
+    if "," in label:
+        explicit_india = label.lower().endswith((", india", ", in")) and label.count(",") >= 2
+        full_state = label.count(",") == 1 and len(label.split(",")[1].strip()) > 2
+        if (explicit_india or full_state) and locality.region(label):
+            with db() as con:
+                exact = locality.exact_city(con, label)
+            if exact and (full_state or locality.key(label) != locality.key(exact["label"])):
+                return exact["label"]
+        return label
+    candidates = location_catalog_suggestions(label, cities_only=True, limit=30)
+    if not any(p.get("country") != "IN" and locality.key(p.get("name")) == locality.key(label) for p in candidates):
+        with db() as con:
+            exact_place = locality.exact_city(con, label)
+        if exact_place:
+            return exact_place["label"]
+        # Some independent cities are still catalogued as populated suburbs.
+        # Use only the state as a hint. A city lookup must verify the center.
+        if not candidates:
+            with db() as con:
+                hints = con.execute("""SELECT DISTINCT admin1_name FROM location_catalog
+                    WHERE search_name>=? AND search_name<? AND country_code='IN'
+                      AND location_type='NEIGHBORHOOD' AND city_name='' AND population>0
+                      AND name=? COLLATE NOCASE AND admin1_name!='' LIMIT 2""",
+                    (normalize_location_catalog_search(label), normalize_location_catalog_search(label)+"\uffff", label)).fetchall()
+            if len(hints)==1:
+                return f"{label}, {hints[0][0]}, IN"
+    exact = {(p.get("country"), p.get("state")) for p in candidates
+             if locality.key(p.get("name")) == locality.key(label)}
+    if len(exact) == 1 and len(candidates) < 30:
+        country, state = exact.pop()
+        if country == "IN" and state and not state.isdigit():
+            return f"{label}, {state}, IN"
+    return label
+
+
 def mobile_housing_posts(
     city: str = "",
     area: str = "",
@@ -25212,6 +25201,10 @@ def mobile_housing_posts(
     # full-table scan and writes compete with bootstrap, Chitthi, and ride
     # requests on the single SQLite deployment. New listings already retain
     # their selected location; legacy repair is explicit maintenance work.
+    city = housing_search_city(city)
+    india = bool(city and inferred_location_country(city) == "IN" and not post_public_id)
+    if india:
+        area = locality.area_label(city, area)
     typed_city_region = re.search(
         r",\s*([A-Za-z]{2})(?:\s*,\s*(?:US|USA|United States))?\s*$",
         clean_text_value(city, 120),
@@ -25222,7 +25215,7 @@ def mobile_housing_posts(
         clean_text_value(area, 140),
         re.IGNORECASE,
     )
-    if any(
+    if not india and any(
         match and match.group(1).upper() not in COMMUNITY_US_STATE_CODES
         for match in (typed_city_region, typed_area_region)
     ):
@@ -25246,7 +25239,7 @@ def mobile_housing_posts(
         "COALESCE(source_label, '') != 'SAMPLE_DATA'",
     ]
     values: list[object] = []
-    requested_country = (
+    requested_country = "IN" if india else (
         resolve_accommodation_country(area, allow_refresh=False)
         or inferred_location_country(area)
         or resolve_accommodation_country(city, allow_refresh=False)
@@ -25292,7 +25285,10 @@ def mobile_housing_posts(
         values.extend([budget_value, budget_value])
     search_radius_miles = max(0.0, min(100.0, float_from_value(radius) or 0.0))
     focus_query = area or city
-    center = accommodation_location_point(city or focus_query, cached_accommodation_metro_for_place(city or focus_query), allow_refresh=False)
+    if india:
+        center = {} if area else india_housing_center(city)
+    else:
+        center = accommodation_location_point(city or focus_query, cached_accommodation_metro_for_place(city or focus_query), allow_refresh=False)
     if area:
         # Neighborhood names are often ambiguous across cities (for example,
         # Capitol Hill exists in both Denver and Washington, DC). Resolve the
@@ -25300,7 +25296,7 @@ def mobile_housing_posts(
         # city's center instead of trusting a global area-only cache entry.
         city_lat = float(center.get("lat") or 0)
         city_lng = float(center.get("lng") or 0)
-        area_matches = location_catalog_suggestions(
+        area_matches = [] if india else location_catalog_suggestions(
             area,
             limit=3,
             country_code=accommodation_country_code(city),
@@ -25308,7 +25304,10 @@ def mobile_housing_posts(
             near_lat=city_lat,
             near_lng=city_lng,
         )
-        if area_matches:
+        if india:
+            with db() as con:
+                _, center = locality.options(con, city, area, 3)
+        elif area_matches:
             area_match = area_matches[0]
             center = {
                 "label": str(area_match.get("label") or area),
@@ -25321,10 +25320,49 @@ def mobile_housing_posts(
             contextual_lat, contextual_lng = static_accommodation_point(f"{area} {city_name}")
             if contextual_lat and contextual_lng:
                 center = {"label": f"{area}, {city}", "lat": contextual_lat, "lng": contextual_lng, "source": "static"}
+    boundary = housing_city_geography(city, center) if india and not area and not search_radius_miles else {}
+    shape = boundary.get("shape", [])
+    if boundary:
+        center_lat, center_lng = boundary["lat"], boundary["lng"]
     center_lat = float(center_lat or center.get("lat") or 0)
     center_lng = float(center_lng or center.get("lng") or 0)
     radius_search = bool(search_radius_miles and center_lat and center_lng)
-    if area and center_lat and center_lng:
+    if india and area and center.get("label"):
+        area = str(center["label"]).split(",")[0]
+    if india and search_radius_miles and not radius_search:
+        return []
+    spatial_india = bool(india and center_lat and center_lng and 6 < center_lat < 38 and 67 < center_lng < 98)
+    nearby_miles = search_radius_miles or 5 / 1.609344
+    if india:
+        root = city.split(",")[0].strip()
+        city_filter = "(city = ? COLLATE NOCASE OR city LIKE ? ESCAPE '!')"
+        values.extend((root, locality.city_pattern(root)))
+        if spatial_india and (area or radius_search):
+            # Bound the same-city scan too. Retain unlocated exact matches for
+            # neighborhood searches without a user-selected distance limit.
+            city_filter += " AND ((lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?)"
+            values.extend(geography.bounds(center_lat, center_lng, nearby_miles, []))
+            if not radius_search:
+                city_filter += """ OR locality_id IS NULL OR locality_id IN (
+                    SELECT id FROM housing_localities WHERE state_key=? AND city_key=? AND name_key=?)"""
+                values.extend((locality.region(city), locality.key(city), locality.key(area)))
+            city_filter += ")"
+        if spatial_india:
+            # Only an independently verified locality can bring a home from
+            # another municipality into the results. Its city remains unchanged.
+            city_filter += """ OR locality_id IN (
+                SELECT id FROM housing_localities WHERE status='VERIFIED'
+                AND geo_lat BETWEEN ? AND ? AND geo_lng BETWEEN ? AND ?)"""
+            values.extend(geography.bounds(center_lat, center_lng, nearby_miles, shape))
+        clauses.append(f"({city_filter})")
+        # With no area pin only exact names qualify. Avoid building cards and
+        # resolving coordinates for every other registered listing in this city.
+        if area and not (center_lat and center_lng):
+            clauses.append("""(locality_id IS NULL OR locality_id IN (
+                SELECT id FROM housing_localities WHERE state_key=? AND city_key=? AND name_key=?
+            ))""")
+            values.extend((locality.region(city), locality.key(city), locality.key(area)))
+    elif area and center_lat and center_lng:
         # First narrow the database scan to a rectangle around the requested
         # radius. The exact circular distance is still enforced below. Without
         # this bound, a recent-row LIMIT can discard older nearby listings before
@@ -25367,7 +25405,7 @@ def mobile_housing_posts(
     # the default city browse must not silently discard listings in known
     # member cities such as Aurora, Englewood, Lone Tree, or Parker.
     metro_city_labels: tuple[str, ...] = ()
-    if city and not post_public_id and not (area or "").strip() and not radius_search:
+    if not india and city and not post_public_id and not (area or "").strip() and not radius_search:
         canonical_metro_cities: list[str] = []
         for variant in community_local_city_variants(city):
             city_name, _region = split_city_state(variant)
@@ -25384,7 +25422,7 @@ def mobile_housing_posts(
                 metro_checks.extend(("city = ? COLLATE NOCASE", "city LIKE ? COLLATE NOCASE"))
                 values.extend((label, f"{label},%"))
             clauses.append(f"({' OR '.join(metro_checks)})")
-    raw_search_terms = () if post_public_id or (area or "").strip() or radius_search or metro_city_labels else (city,)
+    raw_search_terms = () if india or post_public_id or (area or "").strip() or radius_search or metro_city_labels else (city,)
     for raw_term in raw_search_terms:
         term = (raw_term or "").strip()
         if not term:
@@ -25439,8 +25477,8 @@ def mobile_housing_posts(
     # city searches can page directly in SQLite.
     # Area candidates are already bounded geographically and must all reach the
     # exact-distance sorter; limiting by creation time here produces false misses.
-    sql_limit = -1 if (area and center_lat and center_lng) or radius_search else (min(100, offset + limit) if area else limit)
-    sql_offset = 0 if area or radius_search else offset
+    sql_limit = -1 if spatial_india or (area and (india or (center_lat and center_lng))) or radius_search else (min(100, offset + limit) if area else limit)
+    sql_offset = 0 if spatial_india or area or radius_search else offset
     where_sql = " AND ".join(clauses)
     with db() as con:
         rows = con.execute(
@@ -25456,6 +25494,14 @@ def mobile_housing_posts(
             """,
             (*values, sql_limit, sql_offset),
         ).fetchall()
+        verified = {}
+        if spatial_india:
+            ids = {row["locality_id"] for row in rows if row["locality_id"]}
+            if ids:
+                verified = {entry["id"]: entry for entry in con.execute("""
+                    SELECT id, city_key, state_key, geo_lat, geo_lng FROM housing_localities
+                    WHERE status='VERIFIED' AND geo_lat BETWEEN ? AND ? AND geo_lng BETWEEN ? AND ?""",
+                    geography.bounds(center_lat, center_lng, nearby_miles, shape)) if entry["id"] in ids}
     area_terms: list[str] = []
     if area:
         area_terms = [area, area.replace(", ", ","), area.replace(",", ", ")]
@@ -25476,8 +25522,18 @@ def mobile_housing_posts(
     repaired_coordinates: list[tuple[float, float, int]] = []
     requested_city_name, _requested_region = split_city_state(city or area)
     requested_city_name = requested_city_name.strip().lower()
-    requested_us_state = explicit_us_state_from_label(area) or explicit_us_state_from_label(city)
+    requested_us_state = "" if india else explicit_us_state_from_label(area) or explicit_us_state_from_label(city)
     for row in rows:
+        other_city = india and locality.key(row["city"]) != locality.key(city)
+        verified_point = verified.get(row["locality_id"]) if spatial_india else None
+        if other_city:
+            if (not verified_point or verified_point["city_key"] != locality.key(row["city"])
+                    or verified_point["state_key"] != locality.region(row["city"])):
+                continue
+        elif india and locality.region(city):
+            stored_region = locality.region(row_value(row, "city"))
+            if (area or stored_region) and stored_region != locality.region(city):
+                continue
         listing_city_name, listing_region = split_city_state(row_value(row, "city"))
         listing_states = {
             state for state in (
@@ -25498,8 +25554,11 @@ def mobile_housing_posts(
         if requested_us_state and any(state != requested_us_state for state in listing_states):
             continue
         item = dict(payloads_by_post_id.get(int(row_value(row, "id") or 0), {}))
-        lat, lng, used_city_fallback = accommodation_post_search_point(row)
-        if used_city_fallback and row_value(row, "street_address"):
+        if verified_point:
+            lat, lng, used_city_fallback = verified_point["geo_lat"], verified_point["geo_lng"], False
+        else:
+            lat, lng, used_city_fallback = accommodation_post_search_point(row)
+        if not india and used_city_fallback and row_value(row, "street_address"):
             precise_point = precise_accommodation_location_point(accommodation_address_label(row))
             precise_lat = float(precise_point.get("lat") or 0)
             precise_lng = float(precise_point.get("lng") or 0)
@@ -25533,7 +25592,27 @@ def mobile_housing_posts(
             # ranking, but they are not the listing's measured position. Do
             # not publish a numeric distance that can appear as a false "0 mi".
             item["distanceMiles"] = None if used_city_fallback else distance
-        if area:
+        if india and not area and not radius_search:
+            if other_city:
+                inside = (geography.contains(shape, lat, lng) if shape else
+                          distance_miles_between(center_lat, center_lng, lat, lng) <= nearby_miles)
+                if not inside:
+                    continue
+                if not shape:
+                    item["localityMatch"] = "nearby"
+            rank = int(other_city and not shape)
+        elif india and (area or radius_search):
+            exact = not other_city and locality.matches(city, area, (row_value(row, f) for f in
+                ("primary_neighborhood", "area_or_apartment", "city_area_zip")))
+            measured = distance is not None and not used_city_fallback
+            within = measured and distance_miles_between(center_lat, center_lng, lat, lng) <= (search_radius_miles or 5 / 1.609344)
+            if not within and (not exact or radius_search):
+                continue
+            rank = 0 if exact or not area else 1
+            if area:
+                item["localityMatch"] = "exact" if exact else "nearby"
+            item["distanceMiles"] = distance if measured else None
+        elif area:
             area_match = row_matches_terms(row, area_terms)
             city_match = row_matches_terms(row, city_terms)
             nearby_limit = search_radius_miles or 60
@@ -25608,7 +25687,7 @@ def mobile_housing_posts(
         )
     )
     ranked_payloads.sort(key=lambda entry: (entry[0], entry[1]))
-    ranked_page = ranked_payloads[offset:offset + limit] if area or radius_search else ranked_payloads[:limit]
+    ranked_page = ranked_payloads[offset:offset + limit] if spatial_india or area or radius_search else ranked_payloads[:limit]
     matched_posts = [item for _, _, item in ranked_page]
     # Marketplace search must represent only real member listings and Ask
     # offers.  Do not fill an empty result with generated demo properties:
@@ -25934,6 +26013,192 @@ def accommodation_metro_context(search_metro: str, search_area: str) -> dict[str
     }
 
 
+def location_geo_client(city, area="", *, ride=False):
+    """Reserve each HTTP attempt across workers sharing the housing database."""
+    def request(url, timeout):
+        endpoint = urllib.parse.urlsplit(url).path
+        boundary = endpoint == "/v1/boundaries/part-of"
+        try:
+            total_limit = int(os.getenv("LOCATION_GEOAPIFY_REQUESTS_24H", "100"))
+            limit = total_limit if ride else int(os.getenv("HOUSING_GEOAPIFY_REQUESTS_24H", "50"))
+            boundary_limit = int(os.getenv("HOUSING_GEOAPIFY_BOUNDARIES_24H", "3")) if boundary else 0
+        except ValueError:
+            limit = 0
+        if limit <= 0:
+            raise RuntimeError("Location enrichment disabled")
+        scope = (endpoint, locality.region(city), locality.key(city), locality.key(area))
+        # Ride queries may contain private addresses. Keep only an anonymous
+        # budget entry. Existing single-flight and public caches handle reuse.
+        fingerprint = "" if ride else hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+        try:
+            with db(busy_timeout_ms=250) as con:
+                con.execute("BEGIN IMMEDIATE")
+                now = time.time()
+                cutoff = now - 86400
+                if not ride and con.execute("SELECT 1 FROM housing_geo_requests WHERE fingerprint=? AND retry_at>?",
+                               (fingerprint, now)).fetchone():
+                    raise RuntimeError("Recent housing lookup")
+                total, housing, polygons = con.execute("""SELECT count(*),
+                    count(CASE WHEN feature IN ('housing','boundary') THEN 1 END),
+                    count(CASE WHEN feature='boundary' THEN 1 END)
+                    FROM housing_geo_requests WHERE requested_at>?""", (cutoff,)).fetchone()
+                if boundary and polygons >= boundary_limit:
+                    raise RuntimeError("Housing boundary limit reached")
+                if total >= total_limit or (not ride and housing >= limit):
+                    raise RuntimeError("Location request limit reached")
+                con.execute("DELETE FROM housing_geo_requests WHERE requested_at<=?", (cutoff,))
+                ident = con.execute("""INSERT INTO housing_geo_requests(fingerprint,requested_at,retry_at,feature)
+                                      VALUES (?,?,?,?)""", (fingerprint, now, now + 600, "ride" if ride else "boundary" if boundary else "housing")).lastrowid
+        except sqlite3.Error as exc:
+            raise RuntimeError("Housing budget unavailable") from exc
+        # No database lock during network I/O. Errors retain the short cooldown.
+        response = google_api_get(url, timeout=timeout)
+        if area or (not ride and not boundary and isinstance(response, dict) and not response.get("results")):
+            try:
+                with db(busy_timeout_ms=250) as con:
+                    con.execute("UPDATE housing_geo_requests SET retry_at=? WHERE id=?", (now + 21600, ident))
+            except sqlite3.Error:
+                pass  # The attempt is already counted.
+        return response
+    return request
+
+
+def housing_city_geography(city, point, *, enrich=False):
+    """Use a public city center for administrative lookup, never the member's GPS."""
+    if not locality.region(city):
+        return {}
+    with db() as con:
+        saved = geography.stored(con, city)
+    if saved or not enrich or not geoapify_routing_key():
+        return saved
+    def load_boundary():
+        if api_rate_limit_retry_after("housing-geoapify", "global", 30, 60):
+            return {}
+        public_point = point if (locality.key(point.get("label")) == locality.key(city)
+                                 and locality.region(point["label"]) == locality.region(city)) else {}
+        # Expired shapes need a refresh, but their verified center is reusable.
+        if not public_point:
+            with db() as con:
+                previous = con.execute("""SELECT lat,lng FROM housing_city_geography
+                    WHERE state_key=? AND city_key=?""", (locality.region(city),locality.key(city))).fetchone()
+            if previous:
+                public_point = dict(lat=previous[0], lng=previous[1])
+        data = geography.fetch(city, public_point, geoapify_routing_key(), location_geo_client(city))
+        if data:
+            with db() as con:
+                geography.save(con, city, data)
+            invalidate_mobile_search_cache("housing")
+            invalidate_mobile_search_cache("location-options")
+        return data
+    return cached_mobile_search(("housing-boundary", locality.region(city), locality.key(city)), load_boundary)[0]
+
+
+def housing_area_lookup(city, area):
+    """One explicit lookup. Never send private street, unit or contact fields."""
+    if not locality.region(city) or "," in area or not locality.public_name(city.split(",")[0]) or not locality.public_name(city.split(",")[1]):
+        return {}
+    label = locality.public_name(locality.area_label(city, area))
+    if not label or not geoapify_routing_key() or inferred_location_country(city) != "IN":
+        return {}
+    params = urllib.parse.urlencode({"text": f"{label}, {city}", "format": "json", "limit": 4,
+                                     "filter": "countrycode:in", "apiKey": geoapify_routing_key()})
+    try:
+        response = location_geo_client(city, label)("https://api.geoapify.com/v1/geocode/search?" + params, timeout=3)
+        for item in response.get("results", []):
+            if str(item.get("country_code")).upper() != "IN" or locality.key(item.get("city")) != locality.key(city):
+                continue
+            if locality.region(city) and locality.region("city," + str(item.get("state") or "")) != locality.region(city):
+                continue
+            kind = item.get("result_type")
+            if kind not in ("suburb", "district"):
+                continue
+            name = item.get(kind) or item.get("name")
+            if not isinstance(name, str) or not locality.matches(city, label, [name]):
+                continue
+            if not valid_ride_coordinate_pair(item.get("lat"), item.get("lon")):
+                continue
+            lat, lng = float(item["lat"]), float(item["lon"])
+            if 6 < lat < 38 and 67 < lng < 98:
+                return {"lat": lat, "lng": lng, "source": "geoapify", "label": label}
+    except (ValueError, TypeError, OSError, AttributeError, RuntimeError):
+        pass
+    return {}
+
+
+def resolve_housing_area(city, area):
+    """Called only on submit, after city-scoped local lookup missed."""
+    if not area or not locality.region(city):
+        return {}
+    label = locality.area_label(city, area)
+    if "," in area or not locality.public_name(label) or public_content_moderation_error(city, label):
+        return {}
+
+    def lookup():
+        # A ride autocomplete hit must pass the same city/state and type
+        # requirements as a direct housing result. Never infer from proximity.
+        with db() as con:
+            row = con.execute("""SELECT main, lat, lng FROM geo_location_cache
+                WHERE search_name=? AND country_code='IN' AND city_key=? AND state_key=?
+                  AND result_type IN ('suburb','district') AND cached_at >= datetime('now',?)
+                ORDER BY cached_at DESC LIMIT 1""",
+                (normalize_location_catalog_search(label), locality.key(city), locality.region(city),
+                 f"-{GEO_LOCATION_CACHE_DAYS} days")).fetchone()
+        if (row and locality.matches(city, label, [row[0]]) and
+                6 < row[1] < 38 and 67 < row[2] < 98):
+            point = dict(label=label, lat=row[1], lng=row[2], source="geoapify-cache")
+        else:
+            if not geoapify_routing_key() or api_rate_limit_retry_after("housing-geoapify", "global", 30, 60):
+                return {}
+            point = housing_area_lookup(city, label)
+        if not point:
+            return {}
+        with db() as con:
+            record = locality.register(con, city, label, None)
+            if not record:
+                return {}
+            con.execute("""UPDATE housing_localities SET geo_lat=?, geo_lng=?, status='VERIFIED'
+                           WHERE id=? AND status!='REJECTED'""",
+                        (point["lat"], point["lng"], record["id"]))
+        invalidate_mobile_search_cache("location-options")
+        return point
+
+    result, _ = cached_mobile_search(("housing-geoapify", locality.region(city), locality.key(city), locality.key(label)), lookup)
+    return result
+
+
+def committed_housing_city(query):
+    """One budgeted city-only lookup. Never send the area or a private address."""
+    if (not geoapify_routing_key() or len(query) < 3 or not locality.public_name(query)
+            or any(c.isdigit() for c in query) or public_content_moderation_error(query)):
+        return ""
+    def lookup():
+        if api_rate_limit_retry_after("housing-geoapify", "global", 30, 60):
+            return ""
+        params = urllib.parse.urlencode(dict(text=query, type="city", format="json", limit=5,
+                                             filter="countrycode:in", apiKey=geoapify_routing_key()))
+        try:
+            result = location_geo_client(query)("https://api.geoapify.com/v1/geocode/search?" + params, timeout=3)
+            matches = {}
+            for item in result.get("results", []):
+                name, state = item.get("city") or item.get("name"), item.get("state")
+                if (item.get("result_type") != "city" or str(item.get("country_code")).upper() != "IN"
+                        or not locality.public_name(name) or not locality.public_name(state)
+                        or locality.key(name) != locality.key(query)):
+                    continue
+                lat, lng = float(item["lat"]), float(item["lon"])
+                if 6 < lat < 38 and 67 < lng < 98:
+                    matches[(state,lat,lng)] = f"{name}, {state}, IN"
+            if len(matches) == 1:
+                (_,lat,lng), label = next(iter(matches.items()))
+                with db() as con:
+                    geography.save(con,label,dict(lat=lat,lng=lng,shape=[]))
+                return label
+        except (KeyError, TypeError, ValueError, OSError, AttributeError, RuntimeError):
+            pass
+        return ""
+    return cached_mobile_search(("housing-city-lookup",locality.key(query)),lookup)[0]
+
+
 def accommodation_location_options(
     query: str,
     area: str = "",
@@ -25942,14 +26207,31 @@ def accommodation_location_options(
     backend_only: bool = False,
     enrich: bool = False,
 ) -> dict[str, object]:
-    query = normalize_accommodation_place_label(query)
+    query = housing_search_city(normalize_accommodation_place_label(query))
     area = normalize_accommodation_place_label(area)
     google_enabled = google_geocoding_enabled()
     catalogue_query = area or query
-    city_point = accommodation_location_point(query, allow_refresh=False)
-    catalogue_country = accommodation_country_code(query) if area else ""
+    india = bool(query and inferred_location_country(query) == "IN")
+    city_point = ({} if area else india_housing_center(query)) if india else accommodation_location_point(query, allow_refresh=False)
+    if query and "," not in query and not india and not city_point.get("lat"):
+        with db() as con:
+            saved = con.execute("""SELECT display_label FROM housing_city_geography
+                WHERE city_key=? AND display_label!='' LIMIT 2""", (locality.key(query),)).fetchall()
+        resolved = saved[0][0] if len(saved)==1 else ""
+        if not resolved and enrich and not backend_only:
+            choices = accommodation_city_suggestions(query, limit=limit)
+            if not saved and not choices:
+                resolved = committed_housing_city(query)
+            if not resolved and not any(locality.key(c)==locality.key(query) for c in choices):
+                return dict(ok=True, cityResolved=False, metro="", selectedLocation=query, cities=choices,
+                            suggested=[], zips=[], lat=0, lng=0, source="unresolved", googleEnabled=False)
+        if resolved:
+            query = resolved
+            catalogue_query = area or query
+            india = True
+    catalogue_country = accommodation_country_code(query) if area and not india else ""
     catalogue_state = explicit_us_state_from_label(query) if area and catalogue_country == "US" else ""
-    catalogue_suggestions = location_catalog_suggestions(
+    catalogue_suggestions = [] if india else location_catalog_suggestions(
         catalogue_query,
         limit=limit,
         country_code=catalogue_country,
@@ -25957,6 +26239,32 @@ def accommodation_location_options(
         near_lat=float(city_point.get("lat") or 0) if area else 0,
         near_lng=float(city_point.get("lng") or 0) if area else 0,
     )
+    if india:
+        boundary = {} if area else housing_city_geography(query, city_point, enrich=enrich and not backend_only)
+        with db() as con:
+            labels, pin = locality.options(con, query, area, limit)
+        if area and enrich and not backend_only and not pin:
+            pin = resolve_housing_area(query, area)
+            if pin:
+                labels = list(dict.fromkeys([pin["label"], *labels]))[:limit]
+        point = pin if area else (boundary or city_point)
+        cities = [] if area else accommodation_city_suggestions(query, limit=limit)
+        if not area and (query in locality.CITIES or city_point or boundary):
+            cities = [query] + [c for c in cities if (locality.key(c), locality.region(c)) !=
+                                (locality.key(query), locality.region(query))][:max(0, limit-1)]
+        city_known = bool(city_point or boundary or pin or any(
+            locality.key(name) == locality.key(query) and locality.region(name) == locality.region(query)
+            for name in locality.CITIES
+        ))
+        if not city_known and enrich and not backend_only:
+            with db() as con:
+                city_known = bool(geography.stored(con,query) or locality.exact_city(con,query) or
+                    con.execute("SELECT 1 FROM housing_localities WHERE state_key=? AND city_key=? AND status!='REJECTED' LIMIT 1",
+                                (locality.region(query),locality.key(query))).fetchone())
+        return {"ok": True, "cityResolved": city_known, "metro": query, "hasMetroBoundary": bool(boundary.get("shape")), "selectedLocation": area or query,
+                "cities": cities, "suggested": labels, "zips": [],
+                "lat": point.get("lat") or 0, "lng": point.get("lng") or 0,
+                "source": point.get("source", "offline-catalogue") if area else "offline-catalogue", "googleEnabled": False}
     static_suggestions = static_location_suggestions(query, catalogue_query, limit=limit) if area else []
     if static_suggestions:
         static_keys = {str(place.get("label") or "").casefold() for place in static_suggestions}
@@ -32882,9 +33190,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             self.community_share_page(parsed)
             return
         if parsed.path == "/api/mobile/rides/availability":
-            ids = urllib.parse.parse_qs(parsed.query).get("id", [])[:50]
+            params = urllib.parse.parse_qs(parsed.query)
+            ids = params.get("id", [])[:50]
+            trip = {name: params.get(name, [None])[0] for name in
+                    ("origin_lat", "origin_lng", "destination_lat", "destination_lng")}
             with db() as con:
-                availability = carpool_availability(con, ids)
+                availability = search_inventory(con, ids, trip)
             self.send_json({"ok": True, "offers": availability}, headers={"Cache-Control": "no-store"})
             return
         if parsed.path == "/api/mobile/rides":
@@ -33942,7 +34253,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         )
         fairfares_logo = absolute_public_url("/static/img/fairfares-glow-logo.png")
         if shared_post:
-            shared_payload = mobile_housing_post_payload(shared_post)
+            shared_payload = mobile_housing_posts_for_viewer([mobile_housing_post_payload(shared_post)])[0]
             headline = str(shared_payload.get("title") or "Housing listing")
             place = str(shared_payload.get("area") or shared_payload.get("location") or "Housing available")
             facts = [
@@ -34612,7 +34923,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         map_payload_json = json.dumps(map_payload).replace("</", "<\\/")
         shared_post = next((post for post in posts if str(row_value(post, "public_id") or "") == search_ad_id), None) if search_ad_id else None
         if shared_post:
-            shared_payload = mobile_housing_post_payload(shared_post)
+            shared_payload = mobile_housing_posts_for_viewer([mobile_housing_post_payload(shared_post)])[0]
             share_title = f"{shared_payload.get('title') or 'Housing listing'} | FairFares"
             share_facts = [
                 shared_payload.get("rent"),
@@ -48256,7 +48567,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         offer_ids = [ride["id"] for ride in rides if ride["type"] == "CARPOOL_OFFER"]
         if offer_ids:
             with db() as con:
-                availability = carpool_availability(con, offer_ids)
+                availability = search_inventory(con, offer_ids, dict(
+                    origin_lat=origin_lat, origin_lng=origin_lng,
+                    destination_lat=destination_lat, destination_lng=destination_lng))
             rides = [{**ride, **availability.get(ride["id"], {})} for ride in rides
                      if ride["type"] != "CARPOOL_OFFER" or ride["id"] in availability]
         self.send_json(
@@ -48318,6 +48631,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                                 OR (notifications.booking_kind='LEGACY' AND
                                     (offers.approval_required=1 OR own_rides.notes LIKE '%Negotiated offer:%')))
                                THEN offers.public_id END) AS pending_offer_ids,
+                           MAX(CASE WHEN notifications.status='PENDING' THEN notifications.request_group END) AS pending_group,
                            MIN(notifications.radius_miles) AS dispatch_nearest_radius
                     FROM ride_dispatch_notifications notifications
                     JOIN own_rides ON own_rides.id = notifications.request_ride_post_id
@@ -48326,7 +48640,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     GROUP BY notifications.request_ride_post_id
                 )
                 SELECT own_rides.*, users.name AS owner_name, users.profile_photo_url AS owner_photo,
-                       dispatch_summary.pending_offer_ids,
+                       dispatch_summary.pending_offer_ids, dispatch_summary.pending_group,
                        COALESCE(dispatch_summary.dispatch_notified_count, 0) AS dispatch_notified_count,
                        COALESCE(dispatch_summary.dispatch_nearest_radius, 0) AS dispatch_nearest_radius
                 FROM own_rides
@@ -48339,7 +48653,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             incoming_rows = con.execute(
                 """
                 SELECT requests.*,
-                       notifications.id AS dispatch_notification_id,
+                       notifications.id AS dispatch_notification_id, notifications.driver_ride_post_id, notifications.request_group,
                        notifications.status AS dispatch_status,
                        notifications.journey_phase AS dispatch_phase,
                        notifications.stop_order AS dispatch_stop_order,
@@ -48465,6 +48779,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     ride_currency=ride_currency_for_activity(row),
                 )
                 payload["activityRole"] = "MINE"
+                payload["requestGroup"] = row["pending_group"]
                 payload["pendingOfferIds"] = (row["pending_offer_ids"] or "").split(",") if row["pending_offer_ids"] else []
                 payload["dispatchNotifiedCount"] = int(row_value(row, "dispatch_notified_count") or 0)
                 payload["dispatchNearestRadius"] = int(row_value(row, "dispatch_nearest_radius") or 0)
@@ -48472,13 +48787,22 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     accepted = accepted_by_request.get(int(row_value(row, "id") or 0))
                     if accepted:
                         driver_user_id = int(row_value(accepted, "driver_user_id") or 0)
+                        payload["requestGroup"] = accepted["request_group"]
                         payload["dispatchStatus"] = row_value(accepted, "status") or "ACCEPTED"
+                        if payload.get("isExpired") and continuing_pickup(con, accepted["driver_ride_post_id"], payload["dispatchStatus"]):
+                            payload["isExpired"] = False
                         payload["dispatchPhase"] = str(row_value(accepted, "journey_phase") or "PICKUP").upper()
+                        deadline = driver_no_show_deadline(con, row, accepted["driver_ride_post_id"], payload["dispatchStatus"], payload["dispatchPhase"])
+                        if deadline:
+                            payload["driverNoShowAt"] = deadline.isoformat()
+                            payload["canReportDriverNoShow"] = datetime.now(deadline.tzinfo) >= deadline
                         if payload["dispatchStatus"] in ("IN_PROGRESS","ACCEPTED","EN_ROUTE"):
                             plan = trip_push.rider_plan(con, accepted["dispatch_notification_id"])
                             if plan:
                                 payload["stopsBefore"] = plan["before"]
                                 payload["pickingUp"] = plan["pickup"]
+                                if plan.get("mixed"):
+                                    payload["mixedStops"] = True
                         payload["dispatchStopOrder"] = int(row_value(accepted, "stop_order") or 0)
                         payload["dispatchDropoffOrder"] = int(row_value(accepted, "dropoff_order") or 0)
                         payload["dispatchRespondedAt"] = row_value(accepted, "responded_at")
@@ -48509,6 +48833,17 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     seen.add(public_id)
                 rides.append(payload)
             trust_by_rider = {}
+            groups = {}
+            for row in incoming_rows:
+                if row["dispatch_status"] in ("ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"):
+                    groups.setdefault(row["matched_ride_public_id"], []).append(row)
+            stop_ranks = {}
+            for group in groups.values():
+                offer = {k: group[0]["matched_route_" + k] for k in
+                         ("origin_lat", "origin_lng", "destination_lat", "destination_lng")}
+                stop_ranks.update(mixed_stop_order(offer, (
+                    (r["dispatch_notification_id"], r["dispatch_status"], r["dispatch_phase"], r) for r in group
+                )))
             for row in incoming_rows:
                 payload = mobile_ride_payload(
                     row,
@@ -48549,7 +48884,14 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 if rider_id not in trust_by_rider:
                     trust_by_rider[rider_id] = rider_trust_summary(rider_id, con)
                 payload["riderTrust"] = trust_by_rider[rider_id]
+                payload["requestGroup"] = row["request_group"]
                 payload["activityRole"] = "DRIVER_NOTIFICATION"
+                if payload.get("isExpired") and continuing_pickup(con, row["driver_ride_post_id"], dispatch_status):
+                    payload["isExpired"] = False
+                key = row["dispatch_notification_id"]
+                if (key, 0) in stop_ranks:
+                    payload["itineraryPickup"] = stop_ranks.get((key, 1))
+                    payload["itineraryDropoff"] = stop_ranks[key, 0]
                 payload["dispatchStatus"] = dispatch_status
                 payload["dispatchPhase"] = str(row_value(row, "dispatch_phase") or "PICKUP").upper()
                 payload["dispatchStopOrder"] = int(row_value(row, "dispatch_stop_order") or 0)
@@ -48596,6 +48938,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         ride_public_id = clean_text_value(payload.get("rideId") or payload.get("ride_id"), 40)
         action = clean_text_value(payload.get("action"), 40).upper()
         user_id = int(row_value(user, "id") or 0)
+        if "rideIds" in payload:
+            code, result = repeat_decision(user_id, payload.get("requestGroup"), payload["rideIds"], action)
+            self.send_json(result, code)
+            return
         status_code, response = apply_ride_dispatch_action(
             user_id,
             ride_public_id,
@@ -50557,6 +50903,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 "matchedRequestCount": matched_request_count,
             })
             return
+        repeat_ids = payload.get("repeatOfferIds", [])
+        if (not isinstance(repeat_ids, list) or len(repeat_ids) > 20 or
+            any(not isinstance(i, str) or not i for i in repeat_ids) or len(set(repeat_ids)) != len(repeat_ids)
+            or repeat_ids and (repeat_ids[0] != selected_driver_offer_public_id or is_negotiation or len(repeat_ids)<2)):
+            self.send_json({"ok": False, "error": "Choose valid repeat dates."}, 400)
+            return
         match_batches = []
         with db() as con:
             # Serialize retries with the seat check and dispatch insert.
@@ -50611,6 +50963,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     kind = existing_request["booking_kind"]
                     negotiated = kind == "NEGOTIATION" or "Negotiated offer:" in (existing_request["notes"] or "")
                     pending = kind in {"REQUEST", "NEGOTIATION"} or (kind == "LEGACY" and (selected_driver_offer["approval_required"] or negotiated))
+                    if repeat_ids and (confirmed or (prior == "PENDING" and pending)):
+                        self.send_json({"ok": False, "error": "Check your existing requests in Activity before booking again."}, 409)
+                        return
                     if confirmed or (prior == "PENDING" and pending):
                         con.commit()
                         self.send_json({
@@ -50625,7 +50980,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     if negotiated or is_negotiation:
                         self.send_json({"ok": False, "error": "You already have a saved request. Use Chitthi to discuss the price."}, 409)
                         return
-                availability = carpool_availability(con, [selected_driver_offer_public_id])
+                availability = carpool_availability(con, [selected_driver_offer_public_id], existing_request or dict(
+                    origin_lat=origin_point.get("lat"), origin_lng=origin_point.get("lng"),
+                    destination_lat=destination_point.get("lat"), destination_lng=destination_point.get("lng")))
                 error = carpool_booking_error(availability.get(selected_driver_offer_public_id), seats)
                 if error:
                     self.send_json({"ok": False, "error": error}, 409)
@@ -50641,7 +50998,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 occurrence_count = max(1, len(occurrence_dates))
                 batch_count = occurrence_count + (occurrence_count if ride_type == "CARPOOL_OFFER" and round_trip else 0)
                 is_multi_listing = ride_type == "CARPOOL_OFFER" and (len(occurrence_dates) > 1 or round_trip)
-                hourly_limit = 48 if is_multi_listing else 8
+                hourly_limit = 48 if is_multi_listing or repeat_ids else 8
+                if repeat_ids:
+                    batch_count = len(repeat_ids)
                 if recent_rides + batch_count > hourly_limit:
                     self.send_json({"ok": False, "error": "You have reached the hourly ride posting limit. Please try again later."}, 429)
                     return
@@ -50738,6 +51097,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                             pickup_time=return_time,
                             reverse_route=True,
                         ))
+                if len(occurrence_dates) > 1:
+                    ids = [ride_post_id, *extra_offer_ids]
+                    for offset in range(0, len(ids), len(occurrence_dates)):
+                        series = secrets.token_hex(16)
+                        con.executemany("UPDATE ride_posts SET repeat_series=? WHERE id=?",
+                                        [(series, key) for key in ids[offset:offset + len(occurrence_dates)]])
                 extra_listing_count = len(extra_offer_ids)
                 matched_request_count = 0
                 for occurrence_id in [ride_post_id, *extra_offer_ids]:
@@ -50767,12 +51132,27 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         self.send_json({"ok": False, "error": "We couldn't match this ride to your pickup and destination. Check the route and search again."}, 409)
                         return
                     row = con.execute("SELECT * FROM ride_posts WHERE id=?", (ride_post_id,)).fetchone()
+                    if repeat_ids:
+                        try:
+                            book_repeat_dates(con, row, selected_driver_offer, repeat_ids)
+                        except ValueError as exc:
+                            con.rollback()
+                            self.send_json({"ok": False, "error": str(exc)}, 409)
+                            return
         invalidate_mobile_search_cache("rides")
         for occurrence, riders in match_batches:
             notify_riders_of_new_ride_match(occurrence, riders)
         notified_driver_user_ids = list(dispatch.pop("driverUserIds", []))
         instant_driver_user_ids = list(dispatch.pop("instantDriverUserIds", []))
         driver_detours = dict(dispatch.pop("driverDetours", {}))
+        if repeat_ids:
+            instant = bool(instant_driver_user_ids)
+            send_mobile_push_for_users(instant_driver_user_ids or notified_driver_user_ids,
+                "Repeat rides booked" if instant else "Repeat ride request",
+                f"{len(repeat_ids)} dates · Open Activity to review.",
+                {"type": "CARPOOL_INSTANT_BOOKING" if instant else "CARPOOL_REQUEST",
+                 "rideId": public_id, "repeatCount": len(repeat_ids), "target": "activity" if instant else "requests"})
+            instant_driver_user_ids = notified_driver_user_ids = []
         if notified_driver_user_ids:
             requester_name = clean_text_value(row_value(user, "name"), 80) or "A FairFares rider"
             route_label = " → ".join(value for value in (origin_label, destination_label) if value)
@@ -51901,7 +52281,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         category = option_value_or_default(ACCOMMODATION_CATEGORIES, payload.get("category"), "single_room")
         title = clean_text_value(payload.get("title"), 140)
         description = clean_multiline_text_value(payload.get("description"), 1800)
-        city = clean_text_value(payload.get("city"), 120)
+        city = housing_search_city(clean_text_value(payload.get("city"), 120))
         try:
             housing_location = None if editing_public_id else housing_post_location_intent(payload, mode, community_post_city_label(city))
             if housing_location and row_value(user, "local_city"):
@@ -52054,18 +52434,25 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 zip_code,
             ) if value
         )
-        refresh_accommodation_location_cache(city or location_query)
-        location_point = (
-            precise_accommodation_location_point(location_query)
-            if street_address
-            else accommodation_location_point(location_query)
-        )
+        india_locality = bool(primary_neighborhood and mode == "HAVE_PLACE" and inferred_location_country(city) == "IN")
+        if india_locality:
+            with db() as con:
+                _, location_point = locality.options(con, city, primary_neighborhood, 1)
+            if not location_point:
+                location_point = resolve_housing_area(city, primary_neighborhood)
+        else:
+            refresh_accommodation_location_cache(city or location_query)
+            location_point = (
+                precise_accommodation_location_point(location_query)
+                if street_address
+                else accommodation_location_point(location_query)
+            )
         # Exact street geocoding is optional. When it is unavailable, retain
         # the member's entered address and place the listing at its known city
         # center for local discovery. This keeps publishing independent of an
         # external Maps provider while never pretending to know an exact
         # street coordinate.
-        if street_address and not (float(location_point.get("lat") or 0) and float(location_point.get("lng") or 0)):
+        if not india_locality and street_address and not (float(location_point.get("lat") or 0) and float(location_point.get("lng") or 0)):
             city_point = accommodation_location_point(city or zip_code, allow_refresh=False)
             if float(city_point.get("lat") or 0) and float(city_point.get("lng") or 0):
                 location_point = {
@@ -52077,7 +52464,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         post_lat = float(location_point.get("lat") or 0)
         post_lng = float(location_point.get("lng") or 0)
         resolved_location_label = dedupe_repeated_location_label(str(location_point.get("label") or ""))
-        post_country = resolve_accommodation_country(", ".join(value for value in (city, resolved_location_label) if value))
+        post_country = "IN" if india_locality else resolve_accommodation_country(", ".join(value for value in (city, resolved_location_label) if value))
         if not post_country:
             self.send_json({"ok": False, "error": "Choose a valid city and country before publishing this listing."}, 400)
             return
@@ -52135,12 +52522,24 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             city_area_zip = ", ".join(bit for bit in (city, zip_code) if bit)
         elif resolved_location_label:
             city_area_zip = city or resolved_location_label
+        india_home = post_country == "IN" and mode == "HAVE_PLACE"
+        if india_home and primary_neighborhood:
+            if not locality.region(city) or not locality.key(city):
+                self.send_json({"ok": False, "error": "Select the city and state for this locality."}, 400)
+                return
+            if ("," in primary_neighborhood or not locality.public_name(locality.area_label(city, primary_neighborhood))) and not (existing_listing and row_value(existing_listing, "primary_neighborhood") == primary_neighborhood):
+                self.send_json({"ok": False, "error": "Enter just the colony or neighborhood, without a house number or contact details."}, 400)
+                return
+            primary_neighborhood = locality.area_label(city, primary_neighborhood)
         area_value = primary_neighborhood or apartment_name or area
         if mode == "NEED_PLACE" and not area_value and resolved_location_label:
             area_value = resolved_location_label
         now = datetime.utcnow().isoformat(timespec="seconds")
         expires_at = accommodation_expiry_timestamp(now)
         with db() as con:
+            local_area = locality.register(con, city, primary_neighborhood, user["id"]) if india_home and primary_neighborhood else None
+            if local_area:
+                primary_neighborhood = area_value = local_area["name"]
             if existing_listing:
                 post_id = int(row_value(existing_listing, "id") or 0)
                 con.execute(
@@ -52280,6 +52679,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 ),
                 )
                 post_id = int(cursor.lastrowid)
+            con.execute("UPDATE accommodation_posts SET locality_id=? WHERE id=?",
+                        (local_area["id"] if local_area else None, post_id))
             apply_housing_post_location(con, int(user["id"]), housing_location)
             image_sort_start = existing_image_count if existing_listing else 0
             for index, image_value in enumerate(valid_mobile_images, start=image_sort_start + 1):
@@ -52311,6 +52712,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 """,
                 (post_id,),
             ).fetchone()
+        invalidate_mobile_search_cache("location-options")
         invalidate_mobile_search_cache("housing")
         if not existing_listing and mode == "HAVE_PLACE":
             # Tell existing seekers only about genuinely new matching places.

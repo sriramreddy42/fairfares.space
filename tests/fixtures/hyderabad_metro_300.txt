@@ -1,0 +1,303 @@
+# Telangana G.O.Ms.No.292, 24 Dec 2025, annexure. Ward-number order, metro test data only.
+# https://www.thehansindia.com/pdf_upload/gomsno292-zones-circles-ghmc-2220-1611869.pdf
+# This predates G.O.Ms.No.55. Do not use these labels to infer current municipality.
+Keesara
+Chandrapuri Colony
+Jawahar Nagar
+Dammaiguda
+Nagaram
+Ghatkesar
+Edulabad
+Pocharam
+Medipally
+Peerzadiguda
+Boduppal
+Chengicherla
+Vampuguda
+Kapra
+Dr AS Rao Nagar
+Kushaiguda
+Cherlapally
+Shakthi Sai Nagar
+H.B. Colony
+Mallapur
+Nacharam
+HMT Nagar
+Chilkanagar
+Beerappagadda
+Habsiguda
+Ramanthapur
+Venkat Reddy Nagar
+Uppal
+Nagole
+Kothapet
+Chaitanyapuri
+Gaddian naram
+Saroonagar
+Doctors Colony
+RK Puram
+NTR Nagar
+Lingojiguda
+Champapet
+Kharmanghat
+Bajramalguda
+Hastinapuram
+BN Reddy Nagar
+Vanasthalipuram
+Chintalkunta
+Mansoorabad
+GSI
+Lecturers Colony
+High Court Colony
+Sahebnagar
+Hayathnagar
+Kuntloor
+Pedda Amberpet
+Thorrur
+Kongara Kalan
+Adibatla
+Turkayamjal
+Nadargul
+Prashanthi Hills
+Jillelaguda
+Meerpet
+Badangpet
+Balapur
+Shaheen Nagar
+Pahadi Shareef
+Jalpally
+Thukkuguda
+Mankhal
+Bandlaguda
+Noori Nagar
+Barkas
+Kanchanbagh
+Chandrayangutta
+Riyasat Nagar
+Lalitha Bagh
+Jangammet
+Phool Bagh
+Quadri Chaman
+Gowlipura
+Talab Chanchalam
+Yakutpura
+Dabeerpura
+Rein Bazar
+Madannapet
+Bhanu Nagar
+Santosh Nagar
+IS SADAN
+Saraswati Nagar
+Saidabad
+Asmangadh
+Moosarambagh
+Old Malakpet
+MCH Colony
+Akberbagh
+Chawani
+Kala Dera
+Azampura
+Purani Haveli
+Pathergatti
+Hari Bowli
+Qazipura
+Ghansi Bazar
+Purana Pul
+Doodh Bowli
+Shah Ali Banda
+Falaknuma
+Jahanuma
+Nawab Saheb Kunta
+Teegal Kunta
+Chandu Lal Baradari
+Ramnasthpura
+Kishanbagh
+Attapur
+Hyderguda
+Suleman Nagar
+Shastripuram
+Katedan
+Mailardevpally
+Shamshabad
+Kothwalguda
+Rajendra Nagar
+Bandlaguda Jagir
+Kismatpur
+Hydershahkote
+Narsingi
+Kokapet
+Gandipet
+Manikonda
+Neknampur
+Nizam Colony
+Nanalnagar
+Tolichowki
+Golconda
+Ibrahim bagh
+Langar Houz
+Gudimalkapur
+Karwan
+Tappachabutra
+Zia guda
+Asif Nagar
+Padmanabha Nagar
+Mehdipatnam
+Syed Nagar
+Vijayanagar Colony
+Ahmed Nagar
+Shanti Nagar
+Red Hills
+Mallepally
+Dattatreya Nagar
+Manghalhat
+Goshamahal
+Begum Bazar
+Jambagh
+Exhibition Grounds
+Gunfoundry
+BARKATPURA
+Kachiguda
+Golnaka
+Patel Nagar
+Amberpet
+Bagh Amberpet
+Tilak Nagar
+Nallakunta
+Adikmet
+Bagh Lingampally
+Gandhi Nagar
+Kavadiguda
+Bakaram
+Bholakpur
+Musheerabad
+Ramnagar
+Bapuji Nagar
+Boudha Nagar
+Tarnaka
+Seethaphalmandi
+Chilkalguda
+Mettuguda
+Lalapet
+North Lalaguda
+Addagutta
+East Anandbagh
+Mirjalguda
+Goutham Nagar
+Malkajgiri
+Balram Nagar
+Vinayak Nagar
+Moula Ali
+Kakatiya Nagar
+Neredmet
+Yapral
+Turkapally
+Macha Bollaram
+Temple Alwal
+Venkatapuram
+Bhudevi Nagar
+Kanajiguda
+Monda Market
+Padmarao Nagar
+Bansilalpet
+Ramgopalpet
+Begumpet
+Ameerpet
+SR Nagar
+BK Guda
+Sanathnagar
+Erragadda
+Vengal Rao Nagar
+Srinagar Colony
+Yousufguda
+AG Colony
+Krishna Nagar
+Rahamath Nagar
+Karmika Nagar
+Rajeev Nagar
+Borabanda
+Jubilee Hills
+Venkateshwara Colony
+Irrum Manzil
+Somajiguda
+Khairatabad
+Himayathnagar
+Banjara Hills
+Film Nagar
+Shaikpet
+OU Colony
+Gachibowli
+Nallagandla
+Serilingampally
+Masjid Banda
+Sri Ram Nagar
+Anjaiah Nagar
+HITEC City
+Madhapur
+Izzath Nagar
+Kondapur
+Matrusri Nagar
+Hafeezpet
+Madeenaguda
+Chanda Nagar
+Deepthisri Nagar
+Miyapur
+Maktha Mahabubpet
+Mayuri Nagar
+Hyder Nagar
+Bhagya Nagar Colony
+Shamshiguda
+Allwyn Colony
+Vivekananda Nagar Colony
+Venkateshwara Nagar
+Kukatpally
+Balaji Nagar
+Vasanth Nagar
+KPHB Colony
+Kaithalapur
+Gayatri Nagar
+Allapur
+Moti Nagar
+Moosapet
+Prashanth Nagar
+Balanagar
+Fateh Nagar
+Prakash Nagar
+Old Bowenpally
+Tellapur
+Hasmathpet
+Muthangi
+Patancheruvu
+JP Colony
+Ramachandrapuram (RC Puram)
+Bharathi Nagar
+Beeramguda
+Ameenpur
+Bollaram
+Nizampet
+Bachupally
+Bhandari Layout
+Pragathi Nagar
+Mahadevpuram
+Gajularamaram
+Rodamestri Nagar
+Jagathgiri Gutta
+Ranga Reddy Nagar
+Chintal
+Giri Nagar
+Ganesh Nagar
+Padma Nagar
+Quthbullapur
+Pet Basheerabad
+Kompally
+Doopalally
+Subhash Nagar
+Shapur Nagar
+Saibaba Nagar
+Suraram
+Bahadurpally
+Bowrampet
+Dundigal
+Medchal
+Pudur-Kistapur
+Gundlapochampally
+Shamirpet

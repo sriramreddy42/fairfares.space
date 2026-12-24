@@ -261,6 +261,38 @@ class HousingLocationSearchTest(unittest.TestCase):
                 self.assertEqual(app.ride_place_suggestions("Hyderabad, TS, IN", "Unknownville Station"), [])
             remote.assert_called_once()
 
+    def test_bare_city_persists_after_committed_search(self):
+        city = "Examplepur"
+        result = dict(city=city, state="Andhra Pradesh", country_code="in",
+                      result_type="city", lat=16.1, lon=80.2)
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
+            app, "location_geo_client") as client:
+            client.return_value.return_value = {"results": [result]}
+            app.accommodation_location_options(city, backend_only=True)
+            client.assert_not_called()
+            first = app.accommodation_location_options(city, enrich=True)
+            self.assertTrue(first["cityResolved"], first)
+            app._MOBILE_SEARCH_CACHE.clear()
+            again = app.accommodation_location_options(city, enrich=True)
+            self.assertEqual(again["metro"], "Examplepur, Andhra Pradesh, IN")
+            client.return_value.assert_called_once()
+
+    def test_unknown_city_rejects_unrelated_provider_result(self):
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
+            app, "location_geo_client") as client:
+            client.return_value.return_value = {"results": [dict(city="Otherpur", state="Telangana",
+                country_code="in", result_type="city", lat=17, lon=78)]}
+            result = app.accommodation_location_options("Qazvupuram", enrich=True)
+            self.assertFalse(result["cityResolved"], result)
+            self.assertFalse(result["metro"])
+            client.return_value.assert_called_once()
+
+    def test_kamareddy_compact_area_with_state_code(self):
+        for city, expected in (("Kamareddy", ["Varalaxmi Gardens"]), ("Nizamabad", [])):
+            result = app.accommodation_location_options(f"{city}, TS, IN", "Varalaxmigardens")
+            self.assertTrue(result["cityResolved"])
+            self.assertEqual(result["suggested"], expected)
+
     def setUp(self):
         app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
         self.addCleanup(app.invalidate_mobile_search_cache, "ride-geoapify-autocomplete")
@@ -1907,6 +1939,445 @@ class HousingLocationSearchTest(unittest.TestCase):
         with patch.object(app, "accommodation_location_point", side_effect=ambiguous_location_point):
             results = app.mobile_housing_posts(city="Denver, CO", area="Capitol Hill", radius=60, limit=2)
         self.assertEqual(results, [])
+
+    def test_india_same_locality_name_does_not_cross_city_or_state(self):
+        city = "Kamareddy, Telangana, IN"
+        other = "Hyderabad, Telangana, IN"
+        homonym = "Kamareddy, Karnataka, IN"
+        with app.db() as con:
+            rows = [app.locality.register(con, label, "Lake Colony", self.user_id)
+                    for label in (city, other, homonym)]
+            self.assertEqual(len({row["id"] for row in rows}), 3)
+            app.locality.register(con, other, "Lake Extension", self.user_id)
+            app.locality.register(con, homonym, "Lake Road", self.user_id)
+            self.assertEqual(app.locality.options(con, city, "Lake", 10)[0], ["Lake Colony"])
+            self.assertEqual(app.locality.options(con, "Kamareddy", "Lake", 10)[0], [])
+            self.assertEqual(app.locality.options(con, homonym, "Varalaxmi", 10)[0], [])
+
+    def test_vizag_suggestions_do_not_expand_nearby_results_recursively(self):
+        city = "Visakhapatnam, Andhra Pradesh, IN"
+        with app.db() as con:
+            for name, aliases, pop in (("Visakhapatnam","Vizag,Vishakapatnam",1680000),
+                                       ("Rasapudipalem","Visakhapatnam",1720000)):
+                con.execute("""INSERT INTO location_catalog(source,external_id,country_code,admin1_name,
+                    name,ascii_name,alternate_names,location_type,lat,lng,search_name,population)
+                    VALUES ('test',?,'IN','Andhra Pradesh',?,?,?,'CITY',17.68,83.20,?,?)""",
+                    (name,name,name,aliases,name.lower(),pop))
+        with patch.object(app,"geoapify_routing_key",return_value="test"), patch.object(app,"google_api_get") as remote:
+            for typo in ("vishakapatam","Visakhapatnma","Visakhaptnam"):
+                result = app.accommodation_location_options(typo)
+                self.assertEqual(result["cities"][0], city)
+                self.assertFalse(result["lat"])
+            self.assertEqual(app.accommodation_location_options("Vizag")["lat"],17.68)
+            self.assertEqual(app.accommodation_location_options("విశాఖపట్నం")["lat"],17.68)
+            remote.assert_not_called()
+            for ident, area, lat in (("A","Madhurawada",17.80),("B","Nearby Colony",17.835),
+                                     ("C","Further Colony",17.870)):
+                self.insert_filter_post(ident, city=city)
+                remote.return_value = {"results":[dict(country_code="in",city="Visakhapatnam",
+                    state="Andhra Pradesh",result_type="suburb",suburb=area,lat=lat,lon=83.35)]}
+                self.assertEqual(app.accommodation_location_options(city,area,enrich=True)["lat"],lat)
+                with app.db() as con:
+                    con.execute("""UPDATE accommodation_posts SET primary_neighborhood=?,country='IN',
+                        locality_id=(SELECT id FROM housing_localities WHERE name=?),lat=?,lng=83.35
+                        WHERE public_id=?""",(area,area,lat,ident))
+            self.assertEqual(remote.call_count,3)
+            app.invalidate_mobile_search_cache("housing-geoapify")
+            for typo in ("Madhurawda","Madhuarwada","Madhurwada"):
+                suggestion = app.accommodation_location_options(city,typo)
+                self.assertEqual(suggestion["suggested"],["Madhurawada"])
+                self.assertEqual(suggestion["lat"],0)
+                self.assertFalse(app.accommodation_location_options("Vijayawada",typo)["suggested"])
+            self.assertEqual(app.accommodation_location_options(city,"Madhurawada",enrich=True)["lat"],17.8)
+            def results(area):
+                return {r["id"]: r["localityMatch"] for r in app.mobile_housing_posts(city=city,area=area)}
+            self.assertEqual(results("Madhurawada"), {"A":"exact","B":"nearby"})
+            self.assertEqual(results("Further Colony"), {"C":"exact","B":"nearby"})
+            self.assertEqual(results("Nearby Colony"), {"B":"exact","A":"nearby","C":"nearby"})
+            self.assertEqual(remote.call_count,3)
+        self.assertIsNone(app.locality.spelling_distance("sector11","sector12"))
+
+    def test_provider_city_corrects_typing_without_lookup(self):
+        city = "Examplepur, Andhra Pradesh, IN"
+        with patch.object(app,"geoapify_routing_key",return_value="test"), patch.object(
+                app,"google_api_get",side_effect=[
+                    {"results":[dict(country_code="in",city="Examplepur",state="Andhra Pradesh",
+                                     result_type="city",lat=17.8,lon=83.35)]},
+                    {"features":[]}
+                ]) as remote:
+            app.invalidate_mobile_search_cache("housing-boundary")
+            self.assertEqual(app.accommodation_location_options(city,enrich=True)["lat"],17.8)
+            app.invalidate_mobile_search_cache("housing-boundary")
+            self.assertEqual(app.accommodation_location_options("Exampelpur")["cities"],[city])
+            self.assertEqual(remote.call_count,2)
+
+    def test_india_catalog_city_names_and_boundaries(self):
+        city = "Thane, Maharashtra, IN"
+        with app.db() as con:
+            for name, ascii_name, aliases, kind, lat, state, parent in [
+                ("Thāne", "Thane", "Tanna", "CITY", 19.20, "Maharashtra", ""),
+                ("Thane Railway Station", "", "", "TRANSIT", 19.18, "Maharashtra", ""),
+                ("Mumbai", "Mumbai", "Bombay", "CITY", 19.07, "Maharashtra", ""),
+                ("Bombay Central", "", "", "TRANSIT", 19.01, "Maharashtra", ""),
+                ("Colony One", "", "", "NEIGHBORHOOD", 19.21, "Maharashtra", ""),
+                ("Other State", "", "", "NEIGHBORHOOD", 19.21, "Gujarat", ""),
+                ("Edge Colony", "", "", "NEIGHBORHOOD", 19.299, "Maharashtra", ""),
+                ("Elsewhere", "", "", "NEIGHBORHOOD", 19.22, "Maharashtra", "Other City"),
+                ("Beyond", "", "", "NEIGHBORHOOD", 19.31, "Maharashtra", ""),
+                ("In Hole", "", "", "NEIGHBORHOOD", 19.25, "Maharashtra", ""),
+            ]:
+                con.execute("""INSERT INTO location_catalog(source,external_id,country_code,admin1_name,
+                    city_name,name,ascii_name,alternate_names,location_type,lat,lng,search_name)
+                    VALUES ('test',?,'IN',?,?,?,?,?,?,?,72.96,?)""",
+                    (name,state,parent,name,ascii_name,aliases,kind,lat,name.lower()))
+        self.assertEqual(app.housing_search_city("Bombay"), "Mumbai, Maharashtra, IN")
+        self.assertEqual(app.housing_search_city("Tanna"), city)
+        self.assertEqual(app.accommodation_location_options("Thane")["lat"], 19.20)
+        outer = [[72.8,19.1],[73.1,19.1],[73.1,19.3],[72.8,19.3],[72.8,19.1]]
+        hole = [[72.9,19.24],[73,19.24],[73,19.26],[72.9,19.26],[72.9,19.24]]
+        feature = dict(properties=dict(name="Thane", state="Maharashtra", categories=["administrative.county_level"]),
+                       geometry=dict(type="Polygon", coordinates=[outer,hole]))
+        self.assertFalse(app.geography.city_shape([feature],city,19.2,72.96))
+        feature["properties"]["categories"] = ["administrative.city_level"]
+        with patch.object(app,"geoapify_routing_key",return_value="test"), patch.object(
+                app,"google_api_get",return_value={"features":[feature]}) as provider:
+            app.invalidate_mobile_search_cache("housing-boundary")
+            app.accommodation_location_options(city,enrich=True)
+            app.invalidate_mobile_search_cache("housing-boundary")
+            self.assertEqual(app.accommodation_location_options(city)["suggested"], ["Colony One"])
+            self.assertEqual(app.accommodation_location_options(city,"Colony One",enrich=True)["lat"],19.21)
+            self.assertEqual(app.accommodation_location_options("Mumbai, Maharashtra, IN","Colony One")["lat"],0)
+            self.assertEqual(provider.call_count,1)
+        with app.db() as con:
+            con.execute("UPDATE housing_area_parents SET expires_at=0")
+            self.assertFalse(app.locality.options(con,city,"Colony One",8)[1])
+            con.execute("UPDATE location_catalog SET alternate_names='Other Alias' WHERE name='Mumbai'")
+            self.assertFalse(app.locality.exact_city(con,"Bombay"))
+            self.assertTrue(app.locality.exact_city(con,"Other Alias"))
+
+    def test_india_city_hint_requires_verification_then_reuses_boundary(self):
+        with app.db() as con:
+            con.execute("""INSERT INTO location_catalog(source,external_id,country_code,admin1_name,
+                name,location_type,lat,lng,search_name,population) VALUES
+                ('test','hint','IN','Maharashtra','Navi Mumbai','NEIGHBORHOOD',19.03,73.01,'navi mumbai',2600000)""")
+        provider = unittest.mock.Mock(side_effect=[
+            {"results": [
+                dict(country_code="in",city="Mumbai",state="Maharashtra",result_type="city",lat=19.07,lon=72.88),
+                dict(country_code="in",city="Navi Mumbai",state="Maharashtra",result_type="city",lat=19.04,lon=73.02)
+            ]}, {"features":[]}
+        ])
+        with patch.object(app,"geoapify_routing_key",return_value="test"), patch.object(app,"google_api_get", provider):
+            app.invalidate_mobile_search_cache("housing-boundary")
+            self.assertEqual(app.accommodation_location_options("Navi Mumbai")["lat"],0)
+            provider.assert_not_called()
+            for label in ("Navi Mumbai","Navi Mumbai, Maharashtra, IN"):
+                app.invalidate_mobile_search_cache("housing-boundary")
+                result = app.accommodation_location_options(label,enrich=True)
+                self.assertEqual((result["lat"],result["lng"]),(19.04,73.02))
+            self.assertEqual(provider.call_count,2)
+
+    def test_india_dynamic_city_lookup(self):
+        candidate = dict(country="IN", name="Samplepur", state="Gujarat")
+        with patch.object(app, "location_catalog_suggestions",return_value=[candidate]):
+            self.assertEqual(app.housing_search_city("Samplepur"), "Samplepur, Gujarat, IN")
+        with patch.object(app, "location_catalog_suggestions",return_value=[candidate,dict(candidate,state="Punjab")]):
+            self.assertEqual(app.housing_search_city("Samplepur"), "Samplepur")
+        city = "Samplepur, Gujarat, IN"
+        api = unittest.mock.Mock(side_effect=[
+            {"results":[dict(country_code="in",city="Samplepur",state="Gujarat",result_type="city",lat=22,lon=72)]},
+            {"features":[]},
+        ])
+        result = app.geography.fetch(city, {}, "test", api)
+        self.assertEqual(result, {"lat":22,"lng":72,"shape":[]})
+        self.assertIn("boundaries/part-of",api.call_args.args[0])
+        api = unittest.mock.Mock(side_effect=TimeoutError())
+        self.assertEqual(app.geography.fetch(city, {}, "test", api), {})
+
+    def test_india_dynamic_metro_and_cross_city_radius(self):
+        city = "Fixture City, Telangana, IN"
+        for ident, town, y, verified in (
+            ("HOME", "Fixture City", 17.401, True), ("NEAR", "West City", 17.405, True),
+            ("METRO", "South City", 17.52, True), ("OUT", "Remote City", 17.8, True),
+            ("UNVERIFIED", "Other City", 17.401, False), ("HOLE", "Park City", 17.55, True),
+        ):
+            address = town + ", Telangana, IN"
+            self.insert_filter_post(ident, city=address)
+            with app.db() as con:
+                loc = app.locality.register(con, address, "Lake Colony", self.user_id)
+                if verified:
+                    con.execute("UPDATE housing_localities SET geo_lat=?,geo_lng=78.4,status='VERIFIED' WHERE id=?", (y,loc["id"]))
+                con.execute("""UPDATE accommodation_posts SET primary_neighborhood='Lake Colony',
+                           country='IN',locality_id=?,lat=?,lng=78.4 WHERE public_id=?""",(loc["id"],y,ident))
+        point = {"label":city,"lat":17.4,"lng":78.4}
+        outer = [[78.2,17.2],[78.6,17.2],[78.6,17.6],[78.2,17.6],[78.2,17.2]]
+        hole = [[78.3,17.54],[78.5,17.54],[78.5,17.56],[78.3,17.56],[78.3,17.54]]
+        def feature(name):
+            return {"properties":{"name":name},"geometry":{"type":"MultiPolygon","coordinates":[[outer,hole]]}}
+        def search(**kw):
+            return {r["id"]: r.get("localityMatch") for r in app.mobile_housing_posts(city=city, **kw)}
+        with patch.object(app,"accommodation_location_point",return_value=point), patch.object(
+            app,"geoapify_routing_key",return_value="test"), patch.object(app,"google_api_get") as lookup:
+            app.invalidate_mobile_search_cache("housing-boundary")
+            self.assertEqual(search(area="Lake Colony"), {"HOME":"exact","NEAR":"nearby"})
+            self.assertEqual(set(search(radius=1/1.609344)), {"HOME","NEAR"})
+            self.assertEqual(set(search()), {"HOME","NEAR"})
+            self.assertFalse(app.geography.metro_shape([feature("Fixture District")],17.4,78.4))
+            lookup.assert_not_called()
+            lookup.return_value = {"features":[feature("Fixture Metropolitan Region")]}
+            self.assertTrue(app.accommodation_location_options(city,enrich=True)["hasMetroBoundary"])
+            self.assertEqual(set(search()), {"HOME","NEAR","METRO"})
+            self.assertEqual(set(search(radius=1/1.609344)), {"HOME","NEAR"})
+            self.assertEqual(set(search(area="Lake Colony")), {"HOME","NEAR"})
+            self.assertTrue(app.accommodation_location_options(city,enrich=True)["hasMetroBoundary"])
+            self.assertEqual(lookup.call_count,1)
+
+    def test_india_hyderabad_aliases_and_prefixes(self):
+        city = "Hyderabad, Telangana, IN"
+        with app.db() as con:
+            for name in ("A Nagar", "B Nagar", "C Nagar", "D Nagar", "E Nagar", "F Nagar",
+                         "Nagaram", "Madhapur", "HITEC City"):
+                app.locality.register(con, city, name, self.user_id)
+            self.assertEqual(app.locality.register(con, city, "Langer House", self.user_id)["name"], "Langar Houz")
+            self.assertIsNone(app.locality.register(con, city, "House 35", self.user_id))
+            self.assertTrue(app.locality.public_name("కూకట్‌పల్లి"))
+        for query in ("Hyderabad", "Hyderbad", "హైదరాబాద్", "Hyderabad, TS, IN"):
+            self.assertEqual(app.accommodation_location_options(query, "Naga")["suggested"][0], "Nagaram")
+            self.assertEqual(app.accommodation_location_options(query, "మాదాపూర్")["suggested"][0], "Madhapur")
+            self.assertEqual(app.accommodation_location_options(query, "Hitech City")["suggested"][0], "HITEC City")
+        self.assertEqual(app.accommodation_location_options(city, "గచ్చిబౌలి")["suggested"], [])
+        self.assertEqual(app.accommodation_location_options("Kamareddy", "Madhapur")["suggested"], [])
+
+    def test_india_committed_locality_lookup_and_reuse(self):
+        city = "Hyderabad, Telangana, IN"
+        area = "Test Colony"
+        item = dict(country_code="in", city="Hyderabad", state="Telangana",
+                    result_type="suburb", suburb=area, lat=17.39, lon=78.41)
+        app.invalidate_mobile_search_cache("housing-geoapify")
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(app, "google_api_get") as lookup:
+            lookup.return_value = {"results": [item]}
+            app.accommodation_location_options(city, area)
+            app.accommodation_location_options(city, area, enrich=True, backend_only=True)
+            lookup.assert_not_called()
+            result = app.accommodation_location_options(city, area, enrich=True)
+            self.assertEqual((result["lat"], result["lng"]), (17.39, 78.41))
+            self.assertEqual(result["source"], "geoapify")
+            app.invalidate_mobile_search_cache("housing-geoapify")
+            again = app.accommodation_location_options("Hyderabad, TS, IN", area, enrich=True)
+            self.assertEqual(again["lat"], 17.39)
+            self.assertEqual(lookup.call_count, 1)
+            self.assertNotIn(area, app.accommodation_location_options("Kamareddy", area)["suggested"])
+            lookup.side_effect = TimeoutError()
+            missing = app.accommodation_location_options(city, "Unmapped Colony", enrich=True)
+            self.assertEqual((missing["lat"], missing["lng"]), (0, 0))
+            self.assertEqual(missing["selectedLocation"], "Unmapped Colony")
+            self.assertEqual(lookup.call_count, 2)
+            with app.db() as con:
+                self.assertIsNone(con.execute("SELECT id FROM housing_localities WHERE name='Unmapped Colony'").fetchone())
+
+    def test_delhi_durable_geo_reuse_without_cooldown(self):
+        city, area = "Delhi, Delhi, IN", "Fixture Colony"
+        station = "Fixture Metro Station"
+        base = dict(country_code="in", city="Delhi", state="Delhi", lat=28.65, lon=77.23)
+        with app.db() as con:
+            for table in ("housing_localities", "housing_city_geography", "geo_location_cache"):
+                self.assertEqual(con.execute("SELECT count(*) FROM " + table).fetchone()[0], 0)
+        def cold():
+            for scope in ("housing-geoapify", "housing-boundary", "ride-geoapify-autocomplete"):
+                app.invalidate_mobile_search_cache(scope)
+            with app.db() as con:
+                con.execute("DELETE FROM housing_geo_requests")
+        cold()
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
+                app, "google_api_get") as remote:
+            remote.return_value = {"results": [dict(base, result_type="suburb", suburb=area)]}
+            first = app.accommodation_location_options(city, area, enrich=True)
+            self.assertEqual(remote.call_count, 1)
+            with app.db() as con:
+                row = con.execute("SELECT name,city_key,state_key,status,geo_lat,geo_lng FROM housing_localities").fetchone()
+                self.assertEqual(tuple(row), (area, app.locality.key(city), app.locality.region(city),
+                                              "VERIFIED", 28.65, 77.23))
+            cold()
+            remote.reset_mock()
+            again = app.accommodation_location_options(city, area, enrich=True)
+            self.assertEqual((again["lat"], again["lng"]), (28.65, 77.23))
+            self.assertEqual(first["lat"], again["lat"])
+            remote.assert_not_called()
+
+            remote.side_effect = [{"results": [dict(base, result_type="city")]}, {"features": []}]
+            first = app.housing_city_geography(city, {}, enrich=True)
+            self.assertEqual(remote.call_count, 2)
+            cold()
+            remote.reset_mock()
+            self.assertEqual(app.housing_city_geography(city, {}, enrich=True), first)
+            self.assertEqual(first["lat"], 28.65)
+            remote.assert_not_called()
+
+            remote.side_effect = None
+            remote.return_value = {"results": [dict(base, result_type="station", formatted=station + ", Delhi, India")]}
+            first = app.ride_place_suggestions(city, station)
+            self.assertEqual(remote.call_count, 1)
+            cold()
+            remote.reset_mock()
+            again = app.ride_place_suggestions(city, station)
+            remote.assert_not_called()
+            self.assertEqual(again[0]["source"], "geoapify-cache")
+            self.assertEqual(again[0]["label"], first[0]["label"])
+
+    def test_geo_reuse_between_housing_and_carpool(self):
+        city = "Delhi, Delhi, IN"
+        other = "Hyderabad, Telangana, IN"
+        def result(name, kind="suburb"):
+            return {"results": [dict(country_code="in", city="Delhi", state="Delhi",
+                result_type=kind, name=name, formatted=f"{name}, Delhi, Delhi, India",
+                lat=28.65, lon=77.23)]}
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(
+                app, "google_api_get") as remote:
+            remote.return_value = result("Example Nagar")
+            app.ride_place_suggestions(city, "Example Nagar")
+            self.assertEqual(remote.call_count, 1)
+            app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
+            with patch.object(app, "geoapify_routing_key", return_value=""):
+                hit = app.accommodation_location_options(city, "Example Nagar", enrich=True)
+            self.assertEqual(hit["lat"], 28.65)
+            self.assertEqual(remote.call_count, 1)
+            remote.return_value = result("Sample Enclave")
+            app.accommodation_location_options(city, "Sample Enclave", enrich=True)
+            self.assertEqual(remote.call_count, 2)
+            app.invalidate_mobile_search_cache("housing-geoapify")
+            self.assertEqual(app.ride_place_suggestions(city, "Sample Enclave")[0]["lat"], 28.65)
+            self.assertEqual(remote.call_count, 2)
+            remote.return_value = result("Example Nagar")
+            self.assertEqual(app.ride_place_suggestions(other, "Example Nagar")[0]["lat"], 28.65)
+            self.assertEqual(remote.call_count, 3)
+            self.assertFalse(app.cached_geo_location_point("Example Nagar", city=other))
+            self.assertTrue(app.ride_place_suggestions(other, "Example Nagar, Delhi, Delhi, India"))
+            self.assertEqual(remote.call_count, 3)
+            remote.return_value = result("Sample Terminal", "station")
+            app.ride_place_suggestions(city, "Sample Terminal")
+            with app.db() as con:
+                con.execute("UPDATE geo_location_cache SET cached_at=datetime('now','-100 days')")
+            remote.reset_mock()
+            for _ in range(2):
+                app.invalidate_mobile_search_cache("ride-geoapify-autocomplete")
+                self.assertTrue(app.ride_place_suggestions(city, "Sample Terminal"))
+            self.assertEqual(remote.call_count, 1)
+            self.assertFalse(app.accommodation_location_options(city, "Sample Terminal", enrich=True)["lat"])
+
+    def test_location_budget_includes_ride_and_housing(self):
+        city = "Delhi, Delhi, IN"
+        with patch.dict(os.environ, LOCATION_GEOAPIFY_REQUESTS_24H="2"), patch.object(
+                app, "geoapify_routing_key", return_value="test"), patch.object(
+                app, "google_api_get", return_value={"results": []}) as remote:
+            app.geoapify_place_autocomplete(city, "Example Terminal")
+            app.housing_area_lookup(city, "Example Enclave")
+            app.geoapify_place_autocomplete(city, "Other Terminal")
+            app.housing_area_lookup(city, "Another Colony")
+            self.assertEqual(remote.call_count, 2)
+
+    def test_boundary_sublimit_and_center_reuse(self):
+        city = "Fixturepur, Maharashtra, IN"
+        with patch.dict(os.environ, HOUSING_GEOAPIFY_BOUNDARIES_24H="1"), patch.object(
+                app, "geoapify_routing_key", return_value="test"), patch.object(
+                app, "google_api_get", return_value={"features":[]}) as remote:
+            with app.db() as con:
+                app.geography.save(con,city,dict(lat=18.55,lng=73.8,shape=[]))
+                con.execute("UPDATE housing_city_geography SET expires_at=0")
+            app.invalidate_mobile_search_cache("housing-boundary")
+            self.assertEqual(app.housing_city_geography(city,{},enrich=True)["lat"],18.55)
+            self.assertEqual(remote.call_count,1)
+            self.assertIn("boundaries/part-of",remote.call_args.args[0])
+            app.invalidate_mobile_search_cache("housing-boundary")
+            other = "Other City, Maharashtra, IN"
+            point = dict(label=other,lat=18.7,lng=73.9)
+            self.assertEqual(app.housing_city_geography(other,point,enrich=True)["lat"],18.7)
+            self.assertEqual(remote.call_count,1)
+            app.housing_area_lookup(other,"Example Colony")
+            self.assertEqual(remote.call_count,2)
+            with app.db() as con:
+                con.execute("UPDATE housing_geo_requests SET requested_at=requested_at-86401,retry_at=0")
+                con.execute("UPDATE housing_city_geography SET expires_at=0")
+            app.invalidate_mobile_search_cache("housing-boundary")
+            app.housing_city_geography(other,{},enrich=True)
+            self.assertEqual(remote.call_count,3)
+
+    def test_housing_geo_shared_budget(self):
+        city = "Delhi, Delhi, IN"
+        with patch.dict(os.environ, HOUSING_GEOAPIFY_REQUESTS_24H="2"), patch.object(
+                app, "geoapify_routing_key", return_value="test"), patch.object(
+                app, "google_api_get", return_value={"results": []}) as remote:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(lambda _: app.housing_area_lookup(city, "Test Colony"), range(12)))
+            app.housing_area_lookup(city, "test colony")
+            self.assertEqual(remote.call_count, 1)
+            remote.return_value = {"results": [dict(result_type="city", country_code="in",
+                city="Delhi", state="Delhi", lat=28.65, lon=77.23)]}
+            app.geography.fetch(city, {}, "test", app.location_geo_client(city))
+            app.housing_area_lookup(city, "Other Colony")
+            self.assertEqual(remote.call_count, 2)
+            with app.db() as con:
+                con.execute("UPDATE housing_geo_requests SET requested_at=requested_at-86401,retry_at=0")
+            app.housing_area_lookup(city, "Other Colony")
+            self.assertEqual(remote.call_count, 3)
+            os.environ["HOUSING_GEOAPIFY_REQUESTS_24H"] = "0"
+            app.housing_area_lookup(city, "Third Colony")
+            self.assertEqual(remote.call_count, 3)
+
+    def test_india_locality_provider_filters(self):
+        match = {"country_code": "in", "city": "Kamareddy", "state": "Telangana",
+                 "result_type": "suburb", "name": "Lotus Colony", "lat": 18.32, "lon": 78.34}
+        city = "Kamareddy, Telangana, IN"
+        with patch.object(app, "geoapify_routing_key", return_value="test"), patch.object(app, "google_api_get") as lookup:
+            self.assertEqual(app.housing_area_lookup(city, "Flat 4"), {})
+            lookup.assert_not_called()
+            lookup.return_value = {"results": [dict(match, city="Hyderabad"), dict(match, result_type="building")]}
+            self.assertEqual(app.housing_area_lookup(city, "Lotus Colony"), {})
+            with app.db() as con:
+                con.execute("UPDATE housing_geo_requests SET retry_at=0")
+            lookup.return_value = {"results": [match]}
+            self.assertEqual(app.housing_area_lookup(city, "Lotus Colony")["lat"], 18.32)
+
+    def test_india_neighborhood_catalogue_is_scoped(self):
+        with app.db() as con:
+            for ident, parent, name, latitude in (
+                ("one", "Kamareddy", "Green Colony", 18.33),
+                ("two", "Hyderabad", "Green Park", 18.32),
+                ("three", "", "Green Hills", 18.321),
+                ("four", "Kamareddy", "Green Town", 18.322),
+            ):
+                con.execute("""INSERT INTO location_catalog
+                    (source, external_id, country_code, city_name, name, alternate_names, admin1_name,
+                     location_type, lat, lng, search_name)
+                    VALUES ('GEONAMES', ?, 'IN', ?, ?, 'గ్రీన్ కాలనీ', ?, 'NEIGHBORHOOD', ?, 78.34, ?)""",
+                    (ident, parent, name, "Karnataka" if ident == "four" else "Telangana", latitude, name.lower()))
+        with patch.object(app, "accommodation_location_point", return_value={"lat":18.32,"lng":78.34}):
+            for text in ("Green", "Green Colny", "గ్రీన్ కాలనీ"):
+                options = app.accommodation_location_options("Kamareddy", text)
+                self.assertEqual(options["suggested"], ["Green Colony"])
+                self.assertEqual(options["lat"], 18.33 if text == "గ్రీన్ కాలనీ" else 0)
+
+    def test_india_housing_localities(self):
+        city = "Kamareddy, Telangana, India"
+        for ident, name, location, lat in (
+            ("FF-SRI", "Sriramnagar", city, 18.321),
+            ("FF-NEAR", "Varalakshmi Gardens", city, 18.34),
+            ("FF-FAR", "Other Colony", city, 18.42),
+            ("FF-WRONG", "Sri Ram Nagar", "Hyderabad, Telangana, India", 18.32),
+        ):
+            self.insert_filter_post(ident, city=location)
+            with app.db() as con:
+                con.execute("UPDATE accommodation_posts SET primary_neighborhood=?, lat=?, lng=78.34 WHERE public_id=?", (name, lat, ident))
+        with patch.object(app, "accommodation_location_point", return_value={"lat":18.32,"lng":78.34}), patch.object(app, "location_catalog_suggestions", return_value=[]):
+            options = app.accommodation_location_options("కామారెడ్డి", "వరలక్ష్మి")
+            self.assertEqual(options["suggested"], ["Varalaxmi Gardens"])
+            self.assertEqual(options["lat"], 0)
+            self.assertIn("Other Colony", app.accommodation_location_options("Kamaredy")["suggested"])
+            def results(**kwargs):
+                return [(item["id"], item.get("localityMatch")) for item in app.mobile_housing_posts(city="Kamaredy", area="శ్రీరామ్ నగర్", **kwargs)]
+            self.assertEqual(results(), [("FF-SRI","exact")])
+            self.assertEqual(results(center_lat=18.32, center_lng=78.34), [("FF-SRI","exact"),("FF-NEAR","nearby")])
+            self.assertEqual(results(center_lat=18.32, center_lng=78.34, radius=1/1.609344), [("FF-SRI","exact")])
+            self.assertEqual(results(radius=1), [])
+            self.assertEqual({p["id"] for p in app.mobile_housing_posts(city="కామారెడ్డి")}, {"FF-SRI","FF-NEAR","FF-FAR"})
 
     def test_india_housing_search_uses_explicit_country_without_google(self):
         with patch.dict(os.environ, {"FAIRFARES_ENABLE_GOOGLE_LOCATION_FALLBACK": "0"}), patch.object(
