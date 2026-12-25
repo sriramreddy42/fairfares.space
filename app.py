@@ -49043,6 +49043,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                        notifications.route_deviation_minutes AS dispatch_route_deviation_minutes,
                        notifications.notified_at AS dispatch_notified_at,
                        notifications.responded_at AS dispatch_responded_at,
+                       notifications.cancellation_reason AS dispatch_cancellation_reason,
                        driver_posts.public_id AS matched_ride_public_id,
                        driver_posts.title AS matched_route_title,
                        driver_posts.origin_label AS matched_route_origin,
@@ -49286,6 +49287,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 payload["routeDeviationMinutes"] = int(row_value(row, "dispatch_route_deviation_minutes") or 0)
                 payload["dispatchNotifiedAt"] = row_value(row, "dispatch_notified_at")
                 payload["dispatchRespondedAt"] = row_value(row, "dispatch_responded_at")
+                payload["dispatchCancellationReason"] = row_value(row, "dispatch_cancellation_reason") or ""
+                payload["dispatchCancelledByUserId"] = int(row_value(row, "cancelled_by_user_id") or 0)
                 payload["matchedRideId"] = row_value(row, "matched_ride_public_id")
                 payload["matchedRouteTitle"] = row_value(row, "matched_route_title")
                 payload["matchedRouteOrigin"] = row_value(row, "matched_route_origin")

@@ -462,6 +462,8 @@ export type RidePost = {
   dispatchNearestRadius?: number;
   dispatchNotifiedAt?: string;
   dispatchRespondedAt?: string;
+  dispatchCancellationReason?: string;
+  dispatchCancelledByUserId?: number;
   acceptedDriverName?: string;
   acceptedDriverRideId?: string;
   pendingOfferIds?: string[];

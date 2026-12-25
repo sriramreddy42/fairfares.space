@@ -172,7 +172,12 @@ function statusCopy(ride: RidePost) {
   const status = (dispatch || ride.status || "ACTIVE").toUpperCase();
   // A resolved dispatch must keep its outcome label even when the original
   // pickup timestamp also makes the underlying ride post look expired.
-  if (status === "NO_SHOW") return ride.activityRole === "DRIVER_NOTIFICATION" ? "You missed this ride" : "Driver didn’t arrive";
+  if (status === "NO_SHOW") {
+    if (ride.activityRole !== "DRIVER_NOTIFICATION") return "Driver didn’t arrive";
+    return /rider did not arrive|rider no.show/i.test(ride.dispatchCancellationReason || "")
+      ? "Rider didn’t arrive"
+      : "You missed this ride";
+  }
   if (status === "COMPLETED") return "Completed";
   if (ride.isExpired) return "Expired";
   if (status === "RIDER_CANCELLED") return "Rider cancelled";
@@ -453,6 +458,9 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
     for (const ride of [...upcomingRides, ...pendingRiderRequests]) {
       const parent = isIncomingRiderRequest(ride) && ride.matchedRideId ? byListing.get(ride.matchedRideId) : undefined;
       const pending = isIncomingRiderRequest(ride) && isPendingRiderRequest(ride);
+      // Terminal dispatches remain visible in Past, but must never be
+      // attached to an active driver listing in Upcoming.
+      if (!pending && !CONFIRMED_TRIP_STATUSES.has(String(ride.dispatchStatus || ride.status || "").toUpperCase())) continue;
       if (parent) {
         (pending ? parent.pending : parent.confirmed).push(ride);
       } else {
