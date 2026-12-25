@@ -1594,11 +1594,26 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         }
 
         const pendingDriverRequest = rides.find(isPendingDriverRequest);
+        // A confirmed no-show is terminal, but it still needs one clear
+        // in-app notice. Restrict it to recent server updates so an old Past
+        // ride does not pop up on every app launch.
+        const recentNoShowRide = rides.find((item) => {
+          const status = String(item.dispatchStatus || item.status || "").toUpperCase();
+          if (status !== "NO_SHOW") return false;
+          const rawUpdated = String(item.dispatchRespondedAt || (item as RidePost & { updatedAt?: string }).updatedAt || "").trim();
+          // SQLite timestamps are UTC but may omit the timezone suffix.
+          // Normalize that form before comparing it with the device clock.
+          const normalizedUpdated = rawUpdated && !/[zZ]|[+-]\d\d:?\d\d$/.test(rawUpdated)
+            ? `${rawUpdated.replace(" ", "T")}Z`
+            : rawUpdated;
+          const updated = Date.parse(normalizedUpdated);
+          return Number.isFinite(updated) && Date.now() - updated < 15 * 60 * 1000;
+        });
         // Surface the no-show decision as soon as the server-side pickup
         // deadline opens. This keeps it visible even when the rider is on Ask
         // rather than Activity, without allowing an early report.
         const driverNoShowRide = rides.find((item) => rideNoShowEligible(item));
-        const ride = driverNoShowRide || pendingDriverRequest || rides.find((item) => ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(item.dispatchStatus || item.status || "").toUpperCase()));
+        const ride = driverNoShowRide || recentNoShowRide || pendingDriverRequest || rides.find((item) => ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(item.dispatchStatus || item.status || "").toUpperCase()));
         if (!ride) {
         // Keep the cached notice while the screen remounts, but remove it
         // once both live sources confirm there is no longer an action.
@@ -1611,7 +1626,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       const incomingRequest = ride.activityRole === "DRIVER_NOTIFICATION" && ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN"].includes(status);
       const driverTrip = ride.activityRole === "DRIVER_NOTIFICATION";
       const driverNoShow = ride === driverNoShowRide;
-      const rideTitle = driverNoShow
+      const noShow = status === "NO_SHOW";
+      const rideTitle = noShow
+        ? driverTrip ? "Missed pickup recorded" : "Driver no-show recorded"
+        : driverNoShow
         ? "Your driver has not arrived"
         : incomingRequest
         ? "A rider is waiting for your response"
@@ -1630,13 +1648,17 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
                     : "Your ride is in progress";
         showActionNotice({
         id: `ride:${ride.id}:${status}:${incomingRequest ? "incoming" : "trip"}`,
-        icon: incomingRequest ? "🙋" : "🚗",
+        icon: noShow ? "⚠️" : incomingRequest ? "🙋" : "🚗",
         eyebrow: incomingRequest ? "Carpool request" : driverTrip ? "Carpool trip" : "Ride update",
         title: rideTitle,
-        body: `${ride.origin || "Pickup"} → ${ride.destination || "Destination"}`,
-        actionLabel: driverNoShow ? "Report no-show" : incomingRequest ? "Review request" : driverTrip ? "Manage ride" : "Review ride",
+        body: noShow
+          ? driverTrip
+            ? "You did not arrive for this ride. Repeated missed pickups may affect your profile and could lead to account suspension."
+            : "The driver did not arrive. This ride has been closed and recorded in Past activity."
+          : `${ride.origin || "Pickup"} → ${ride.destination || "Destination"}`,
+        actionLabel: noShow ? "Open Activity" : driverNoShow ? "Report no-show" : incomingRequest ? "Review request" : driverTrip ? "Manage ride" : "Review ride",
         action: incomingRequest ? "ride-request" : "ride",
-        priority: incomingRequest ? 90 : 60,
+        priority: noShow ? 100 : incomingRequest ? 90 : 60,
         rideId: ride.id,
         });
       });

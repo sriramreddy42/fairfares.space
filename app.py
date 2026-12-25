@@ -24801,6 +24801,14 @@ def apply_ride_dispatch_action(
             row_value(request_row, "city_label") or row_value(request_row, "origin_label"),
         )
         push_body_parts.append(f"Driver is {distance_label} from pickup.")
+    if next_status == "NO_SHOW":
+        # The person reported by the other side must receive an explicit
+        # policy warning.  Do not warn the reporter: they are only recording
+        # that the counterpart did not arrive.
+        if action == "RIDER_NO_SHOW":
+            push_body_parts.insert(0, "The rider reported that you did not arrive. Repeated missed pickups may affect your profile and could lead to account suspension.")
+        else:
+            push_body_parts.insert(0, "The driver reported that you did not arrive. Repeated missed pickups may affect your profile and could lead to account suspension.")
     if route_label:
         push_body_parts.append(route_label)
     push_title = status_titles.get(next_status, "Carpool request updated")
