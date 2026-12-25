@@ -115,7 +115,10 @@ function riderVehicleLabel(ride: RidePost) {
 
 function isConfirmedUpcomingTrip(ride: RidePost) {
   const status = (ride.dispatchStatus || ride.status || "").toUpperCase();
-  return !ride.tripCompleted && CONFIRMED_TRIP_STATUSES.has(status) && (status !== "ACCEPTED" || !ride.isExpired);
+  // Listing expiry is only for search inventory. A confirmed dispatch stays
+  // in Upcoming until the trip is completed, cancelled, or resolved as a
+  // no-show, even if its scheduled pickup window has passed.
+  return !ride.tripCompleted && CONFIRMED_TRIP_STATUSES.has(status);
 }
 
 function isPendingRiderRequest(ride: RidePost) {

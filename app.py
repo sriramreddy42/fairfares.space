@@ -23451,14 +23451,14 @@ def live_dispatch_current(con: sqlite3.Connection, dispatch: sqlite3.Row) -> boo
 
 
 def expire_stale_ride_dispatches(con: sqlite3.Connection, now: datetime | None = None) -> int:
-    """Close unfinished match states once either side's pickup window ends.
+    """Expire only undispatched search matches.
 
-    An accepted match is a relationship between a rider request and a driver
-    offer.  Previously, only *pending* matches were screened for expiry when
-    loading activity.  That left an old ARRIVED/EN_ROUTE dispatch looking live
-    after the scheduled trip had passed.  Do not touch IN_PROGRESS rides here:
-    a real ride can legitimately run late and must be completed or reported by
-    its participants instead.
+    A pickup date is an inventory/search constraint, not a lifecycle outcome
+    for an accepted trip. Once a rider and driver are matched, the dispatch
+    must remain visible until it is completed, cancelled, or resolved by the
+    no-show workflow. Expiring ACCEPTED/EN_ROUTE/ARRIVED rows here used to
+    make a real trip silently disappear from Activity (and could hide its map
+    and no-show controls). Those states are deliberately excluded.
     """
     rows = con.execute(
         """
@@ -23473,7 +23473,7 @@ def expire_stale_ride_dispatches(con: sqlite3.Connection, now: datetime | None =
         FROM ride_dispatch_notifications notifications
         JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
         JOIN ride_posts driver_posts ON driver_posts.id = notifications.driver_ride_post_id
-        WHERE notifications.status IN ('PENDING', 'ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+        WHERE notifications.status = 'PENDING'
           AND COALESCE(notifications.journey_phase, 'PICKUP') = 'PICKUP'
         """
     ).fetchall()
@@ -23488,10 +23488,7 @@ def expire_stale_ride_dispatches(con: sqlite3.Connection, now: datetime | None =
             "city_label": row_value(row, "driver_city_label"),
         }
         driver_status = str(row_value(row, "driver_status") or "ACTIVE").upper()
-        if driver_status in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"} or (
-            (ride_post_expired(row, now) or ride_post_expired(driver_timing, now))
-            and not continuing_pickup(con, row["driver_ride_post_id"], row["match_status"], now)
-        ):
+        if driver_status in {"CANCELLED", "CANCELED", "DELETED", "EXPIRED"} or ride_post_expired(row, now) or ride_post_expired(driver_timing, now):
             expired_ids.append(int(row_value(row, "id") or 0))
     if not expired_ids:
         return 0
@@ -49170,7 +49167,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         driver_user_id = int(row_value(accepted, "driver_user_id") or 0)
                         payload["requestGroup"] = accepted["request_group"]
                         payload["dispatchStatus"] = row_value(accepted, "status") or "ACCEPTED"
-                        if payload.get("isExpired") and continuing_pickup(con, accepted["driver_ride_post_id"], payload["dispatchStatus"]):
+                        # Search expiry must never override an accepted trip.
+                        # Activity keeps it visible until completion,
+                        # cancellation, or a no-show outcome.
+                        if payload.get("isExpired") and str(payload["dispatchStatus"]).upper() in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
                             payload["isExpired"] = False
                         payload["dispatchPhase"] = str(row_value(accepted, "journey_phase") or "PICKUP").upper()
                         deadline = driver_no_show_deadline(con, row, accepted["driver_ride_post_id"], payload["dispatchStatus"], payload["dispatchPhase"])
@@ -49267,7 +49267,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 payload["riderTrust"] = trust_by_rider[rider_id]
                 payload["requestGroup"] = row["request_group"]
                 payload["activityRole"] = "DRIVER_NOTIFICATION"
-                if payload.get("isExpired") and continuing_pickup(con, row["driver_ride_post_id"], dispatch_status):
+                # A matched driver notification is an active trip, not a
+                # stale search result. Preserve its activity card and map
+                # even after the listing's pickup-time search window closes.
+                if payload.get("isExpired") and dispatch_status in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
                     payload["isExpired"] = False
                 key = row["dispatch_notification_id"]
                 if (key, 0) in stop_ranks:

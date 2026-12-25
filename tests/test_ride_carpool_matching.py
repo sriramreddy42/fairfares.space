@@ -189,8 +189,8 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertFalse(app.ride_post_expired(ride, datetime(2026, 12, 17, 2, 59, tzinfo=app.UTC)))
         self.assertTrue(app.ride_post_expired(ride, datetime(2026, 12, 17, 3, 0, tzinfo=app.UTC)))
 
-    def test_expired_pickup_closes_arrived_dispatch(self):
-        """An old arrival must never remain an active trip in Activity."""
+    def test_expired_pickup_does_not_close_arrived_dispatch(self):
+        """Search expiry must not replace an active trip lifecycle state."""
         with app.db() as con:
             request_id = con.execute(
                 """INSERT INTO ride_posts
@@ -212,12 +212,12 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                    VALUES (?, ?, ?, 'ARRIVED')""",
                 (request_id, offer_id, self.driver_id),
             ).lastrowid
-            self.assertEqual(app.expire_stale_ride_dispatches(con), 1)
+            self.assertEqual(app.expire_stale_ride_dispatches(con), 0)
             status = con.execute("SELECT status FROM ride_dispatch_notifications WHERE id = ?", (dispatch_id,)).fetchone()["status"]
-        self.assertEqual(status, "EXPIRED")
+        self.assertEqual(status, "ARRIVED")
 
-    def test_expired_india_dispatch_closes_using_driver_local_time(self):
-        """India offers must not survive until the server's Denver afternoon."""
+    def test_expired_india_dispatch_does_not_close_accepted_trip(self):
+        """An accepted India trip remains actionable after listing expiry."""
         with app.db() as con:
             request_id = con.execute(
                 """INSERT INTO ride_posts
@@ -241,10 +241,10 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             ).lastrowid
             self.assertEqual(
                 app.expire_stale_ride_dispatches(con, datetime(2026, 12, 17, 3, 1, tzinfo=app.UTC)),
-                1,
+                0,
             )
             status = con.execute("SELECT status FROM ride_dispatch_notifications WHERE id = ?", (dispatch_id,)).fetchone()["status"]
-        self.assertEqual(status, "EXPIRED")
+        self.assertEqual(status, "ACCEPTED")
 
     @patch.object(app, "send_mobile_push_for_users")
     @patch.object(app, "live_ride_route_summary")
