@@ -24977,6 +24977,8 @@ def apply_ride_dispatch_action(
     response = mobile_ride_payload(updated or request_row, share_points=rider_action or next_status in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"})
     response["activityRole"] = "DRIVER_NOTIFICATION"
     response["dispatchStatus"] = next_status
+    if next_status == "NO_SHOW":
+        response["dispatchCancellationReason"] = clean_text_value(cancellation_reason, 240)
     response["dispatchDropoffOrder"] = int(row_value(updated, "dispatch_dropoff_order") or 0) if updated else 0
     response["tripCompleted"] = journey_completed
     response["tripPassengerCount"] = completed_rider_count
