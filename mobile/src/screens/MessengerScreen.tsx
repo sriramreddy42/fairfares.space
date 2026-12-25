@@ -66,6 +66,7 @@ import {
   openChatForRide,
   getRideActivity,
   getRideListing,
+  getMemberActiveRideOffers,
   openChatForPost,
   openCommunityChat,
   openChatWithPerson,
@@ -2372,11 +2373,12 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
     key: string; label: string; schedule: string; offer?: RidePost; state: "pending" | "accepted" | "book" | "closed";
   } | null>(null);
   const panelKey = [data?.user?.id, activeConversation?.id, partnerId, rideId, language].join("/");
-  const panel = rideId && ridePanel?.key === panelKey ? ridePanel : null;
+  const personalChat = isVisible && Boolean(activeConversation && !isGroupConversation(activeConversation) && partnerId && data?.user?.id);
+  const panel = personalChat && ridePanel?.key === panelKey ? ridePanel : null;
   useEffect(() => {
     setRidePanel(null);
     setContact(null);
-    if (!checkContact || !partnerId || !data?.user?.id) return;
+    if (!personalChat || !partnerId) return;
     let disposed = false;
     let busy = false;
     const te = language === "te";
@@ -2384,11 +2386,25 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
       if (busy || AppState.currentState === "background") return;
       busy = true;
       try {
-        const rows = await getRideActivity({ force: true });
+        const rows = id ? await getRideActivity({ force: true }) : [];
         if (disposed) return;
-        const match = chatRideContact(rows, partnerId, id);
-        setContact(match ? {key: panelKey, id: match.id} : null);
-        if (!id || activeConversation?.rideType !== "CARPOOL_OFFER") return;
+        if (id) {
+          const match = chatRideContact(rows, partnerId, id);
+          setContact(match ? {key: panelKey, id: match.id} : null);
+        }
+        if (!id) {
+          const offers = await getMemberActiveRideOffers(partnerId);
+          if (disposed) return;
+          const offer = [...offers].sort((left, right) => `${left.pickupDate || "9999"} ${left.pickupTime || ""}`.localeCompare(`${right.pickupDate || "9999"} ${right.pickupTime || ""}`))[0];
+          if (!offer) return;
+          const full = (offer.availableSeats ?? offer.seats) <= 0;
+          setRidePanel({ key: panelKey, schedule: ridePanelSchedule(offer, te),
+            state: full || offer.bookingClosed ? "closed" : "book",
+            label: full ? t("seatsFull") : offer.bookingClosed ? t("bookingClosed") : te ? "బుక్ చేయండి" : "Book ride",
+            offer: full || offer.bookingClosed ? undefined : offer });
+          return;
+        }
+        if (activeConversation?.rideType !== "CARPOOL_OFFER") return;
         const accepted = rows.find(row => row.acceptedDriverRideId === id &&
           ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(row.dispatchStatus || ""));
         const pending = rows.find(row => !row.isExpired && row.pendingOfferIds?.includes(id));
@@ -2422,7 +2438,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
     const timer = setInterval(reload, 30000);
     const listener = AppState.addEventListener("change", state => { if (state === "active") reload(); });
     return () => { disposed = true; clearInterval(timer); listener.remove(); };
-  }, [panelKey, rideId, partnerId, data?.user?.id, language, checkContact, activeConversation?.rideType]);
+  }, [panelKey, rideId, partnerId, data?.user?.id, language, personalChat, activeConversation?.rideType]);
 
   const activeCommunityIdRef = useRef(activeConversation?.communityId || "");
   activeCommunityIdRef.current = activeConversation?.communityId || "";
@@ -3917,7 +3933,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
     // of briefly rendering an unverified disk cache.
     // Center notification opens around the referenced message instead of only
     // fetching the newest page. `before` is exclusive, so +1 includes it.
-    void getChatMessages(notificationConversationId, notificationMessageId ? Number(notificationMessageId) + 1 : 0)
+    void ensureChatDeviceIdentity().catch(() => undefined).then(() => getChatMessages(notificationConversationId, notificationMessageId ? Number(notificationMessageId) + 1 : 0))
       .then(async (payload) => {
         if (cancelled) return;
         if (activeConversationIdRef.current && activeConversationIdRef.current !== notificationConversationId) return;
@@ -4001,6 +4017,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
           setThreadLoading(true);
           const cachedMessages = await loadCachedThreadMessages(conversation.id);
           if (!cancelled) showCachedThreadMessages(conversation.id, cachedMessages);
+          await ensureChatDeviceIdentity().catch(() => undefined);
           const payload = await getChatMessages(conversation.id, 0, 20);
           if (cancelled) return;
           if (activeConversationIdRef.current !== conversation.id) return;
@@ -4051,6 +4068,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
           setThreadLoading(true);
           const cachedMessages = await loadCachedThreadMessages(conversation.id);
           if (!cancelled) showCachedThreadMessages(conversation.id, cachedMessages);
+          await ensureChatDeviceIdentity().catch(() => undefined);
           const payload = await getChatMessages(conversation.id, 0, 20);
           if (cancelled) return;
           if (activeConversationIdRef.current !== conversation.id) return;
@@ -4727,6 +4745,12 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
           }
           return { ok: false, keys: [], ready: false, warning: "Encryption keys are temporarily unavailable." };
         });
+      // The first thread open can happen before the background device-key
+      // registration finishes. Fetching immediately in that window returns an
+      // empty/unreadable thread; a second tap works only because registration
+      // has completed by then. Make the first open deterministic while the
+      // loading shell is visible.
+      await identityRegistrationPromise.catch(() => undefined);
       const payload = await getChatMessages(conversation.id, 0, 20, identity.deviceId);
       if (messengerUserIdRef.current !== operationUserId || activeConversationIdRef.current !== conversation.id) return;
       const hydratedPayloadConversation = hydrateLegacyGroupConversation(payload.conversation, communities);

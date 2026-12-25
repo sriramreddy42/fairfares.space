@@ -889,6 +889,12 @@ export async function getRideListing(rideId: string) {
   return payload.rides[0] || null;
 }
 
+export async function getMemberActiveRideOffers(userId: number) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) return [] as RidePost[];
+  const payload = await request<{ ok: boolean; rides: RidePost[] }>(`/api/mobile/rides?ownerUserId=${encodeURIComponent(String(userId))}&type=CARPOOL_OFFER&limit=20`);
+  return (payload.rides || []).filter((ride) => ride.type === "CARPOOL_OFFER" && ride.status === "ACTIVE" && !ride.isExpired);
+}
+
 let lockTrip: { id: string; phase?: string; status?: string; label: string; eta?: number; expires: number; fetched?: number } | undefined;
 
 let notificationLanguage: "en" | "te" = "en";

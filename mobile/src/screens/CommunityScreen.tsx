@@ -1592,7 +1592,12 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         }
 
         const pendingDriverRequest = rides.find(isPendingDriverRequest);
-        const ride = pendingDriverRequest || rides.find((item) => ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(item.dispatchStatus || item.status || "").toUpperCase()));
+        // Surface the no-show decision as soon as the server-side pickup
+        // deadline opens. This keeps it visible even when the rider is on Ask
+        // rather than Activity, without allowing an early report.
+        const driverNoShowRide = rides.find((item) => item.activityRole === "MINE"
+          && item.role === "RIDER" && item.canReportDriverNoShow === true);
+        const ride = driverNoShowRide || pendingDriverRequest || rides.find((item) => ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(item.dispatchStatus || item.status || "").toUpperCase()));
         if (!ride) {
         // Keep the cached notice while the screen remounts, but remove it
         // once both live sources confirm there is no longer an action.
@@ -1604,7 +1609,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       const status = String(ride.dispatchStatus || ride.status || "").toUpperCase();
       const incomingRequest = ride.activityRole === "DRIVER_NOTIFICATION" && ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN"].includes(status);
       const driverTrip = ride.activityRole === "DRIVER_NOTIFICATION";
-      const rideTitle = incomingRequest
+      const driverNoShow = ride === driverNoShowRide;
+      const rideTitle = driverNoShow
+        ? "Your driver has not arrived"
+        : incomingRequest
         ? "A rider is waiting for your response"
         : driverTrip && status === "ACCEPTED"
           ? "Your rider is confirmed"
@@ -1625,7 +1633,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         eyebrow: incomingRequest ? "Carpool request" : driverTrip ? "Carpool trip" : "Ride update",
         title: rideTitle,
         body: `${ride.origin || "Pickup"} → ${ride.destination || "Destination"}`,
-        actionLabel: incomingRequest ? "Review request" : driverTrip ? "Manage ride" : "Review ride",
+        actionLabel: driverNoShow ? "Report no-show" : incomingRequest ? "Review request" : driverTrip ? "Manage ride" : "Review ride",
         action: incomingRequest ? "ride-request" : "ride",
         priority: incomingRequest ? 90 : 60,
         rideId: ride.id,
@@ -1639,6 +1647,9 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   const activeAskRide = useMemo(() => {
     const isActive = (ride: RidePost) => {
       const status = String(ride.dispatchStatus || ride.status || "").toUpperCase();
+      // An expired dispatch is history, even if a stale status field still
+      // says EN_ROUTE/ARRIVED. Never surface its map or trip controls.
+      if (ride.isExpired || ["EXPIRED", "CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "DECLINED", "COMPLETED"].includes(status)) return false;
       if (["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status)) return true;
       // A future accepted booking is a scheduled trip, not an active journey.
       // Keep it in the compact ride summary until its calendar day, then make
@@ -3920,7 +3931,9 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     (riderRoute.kind === "start" && activeRidePickup && rideMapDistanceMiles(riderRoute.origin, activeRidePickup) < 0.05));
   const mapStart = showPlannedRoute ? plannedMap?.origin : routeOrigin ?? plannedMap?.origin ?? activeRideMapDestination;
   const mapEnd = showPlannedRoute ? plannedMap?.destination : activeRideMapDestination ?? plannedMap?.destination ?? mapStart;
-  const activeRideCanRenderMap = Boolean(mapStart && mapEnd);
+  const activeRideCanRenderMap = Boolean(activeAskRide && !activeAskRide.isExpired
+    && !["EXPIRED", "CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "DECLINED", "COMPLETED"].includes(activeRideStatus)
+    && mapStart && mapEnd);
   const activeRidePickupWaypoints = useMemo(() => {
     if (!activeAskRideIsDriver) return [];
     const stops = activeRideRemainingStops.slice(0, -1);
@@ -4063,7 +4076,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     }
   };
   const cancelActiveAskRide = () => {
-    if (!activeAskRide || !canCancelPickup(activeAskRide)) return;
+    if (!activeAskRide || activeAskRide.isExpired || !canCancelPickup(activeAskRide)) return;
     Alert.alert("Cancel ride?", cancellationWarning(activeAskRide), [
       { text: "Keep ride", style: "cancel" },
       {

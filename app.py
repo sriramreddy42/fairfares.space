@@ -23828,6 +23828,7 @@ def mobile_ride_posts(
     destination_lng: float = 0,
     offset: int = 0,
     ride_public_id: str = "",
+    owner_user_id: int = 0,
 ) -> list[dict[str, object]]:
     city = normalize_accommodation_place_label(city)
     ride_type = normalize_ride_type(ride_type) if ride_type else ""
@@ -23860,6 +23861,9 @@ def mobile_ride_posts(
     if ride_public_id:
         clauses.append("ride_posts.public_id = ?")
         values.append(ride_public_id)
+    if owner_user_id > 0:
+        clauses.append("ride_posts.user_id = ?")
+        values.append(owner_user_id)
     route_search = bool(origin and destination)
     if ride_type:
         clauses.append("ride_posts.ride_type = ?")
@@ -48749,6 +48753,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         destination_lng = float_from_value(params.get("destinationLng", params.get("destination_lng", ["0"]))[0])
         pickup_date = clean_text_value((params.get("pickup_date", params.get("pickupDate", [""]))[0] or ""), 30)
         ride_public_id = clean_text_value((params.get("rideId", params.get("ride_id", [""]))[0] or ""), 80)
+        try:
+            owner_user_id = max(0, int(params.get("ownerUserId", params.get("owner_user_id", ["0"]))[0] or 0))
+        except ValueError:
+            owner_user_id = 0
         raw_ride_type = params.get("type", params.get("rideType", [""]))[0] if params.get("type") or params.get("rideType") else ""
         ride_type = normalize_ride_type(raw_ride_type) if raw_ride_type else ""
         try:
@@ -48757,7 +48765,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         except ValueError:
             limit, offset = 30, 0
         rides, cache_status = cached_mobile_search(
-            ("rides", city, ride_type, origin, destination, pickup_date, limit, origin_lat, origin_lng, destination_lat, destination_lng, offset, ride_public_id),
+            ("rides", city, ride_type, origin, destination, pickup_date, limit, origin_lat, origin_lng, destination_lat, destination_lng, offset, ride_public_id, owner_user_id),
             lambda: mobile_ride_posts(
                 city=city,
                 ride_type=ride_type,
@@ -48771,6 +48779,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 destination_lng=destination_lng,
                 offset=offset,
                 ride_public_id=ride_public_id,
+                owner_user_id=owner_user_id,
             ),
         )
         # Always overlay current inventory after the shared route cache lookup.
