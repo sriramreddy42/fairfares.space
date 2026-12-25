@@ -2563,6 +2563,44 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(app.driver_trust_summary(self.driver_id)["missedPickups"], 1)
 
     @patch.object(app, "send_mobile_push_for_users")
+    def test_rider_no_show_promotes_next_pickup_without_touching_other_riders(self, mock_push):
+        """One rider's missed pickup advances only that rider's dispatch."""
+        pickup = datetime.now(app.FAIRFARES_TZ) + timedelta(minutes=20)
+        with app.db() as con:
+            rider_two_id = self.insert_user(con, "Rider Two", "rider-two-noshow@example.com")
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO", seats=3, pickup_date=pickup.date().isoformat())
+            first = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO", pickup_date=pickup.date().isoformat())
+            second = self.insert_ride(con, rider_two_id, "CARPOOL_REQUEST", "Englewood, CO", "Colorado Springs, CO", pickup_date=pickup.date().isoformat())
+            con.execute("UPDATE ride_posts SET pickup_time=? WHERE id IN (?, ?, ?)", (pickup.strftime("%I:%M %p").lstrip("0"), offer["id"], first["id"], second["id"]))
+            con.execute("UPDATE ride_posts SET seats=1 WHERE id IN (?, ?)", (first["id"], second["id"]))
+            for request in (first, second):
+                con.execute(
+                    "INSERT INTO ride_dispatch_notifications (request_ride_post_id, driver_ride_post_id, driver_user_id, status) VALUES (?, ?, ?, 'PENDING')",
+                    (request["id"], offer["id"], self.driver_id),
+                )
+
+        for request in (first, second):
+            self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "ACCEPT")[0], 200)
+        expired_pickup = datetime.now(app.FAIRFARES_TZ) - timedelta(minutes=11)
+        with app.db() as con:
+            con.execute("UPDATE ride_posts SET pickup_date=?, pickup_time=? WHERE id IN (?, ?, ?)", (expired_pickup.date().isoformat(), expired_pickup.strftime("%I:%M %p").lstrip("0"), offer["id"], first["id"], second["id"]))
+        status, response = app.apply_ride_dispatch_action(self.rider_id, first["public_id"], "RIDER_NO_SHOW")
+        self.assertEqual(status, 200, response)
+        with app.db() as con:
+            rows = {
+                row["request_ride_post_id"]: row
+                for row in con.execute(
+                    "SELECT request_ride_post_id, status, journey_phase, stop_order FROM ride_dispatch_notifications WHERE driver_ride_post_id=?",
+                    (offer["id"],),
+                )
+            }
+        self.assertEqual(rows[first["id"]]["status"], "NO_SHOW")
+        self.assertEqual(rows[second["id"]]["status"], "EN_ROUTE")
+        self.assertEqual(rows[second["id"]]["journey_phase"], "PICKUP")
+        self.assertEqual(rows[second["id"]]["stop_order"], 1)
+        self.assertTrue(any(call.args[0] == [rider_two_id] and call.args[1] == "Your carpool driver is on the way" for call in mock_push.call_args_list))
+
+    @patch.object(app, "send_mobile_push_for_users")
     def test_rider_cannot_report_missing_driver_before_pickup_grace(self, _mock_push):
         pickup = datetime.now(app.FAIRFARES_TZ) + timedelta(minutes=20)
         pickup_date = pickup.date().isoformat()

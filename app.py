@@ -24740,7 +24740,7 @@ def apply_ride_dispatch_action(
         # another rider can only affect later stops.
         planned_id = replan_active_ride_stops(con, notification["driver_user_id"], notification["driver_ride_post_id"])
         if planned_id and (action in {"START_RIDE", "COMPLETED"} or
-                           (next_status in {"CANCELLED", "NO_SHOW"} and current_status in {"EN_ROUTE", "ARRIVED"})):
+                           (next_status in {"CANCELLED", "NO_SHOW"} and current_status in {"ACCEPTED", "EN_ROUTE", "ARRIVED"})):
             next_pickup_notification = promote_planned_stop(con, planned_id)
         if action == "COMPLETED" and not next_pickup_notification:
             # The current row was marked COMPLETED above, and no onboard
