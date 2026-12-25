@@ -4207,6 +4207,19 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         // the background activity poll.
         const refreshedRides = await getRideActivity({ force: true });
         setRideActivityRows(refreshedRides);
+        const nextActive = refreshedRides.find((ride) =>
+          ride.activityRole === "DRIVER_NOTIFICATION"
+          && String(ride.dispatchStatus || ride.status || "").toUpperCase() === "EN_ROUTE"
+          && (!activeAskRide.matchedRideId || ride.matchedRideId === activeAskRide.matchedRideId)
+        );
+        if (nextActive) {
+          // DRIVER_NO_SHOW stops the previous dispatch's watcher. Restart it
+          // for the promoted rider so their map, heading, and ETA continue
+          // updating without requiring another manual Start action.
+          void beginActiveRideLocationSharing(nextActive.id).catch(() =>
+            Alert.alert("Location sharing paused", "Check your location permissions."),
+          );
+        }
         return refreshedRides;
       }
       if (action === "EN_ROUTE" && options?.openRouteMap) {
