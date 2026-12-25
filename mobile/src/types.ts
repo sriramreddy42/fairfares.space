@@ -1,4 +1,5 @@
 export type HousingPost = {
+  localityMatch?: "exact" | "nearby";
   id: string;
   title: string;
   description: string;
@@ -163,6 +164,7 @@ export type ChatConversation = {
   otherUserId?: number;
   otherIsGuest?: boolean;
   otherPhone?: string;
+  rideContactOnly?: boolean;
   otherPhotoUrl?: string;
   otherRatingSummary?: UserRatingSummary;
   canRateOtherUser?: boolean;
@@ -374,7 +376,10 @@ export type ServiceItem = {
 
 export type RideType = "SCHEDULED_REQUEST" | "GENERAL_REQUEST" | "CARPOOL_REQUEST" | "CARPOOL_OFFER";
 
+export type RepeatDate = { id: string; date: string; availableSeats: number; bookingClosed: boolean };
 export type RidePost = {
+  requestGroup?: string | null;
+  repeatDates?: RepeatDate[];
   pickupAt?: string | null;
   id: string;
   type: RideType;
@@ -400,6 +405,7 @@ export type RidePost = {
   pickupDate: string;
   pickupTime: string;
   canReportDriverNoShow?: boolean;
+  driverNoShowAt?: string;
   startDate: string;
   endDate: string;
   daysOfWeek: string[];
@@ -437,10 +443,13 @@ export type RidePost = {
   dispatchStatus?: string;
   /** Operational stop: pickup, onboard, or a fixed rider drop-off. */
   dispatchPhase?: "PICKUP" | "ONBOARD" | "DROPOFF" | string;
+  itineraryPickup?: number | null;
+  itineraryDropoff?: number;
   dispatchStopOrder?: number;
   /** Persisted destination position in the driver's multi-stop itinerary. */
   dispatchDropoffOrder?: number;
   stopsBefore?: number;
+  mixedStops?: boolean;
   pickingUp?: boolean;
   /** Present only on the final completed drop-off response. */
   tripCompleted?: boolean;
@@ -547,6 +556,7 @@ export type RideInput = {
   notes: string;
   /** Present only when a rider books one chosen driver offer. */
   selectedDriverOfferId?: string;
+  repeatOfferIds?: string[];
   /** A negotiated offer must remain a driver-review request, even when the
    * driver normally accepts ordinary bookings instantly. */
   isNegotiation?: boolean;

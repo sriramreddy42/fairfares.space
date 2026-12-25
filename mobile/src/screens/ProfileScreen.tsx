@@ -1,3 +1,4 @@
+import { openStoreReview } from "../utils/storeReview";
 import { MemberRatingsSheet } from "../components/MemberRatingsSheet";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -63,6 +64,14 @@ const PAST_RIDE_STATUSES = new Set(["COMPLETED", "CANCELLED", "CANCELED", "EXPIR
 const PAST_RENTAL_STATUSES = new Set(["COMPLETED", "CANCELLED", "CANCELED", "RETURNED", "EXPIRED_HOLD"]);
 const profileDraftKey = (userId: number) => `fairfares.mobile.profileDraft.${userId}`;
 const DICEBEAR_AVATAR_BACKGROUNDS = ["b6ead8", "c9e4ff", "fde1d7", "f7e6ba", "ddd6fe", "d1fae5"];
+const PUSH_TE = {
+  chitthi: ["చిట్టి మెసేజ్‌లు", "అలర్ట్‌లు ఆపినా చిట్టిలో మెసేజ్‌లు వస్తాయి."],
+  housing: ["ఇళ్లు, రూములు", "మీకు సరిపోయే లిస్టింగ్ దొరికినప్పుడు."],
+  carpool: ["కార్‌పూల్", "రైడ్‌లు, రిక్వెస్ట్‌ల గురించి అప్‌డేట్లు."],
+  rentals: ["కారు రెంటల్", "మీ బుకింగ్‌కి సంబంధించిన అప్‌డేట్లు."],
+  support: ["సపోర్ట్", "సపోర్ట్ టీమ్ నుంచి రిప్లై వచ్చినప్పుడు."],
+  marketing: ["ఆఫర్లు", "ఇవి ఫోన్ అలర్ట్‌లు మాత్రమే. ఈమెయిల్ సెట్టింగ్స్ వేరు."]
+};
 const PUSH_CATEGORIES: { key: keyof MobileNotificationPreferences; title: string; copy: string }[] = [
   { key: "chitthi", title: "Chitthi messages", copy: "Messages still arrive in Chitthi when alerts are off." },
   { key: "housing", title: "Housing", copy: "For listing and match alerts when available." },
@@ -484,7 +493,7 @@ export function ProfileScreen({
       if (currentProfileUserIdRef.current === userId) setNotificationPreferences(result.preferences);
     } catch (error) {
       if (currentProfileUserIdRef.current === userId) {
-        Alert.alert("Preference not saved", error instanceof Error ? error.message : "Please try again.");
+        Alert.alert((language === "te" ? "సెట్టింగ్ సేవ్ కాలేదు" : "Preference not saved"), language === "te" ? "ఫోన్ సెట్టింగ్స్ చూసి మళ్లీ ప్రయత్నించండి." : error instanceof Error ? error.message : "Please try again.");
       }
     } finally {
       setNotificationPreferenceSaving(null);
@@ -500,7 +509,7 @@ export function ProfileScreen({
       // phones or make a broad test look like a confirmed delivery.
       const token = getPushToken?.()?.trim();
       if (!token) {
-        Alert.alert("This device is not registered", "Allow notifications and reopen FairFares, then try again. No alert was sent.");
+        Alert.alert((language === "te" ? "ఈ ఫోన్ ఇంకా రిజిస్టర్ కాలేదు" : "This device is not registered"), (language === "te" ? "నోటిఫికేషన్లు ఆన్ చేసి FairFares మళ్లీ తెరవండి. టెస్ట్ అలర్ట్ పంపలేదు." : "Allow notifications and reopen FairFares, then try again. No alert was sent."));
         return;
       }
       const result = await sendMobileNotificationTest("general", Platform.OS, token);
@@ -508,18 +517,18 @@ export function ProfileScreen({
       if (!queued) {
         const simulatorPushLimitation = Platform.OS === "ios" && !Device.isDevice;
         Alert.alert(
-          simulatorPushLimitation ? "Push testing needs an iPhone" : "This device is not registered",
+          simulatorPushLimitation ? (language === "te" ? "టెస్ట్ చేయడానికి ఐఫోన్ కావాలి" : "Push testing needs an iPhone") : (language === "te" ? "ఈ ఫోన్ ఇంకా రిజిస్టర్ కాలేదు" : "This device is not registered"),
           simulatorPushLimitation
-            ? "This iOS Simulator could not obtain an Apple push token. Test on an installed FairFares build on a real iPhone to verify remote notifications."
-            : result.message || "Open FairFares again, allow phone notifications, then retry."
+            ? (language === "te" ? "సిమ్యులేటర్‌లో టెస్ట్ చేయలేకపోయాం. మీ ఐఫోన్‌లో ప్రయత్నించండి." : "This iOS Simulator could not obtain an Apple push token. Test on an installed FairFares build on a real iPhone to verify remote notifications.")
+            : language === "te" ? "ఫోన్ సెట్టింగ్స్ చూసి మళ్లీ ప్రయత్నించండి." : result.message || "Open FairFares again, allow phone notifications, then retry."
         );
         return;
       }
       const delivery = result.deliveries?.[0];
       if (delivery?.status === "FAILED" || delivery?.status === "DISABLED") {
         Alert.alert(
-          "Alert provider rejected the test",
-          delivery.error || "FairFares could not deliver an alert to this device."
+          (language === "te" ? "టెస్ట్ నోటిఫికేషన్ పంపడం కుదరలేదు" : "Alert provider rejected the test"),
+          language === "te" ? "ఫోన్ సెట్టింగ్స్ చూసి మళ్లీ ప్రయత్నించండి." : delivery.error || "FairFares could not deliver an alert to this device."
         );
         return;
       }
@@ -532,22 +541,22 @@ export function ProfileScreen({
         const settled = status.devices?.[0];
         if (settled?.status === "FAILED" || settled?.status === "DISABLED") {
           Alert.alert(
-            "Alert provider rejected the test",
-            settled.error || "Apple or Google rejected this device's notification configuration."
+            (language === "te" ? "టెస్ట్ నోటిఫికేషన్ పంపడం కుదరలేదు" : "Alert provider rejected the test"),
+            language === "te" ? "ఫోన్ సెట్టింగ్స్ చూసి మళ్లీ ప్రయత్నించండి." : settled.error || "Apple or Google rejected this device's notification configuration."
           );
           return;
         }
         if (settled?.status === "DELIVERED") {
-          Alert.alert("Test alert delivered", "FairFares handed the alert to this device. Check the notification shade.");
+          Alert.alert((language === "te" ? "టెస్ట్ నోటిఫికేషన్ పంపాం" : "Test alert delivered"), (language === "te" ? "మీ ఫోన్‌లో నోటిఫికేషన్లు చూడండి." : "FairFares handed the alert to this device. Check the notification shade."));
           return;
         }
       }
       Alert.alert(
-        "Test alert queued",
-        "The alert is still waiting for the notification provider. Try again in a moment."
+        (language === "te" ? "టెస్ట్ నోటిఫికేషన్ పంపుతున్నాం" : "Test alert queued"),
+        (language === "te" ? "ఇంకా కన్ఫర్మేషన్ రాలేదు. కాసేపయ్యాక మళ్లీ ప్రయత్నించండి." : "The alert is still waiting for the notification provider. Try again in a moment.")
       );
     } catch (error) {
-      Alert.alert("Test could not be sent", error instanceof Error ? error.message : "Please try again.");
+      Alert.alert((language === "te" ? "టెస్ట్ నోటిఫికేషన్ పంపలేకపోయాం" : "Test could not be sent"), language === "te" ? "ఫోన్ సెట్టింగ్స్ చూసి మళ్లీ ప్రయత్నించండి." : error instanceof Error ? error.message : "Please try again.");
     } finally {
       setNotificationTestSending(false);
     }
@@ -755,6 +764,20 @@ export function ProfileScreen({
           <Text style={styles.menuChevron}>›</Text>
         </TouchableOpacity>
       ) : null}
+      {Platform.OS !== "web" && (
+        <TouchableOpacity style={[styles.card, isLight && styles.flatLightCard]} accessibilityRole="link"
+          onPress={() => void openStoreReview(language === "te")}>
+          <View style={styles.profileDetailsHeader}>
+            <View style={styles.profileDetailsHeaderCopy}>
+              <Text style={styles.cardTitle}>{language === "te" ? "FairFaresకు రేటింగ్ ఇవ్వండి" : "Rate FairFares"}</Text>
+              <Text style={styles.profileDetailsSummary}>{language === "te"
+                ? (Platform.OS === "ios" ? "App Storeలో సమీక్ష రాయండి" : "Google Playలో సమీక్ష రాయండి")
+                : (Platform.OS === "ios" ? "Write a review on the App Store" : "Write a review on Google Play")}</Text>
+            </View>
+            <Text style={styles.profileDetailsChevron}>↗</Text>
+          </View>
+        </TouchableOpacity>
+      )}
       {user ? (<>
         <TouchableOpacity style={[styles.card, isLight && styles.flatLightCard]} onPress={() => setReviewsOpen(true)} accessibilityRole="button">
           <View style={styles.profileDetailsHeader}>
@@ -777,8 +800,8 @@ export function ProfileScreen({
           <View style={styles.notificationSheet}>
             <View style={styles.supportHeader}>
               <View style={styles.supportHeaderCopy}>
-                <Text style={styles.cardTitle}>Notification settings</Text>
-                <Text style={styles.cardCopy}>Choose phone alerts by category. Messages and activity still appear in the app when alerts are off.</Text>
+                <Text style={styles.cardTitle}>{language === "te" ? "నోటిఫికేషన్ సెట్టింగ్స్" : "Notification settings"}</Text>
+                <Text style={styles.cardCopy}>{language === "te" ? "మీకు ఏ అలర్ట్‌లు కావాలో ఎంచుకోండి. ఆపినా మెసేజ్‌లు, అప్‌డేట్లు యాప్‌లో కనిపిస్తాయి." : "Choose phone alerts by category. Messages and activity still appear in the app when alerts are off."}</Text>
               </View>
               <TouchableOpacity style={styles.closeButton} onPress={() => setNotificationSettingsOpen(false)} accessibilityRole="button" accessibilityLabel="Close notification settings">
                 <Text style={styles.closeButtonText}>×</Text>
@@ -788,15 +811,17 @@ export function ProfileScreen({
               {Platform.OS !== "web" && systemAlertsEnabled === false ? (
                 <View style={styles.privacyRow}>
                   <View style={styles.privacyCopy}>
-                    <Text style={styles.menuTitle}>Phone alerts are off</Text>
-                    <Text style={styles.menuCopy}>Enable FairFares notifications in your phone settings to see these alerts.</Text>
+                    <Text style={styles.menuTitle}>{language === "te" ? "ఫోన్‌లో అలర్ట్‌లు ఆఫ్‌లో ఉన్నాయి" : "Phone alerts are off"}</Text>
+                    <Text style={styles.menuCopy}>{language === "te" ? "ఫోన్ సెట్టింగ్స్‌లో FairFares నోటిఫికేషన్లు ఆన్ చేయండి." : "Enable FairFares notifications in your phone settings to see these alerts."}</Text>
                   </View>
                   <TouchableOpacity onPress={() => void Linking.openSettings()} accessibilityRole="button" accessibilityLabel="Open phone notification settings">
-                    <Text style={styles.settingsLink}>Settings ›</Text>
+                    <Text style={styles.settingsLink}>{language === "te" ? "సెట్టింగ్స్ ›" : "Settings ›"}</Text>
                   </TouchableOpacity>
                 </View>
               ) : null}
-              {PUSH_CATEGORIES.map(({ key, title, copy }) => (
+              {PUSH_CATEGORIES.map(({ key, title, copy }) => {
+                if (language === "te") [title, copy] = PUSH_TE[key];
+                return (
                 <View style={styles.privacyRow} key={key}>
                   <View style={styles.privacyCopy}>
                     <Text style={styles.menuTitle}>{title}</Text>
@@ -810,7 +835,7 @@ export function ProfileScreen({
                     accessibilityLabel={`${title} push notifications`}
                   />
                 </View>
-              ))}
+              ); })}
               {Platform.OS !== "web" ? (
                 <TouchableOpacity
                   style={styles.notificationTestButton}
@@ -819,10 +844,10 @@ export function ProfileScreen({
                   accessibilityRole="button"
                   accessibilityLabel="Send a test notification to this device"
                 >
-                  {notificationTestSending ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.notificationTestButtonText}>Test this device</Text>}
+                  {notificationTestSending ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.notificationTestButtonText}>{language === "te" ? "టెస్ట్ నోటిఫికేషన్ పంపండి" : "Test this device"}</Text>}
                 </TouchableOpacity>
               ) : null}
-              {notificationPreferencesError ? <Text style={styles.cardCopy}>Could not load notification preferences. Close and reopen Account to try again.</Text> : null}
+              {notificationPreferencesError ? <Text style={styles.cardCopy}>{language === "te" ? "సెట్టింగ్స్ లోడ్ కాలేదు. అకౌంట్ మళ్లీ తెరవండి." : "Could not load notification preferences. Close and reopen Account to try again."}</Text> : null}
             </ScrollView>
           </View>
         </View>

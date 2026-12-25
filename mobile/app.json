@@ -4,7 +4,7 @@
     "slug": "fairfares-mobile",
     "newArchEnabled": true,
     "scheme": "fairfares",
-    "version": "0.1.21",
+    "version": "0.1.22",
     "icon": "./assets/app-icon.png",
     "orientation": "portrait",
     "platforms": [
@@ -16,7 +16,7 @@
     "ios": {
       "usesAppleSignIn": true,
       "appleTeamId": "9RVTF77D2S",
-      "buildNumber": "94",
+      "buildNumber": "100",
       "bundleIdentifier": "com.fairfares.mobile",
       "icon": "./assets/app-icon.png",
       "supportsTablet": true,
@@ -53,9 +53,10 @@
       }
     },
     "android": {
+      "userInterfaceStyle": "dark",
       "package": "com.fairfares.mobile",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 56,
+      "versionCode": 60,
       "softwareKeyboardLayoutMode": "resize",
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",
@@ -138,13 +139,13 @@
       ]
     },
     "androidStatusBar": {
-      "backgroundColor": "#f3f4f6",
-      "barStyle": "dark-content",
+      "backgroundColor": "#101010",
+      "barStyle": "light-content",
       "translucent": true
     },
     "androidNavigationBar": {
-      "backgroundColor": "#f3f4f6",
-      "barStyle": "dark-content",
+      "backgroundColor": "#101010",
+      "barStyle": "light-content",
       "enforceContrast": false
     },
     "web": {

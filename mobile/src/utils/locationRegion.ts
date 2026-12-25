@@ -6,6 +6,8 @@ const US_STATE_CODES = new Set([
 ]);
 
 export function explicitUsState(value: string) {
+  // A three-part Indian city label ends in a country code, unlike Carmel, IN.
+  if (/,[^,]+,\s*(?:IN|India)\s*$/i.test(value)) return "";
   const matches = String(value || "").toUpperCase().matchAll(/(?:^|,\s*)([A-Z]{2})(?=\s*(?:,|\d{5}(?:-\d{4})?|$))/g);
   let state = "";
   for (const match of matches) {

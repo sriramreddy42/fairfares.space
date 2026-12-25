@@ -27982,6 +27982,7 @@ def chat_row_payload(
     ).upper()
     is_group = bool(community_public_id) or conversation_kind in {"GROUP", "COMMUNITY"}
     other_user_id = 0 if is_group else int(row_value(row, "other_user_id") or 0)
+    ride_contact_only = bool(ride_public_id or row_value(row, "ride_post_id") or conversation_kind == "RIDE" or row_value(row, "ride_contact_only") == "1")
     other_is_guest = bool(int(row_value(row, "other_guest_account") or 0)) if not is_group else False
     # Guest sessions are short-lived, scoped community channels. They are not
     # public member identities and must never receive a persistent rating.
@@ -28019,8 +28020,9 @@ def chat_row_payload(
         "otherIsGuest": other_is_guest,
         "otherRatingSummary": other_rating_summary if other_rating_summary is not None else user_rating_summary(other_user_id),
         "canRateOtherUser": can_rate_other,
+        "rideContactOnly": ride_contact_only,
         "otherPhone": canonical_e164_phone(row_value(row, "other_phone"))
-        if not is_group and int(row_value(row, "other_user_id") or 0) not in {0, current_user_id}
+        if not ride_contact_only and not is_group and int(row_value(row, "other_user_id") or 0) not in {0, current_user_id}
         else "",
         "otherPhotoUrl": row_value(row, "community_photo_url") if community_public_id else "" if is_group else row_value(row, "other_photo_url"),
         "otherOnline": other_online if not is_group else False,
@@ -28036,6 +28038,22 @@ def chat_row_payload(
         "blockedAt": row_value(row, "blocked_at"),
         "unread": max(0, unread),
     }
+
+
+# A person thread can later be reopened from a housing listing. Keep ride
+# handoffs private even if the conversation's current subject changes.
+CHAT_RIDE_CONTACT_SQL = """
+    CASE WHEN conversations.ride_post_id IS NOT NULL OR conversations.conversation_type = 'RIDE' THEN 1
+         WHEN conversations.community_id IS NOT NULL THEN 0
+         ELSE EXISTS (
+            SELECT 1 FROM ride_dispatch_notifications d
+            JOIN ride_posts r ON r.id = d.request_ride_post_id
+            WHERE d.driver_user_id IN (participant.user_id, other_user.id)
+              AND r.user_id IN (participant.user_id, other_user.id)
+              AND d.driver_user_id != r.user_id
+              AND (d.booking_kind != 'MATCH' OR d.status NOT IN ('PENDING','DECLINED','EXPIRED'))
+         ) END
+"""
 
 
 def get_chat_conversation_for_user(con: sqlite3.Connection, conversation_id: int, user_id: int) -> sqlite3.Row | None:
@@ -28072,7 +28090,7 @@ def get_chat_conversation_for_user(con: sqlite3.Connection, conversation_id: int
                (SELECT created_at FROM chat_messages WHERE conversation_id = conversations.id AND deleted_at IS NULL AND id >= participant.visible_from_message_id ORDER BY id DESC LIMIT 1) AS last_message_created_at,
                COALESCE(other_user.id, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.id END) AS other_user_id,
                COALESCE(other_user.name, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.name END) AS other_name,
-               COALESCE(other_user.phone, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.phone END) AS other_phone,
+               other_user.phone AS other_phone, """ + CHAT_RIDE_CONTACT_SQL + """ AS ride_contact_only,
                COALESCE(other_user.profile_photo_url, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.profile_photo_url END) AS other_photo_url,
                COALESCE(other_user.guest_account, 0) AS other_guest_account,
                MAX(other_sessions.last_seen_at) AS other_last_seen_at,
@@ -28128,7 +28146,7 @@ def get_chat_conversation_by_public_id(con: sqlite3.Connection, public_id: str, 
                (SELECT created_at FROM chat_messages WHERE conversation_id = conversations.id AND deleted_at IS NULL AND id >= participant.visible_from_message_id ORDER BY id DESC LIMIT 1) AS last_message_created_at,
                COALESCE(other_user.id, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.id END) AS other_user_id,
                COALESCE(other_user.name, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.name END) AS other_name,
-               COALESCE(other_user.phone, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.phone END) AS other_phone,
+               other_user.phone AS other_phone, """ + CHAT_RIDE_CONTACT_SQL + """ AS ride_contact_only,
                COALESCE(other_user.profile_photo_url, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.profile_photo_url END) AS other_photo_url,
                COALESCE(other_user.guest_account, 0) AS other_guest_account,
                MAX(other_sessions.last_seen_at) AS other_last_seen_at,
@@ -28432,7 +28450,7 @@ def get_or_create_ride_conversation(
     if not ride:
         return None, "Ride post was not found."
     ride_status = row_value(ride, "status") or "ACTIVE"
-    if ride_status not in {"ACTIVE", "ACCEPTED", "EN_ROUTE", "ARRIVED"}:
+    if ride_status not in {"ACTIVE", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
         return None, "That ride is no longer active."
     sender_id = int(row_value(sender, "id") or 0)
     recipient_id = ride_message_recipient_id(con, ride, sender_id)
@@ -28484,7 +28502,7 @@ def ride_message_recipient_id(con: sqlite3.Connection, ride: sqlite3.Row, sender
             SELECT driver_user_id
             FROM ride_dispatch_notifications
             WHERE request_ride_post_id = ?
-              AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+              AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
             ORDER BY datetime(responded_at) DESC
             LIMIT 1
             """,
@@ -30309,14 +30327,15 @@ def get_chat_conversations_for_user(
     search_clause = ""
     search_values: list[object] = []
     if search_terms:
+        phone_field = f"CASE WHEN ({CHAT_RIDE_CONTACT_SQL}) = 0 AND conversations.community_id IS NULL THEN other_user.phone ELSE '' END"
         normalized_phone_field = (
             "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE("
-            "COALESCE(other_user.phone, participant_user.phone, ''), ' ', ''), '-', ''), '(', ''), ')', ''), '+', ''), '.', '')"
+            f"({phone_field}), ' ', ''), '-', ''), '(', ''), ')', ''), '+', ''), '.', '')"
         )
         searchable_fields = (
             "COALESCE(conversations.subject, '')",
             "COALESCE(other_user.name, participant_user.name, '')",
-            "COALESCE(other_user.phone, participant_user.phone, '')",
+            phone_field,
             normalized_phone_field,
             "COALESCE(posts.title, '')",
             "COALESCE(rides.title, '')",
@@ -30324,7 +30343,7 @@ def get_chat_conversations_for_user(
             "COALESCE(rides.destination_label, '')",
             "COALESCE(communities.name, '')",
             "COALESCE(communities.description, '')",
-            "COALESCE(communities.area, '')",
+            "COALESCE(communities.area_label, '')",
             "COALESCE(last_message.message_text, '')",
         )
         term_clauses = []
@@ -30370,7 +30389,7 @@ def get_chat_conversations_for_user(
                    last_message.created_at AS last_message_created_at,
                    COALESCE(other_user.id, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.id END) AS other_user_id,
                    COALESCE(other_user.name, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.name END) AS other_name,
-                   COALESCE(other_user.phone, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.phone END) AS other_phone,
+                   other_user.phone AS other_phone, """ + CHAT_RIDE_CONTACT_SQL + """ AS ride_contact_only,
                    COALESCE(other_user.profile_photo_url, CASE WHEN conversations.conversation_type = 'DIRECT' THEN participant_user.profile_photo_url END) AS other_photo_url,
                    COALESCE(other_user.guest_account, 0) AS other_guest_account,
                    (
@@ -49564,32 +49583,38 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.send_json({"ok": True, "pickups": pickups})
 
     def api_mobile_ride_pickup_contact(self, parsed: urllib.parse.ParseResult) -> None:
-        """Expose a rider phone to their assigned driver only at handoff."""
+        """Resolve the counterpart at dial time, scoped to one confirmed request."""
         user = self.current_user()
         if not user:
-            self.send_json({"ok": False, "login_required": True, "error": "Login is required to contact this rider."}, 401)
+            self.send_json({"ok": False, "login_required": True, "error": "Login is required to call."}, 401)
             return
         query = urllib.parse.parse_qs(parsed.query)
-        ride_public_id = clean_text_value((query.get("rideId") or query.get("ride_id") or [""])[0], 40)
-        user_id = int(row_value(user, "id") or 0)
+        ride_id = clean_text_value((query.get("rideId") or query.get("ride_id") or [""])[0], 40)
+        peer = (query.get("peerId") or [""])[0]
+        uid = int(user["id"])
         with db() as con:
-            row = con.execute(
-                """
-                SELECT riders.phone AS rider_phone
-                FROM ride_dispatch_notifications notifications
-                JOIN ride_posts requests ON requests.id = notifications.request_ride_post_id
-                JOIN users riders ON riders.id = requests.user_id
-                WHERE requests.public_id = ? AND notifications.driver_user_id = ?
-                  AND notifications.status IN ('ARRIVED', 'IN_PROGRESS')
+            row = con.execute("""
+                SELECT d.*, r.user_id AS rider_id, riders.phone AS rider_phone, drivers.phone AS driver_phone
+                FROM ride_dispatch_notifications d
+                JOIN ride_posts r ON r.id=d.request_ride_post_id
+                JOIN ride_posts o ON o.id=d.driver_ride_post_id AND o.user_id=d.driver_user_id
+                JOIN users riders ON riders.id=r.user_id
+                JOIN users drivers ON drivers.id=d.driver_user_id
+                WHERE r.public_id=? AND ? IN (r.user_id, d.driver_user_id)
+                  AND r.user_id != d.driver_user_id
+                  AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+                  AND r.status NOT IN ('CANCELLED','DELETED','COMPLETED','NO_SHOW','EXPIRED')
+                  AND o.status NOT IN ('CANCELLED','DELETED','COMPLETED','NO_SHOW','EXPIRED')
                 LIMIT 1
-                """,
-                (ride_public_id, user_id),
-            ).fetchone()
-        if not row:
-            self.send_json({"ok": False, "error": "The rider's call contact is available after you arrive at the agreed pickup."}, 403)
-            return
-        phone = canonical_e164_phone(row_value(row, "rider_phone"))
-        self.send_json({"ok": True, "phone": phone})
+            """, (ride_id, uid)).fetchone()
+            if row and live_dispatch_current(con, row):
+                driver = uid == row["driver_user_id"]
+                counterpart = row["rider_id"] if driver else row["driver_user_id"]
+                if not peer or peer == str(counterpart):
+                    phone = canonical_e164_phone(row["rider_phone" if driver else "driver_phone"])
+                    self.send_json({"ok": True, "phone": phone}, headers={"Cache-Control": "private, no-store"})
+                    return
+        self.send_json({"ok": False, "error": "Calls are available only for a confirmed, active booking."}, 403)
 
     def manage_trip_share(self) -> None:
         user = self.current_user()

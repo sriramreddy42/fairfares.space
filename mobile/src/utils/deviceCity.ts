@@ -65,6 +65,7 @@ async function livePositionWithTimeout(timeoutMs: number) {
 export async function resolveCurrentDeviceCity(options: {
   liveTimeoutMs?: number;
   lastKnownMaxAgeMs?: number;
+  maxAccuracyMeters?: number;
   allowCachedFallback?: boolean;
 } = {}): Promise<DeviceCityResult | null> {
   const permission = await Location.getForegroundPermissionsAsync();
@@ -76,10 +77,13 @@ export async function resolveCurrentDeviceCity(options: {
     // A city feed does not require navigation-grade freshness. Keeping a
     // day-old coarse fix makes the feature reliable indoors and after reboot.
     maxAge: options.lastKnownMaxAgeMs ?? DEFAULT_LAST_KNOWN_AGE_MS,
-    requiredAccuracy: 25_000,
+    requiredAccuracy: options.maxAccuracyMeters ?? 25_000,
   }).catch(() => null);
 
   if (!position) return cached;
+  if (options.maxAccuracyMeters !== undefined
+      && (position.coords.accuracy == null || !Number.isFinite(position.coords.accuracy)
+          || position.coords.accuracy > options.maxAccuracyMeters)) return null;
   const latitude = position.coords.latitude;
   const longitude = position.coords.longitude;
   if (!validCoordinate(latitude, longitude)) return cached;

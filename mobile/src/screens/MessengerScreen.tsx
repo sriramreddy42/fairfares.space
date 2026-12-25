@@ -1,3 +1,6 @@
+import { chatRideContact } from "../utils/rideContact";
+import { callRide } from "../utils/callRide";
+import { recordStoreActivity } from "../utils/storeReview";
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Contacts from "expo-contacts";
@@ -61,6 +64,8 @@ import {
   leaveChatGroup,
   muteChatConversation,
   openChatForRide,
+  getRideActivity,
+  getRideListing,
   openChatForPost,
   openCommunityChat,
   openChatWithPerson,
@@ -111,6 +116,7 @@ type Props = {
   preferredSuggestionCity?: string;
   pendingPost: HousingPost | null;
   pendingRide: RidePost | null;
+  onBookRide: (ride: RidePost) => void;
   pendingGroupInvite?: string;
   notificationConversationId?: string;
   notificationMessageId?: number;
@@ -2221,7 +2227,19 @@ function GuestCommunityLetters({ onRequireSignup, onOpenCommunityPost }: { onReq
   </View>;
 }
 
-export function MessengerScreen({ data, isVisible = true, preferredSuggestionCity, pendingPost, pendingRide, pendingGroupInvite, notificationConversationId, notificationMessageId, androidBackRequestToken = 0, onRequireLogin, onRequireSignup, onClearPendingPost, onClearPendingRide, onClearPendingGroupInvite, onClearNotificationConversation, onThreadModeChange, onThreadBackGestureChange, onMediaTransferActiveChange, onUnreadCountChange, onCardMessageSent, onOpenCommunityPost }: Props) {
+function ridePanelSchedule(ride: RidePost, te: boolean) {
+  // Interpret the published pickup as local wall time, without a UTC conversion.
+  const date = new Date(ride.pickupDate + "T12:00:00");
+  const day = Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString(te ? "te-IN" : "en-GB", {
+    weekday: "short", day: "numeric", month: "short"
+  });
+  const time = ride.pickupTime?.trim() || "";
+  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(time);
+  const clock = match ? `${Number(match[1]) % 12 || 12}:${match[2]} ${Number(match[1]) < 12 ? "AM" : "PM"}` : time;
+  return [day, clock].filter(Boolean).join(" · ");
+}
+
+export function MessengerScreen({ data, isVisible = true, preferredSuggestionCity, pendingPost, pendingRide, onBookRide, pendingGroupInvite, notificationConversationId, notificationMessageId, androidBackRequestToken = 0, onRequireLogin, onRequireSignup, onClearPendingPost, onClearPendingRide, onClearPendingGroupInvite, onClearNotificationConversation, onThreadModeChange, onThreadBackGestureChange, onMediaTransferActiveChange, onUnreadCountChange, onCardMessageSent, onOpenCommunityPost }: Props) {
   const { t, language } = useLanguage();
   const isLight = isLightAppearance(useColorScheme());
   const safeAreaInsets = useSafeAreaInsets();
@@ -2345,6 +2363,67 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === "active");
   const [activeSubject, setActiveSubject] = useState(initialDirectConversation?.subject || initialDirectConversation?.otherName || pendingPost?.title || rideContextLabel(pendingRide) || "");
   const [activeConversation, setActiveConversation] = useState<ChatConversation | null>(initialDirectConversation);
+  const rideThread = Boolean(activeConversation?.rideContactOnly || activeConversation?.rideId);
+  const rideId = isVisible && rideThread ? activeConversation?.rideId : undefined;
+  const checkContact = isVisible && rideThread && !isGroupConversation(activeConversation);
+  const [contact, setContact] = useState<{ key: string; id: string } | null>(null);
+  const partnerId = Number(activeConversation?.otherUserId);
+  const [ridePanel, setRidePanel] = useState<{
+    key: string; label: string; schedule: string; offer?: RidePost; state: "pending" | "accepted" | "book" | "closed";
+  } | null>(null);
+  const panelKey = [data?.user?.id, activeConversation?.id, partnerId, rideId, language].join("/");
+  const panel = rideId && ridePanel?.key === panelKey ? ridePanel : null;
+  useEffect(() => {
+    setRidePanel(null);
+    setContact(null);
+    if (!checkContact || !partnerId || !data?.user?.id) return;
+    let disposed = false;
+    let busy = false;
+    const te = language === "te";
+    async function refresh(id?: string) {
+      if (busy || AppState.currentState === "background") return;
+      busy = true;
+      try {
+        const rows = await getRideActivity({ force: true });
+        if (disposed) return;
+        const match = chatRideContact(rows, partnerId, id);
+        setContact(match ? {key: panelKey, id: match.id} : null);
+        if (!id || activeConversation?.rideType !== "CARPOOL_OFFER") return;
+        const accepted = rows.find(row => row.acceptedDriverRideId === id &&
+          ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(row.dispatchStatus || ""));
+        const pending = rows.find(row => !row.isExpired && row.pendingOfferIds?.includes(id));
+        const request = accepted || pending;
+        if (request) {
+          setRidePanel({ key: panelKey, schedule: ridePanelSchedule(request, te),
+            state: accepted ? "accepted" : "pending",
+            label: accepted ? (te ? "ఆమోదించారు" : "Accepted") : (te ? "అభ్యర్థన పంపాం" : "Request sent") });
+          return;
+        }
+        const ride = await getRideListing(id);
+        if (disposed) return;
+        if (!ride || ride.id !== id || ride.type !== "CARPOOL_OFFER" ||
+            Number(ride.ownerUserId) !== partnerId || ride.isExpired || ride.status !== "ACTIVE") {
+          setRidePanel(null);
+          return;
+        }
+        const full = (ride.availableSeats ?? ride.seats) <= 0;
+        setRidePanel({ key: panelKey, schedule: ridePanelSchedule(ride, te),
+          state: full || ride.bookingClosed ? "closed" : "book",
+          label: full ? t("seatsFull") : ride.bookingClosed ? t("bookingClosed") : te ? "బుక్ చేయండి" : "Book ride",
+          offer: full || ride.bookingClosed ? undefined : ride });
+      } catch {
+        if (!disposed) { setRidePanel(null); setContact(null); }
+      } finally {
+        busy = false;
+      }
+    }
+    const reload = () => void refresh(rideId);
+    reload();
+    const timer = setInterval(reload, 30000);
+    const listener = AppState.addEventListener("change", state => { if (state === "active") reload(); });
+    return () => { disposed = true; clearInterval(timer); listener.remove(); };
+  }, [panelKey, rideId, partnerId, data?.user?.id, language, checkContact, activeConversation?.rideType]);
+
   const activeCommunityIdRef = useRef(activeConversation?.communityId || "");
   activeCommunityIdRef.current = activeConversation?.communityId || "";
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -5982,6 +6061,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
     let openingConversationId = "";
     try {
       const joinedCommunity = community.joined ? community : (await joinChatCommunity(community.id, community.suggestionCity, community.suggestionPurpose)).community;
+      if (!community.joined) recordStoreActivity(currentUserId, "community:" + community.id);
       setCommunities((current) => [joinedCommunity, ...current.filter((item) => item.id !== joinedCommunity.id)]);
       const response = await openCommunityChat(joinedCommunity.id);
       openingConversationId = response.conversation.id;
@@ -7479,6 +7559,10 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
   }
 
   async function callActiveConversationMember() {
+    if (rideThread) {
+      if (contact?.key === panelKey) await callRide(contact.id, partnerId, language === "te");
+      return;
+    }
     const phone = String(activeConversation?.otherPhone || "").trim();
     const dialablePhone = phone.startsWith("+")
       ? `+${phone.slice(1).replace(/\D/g, "")}`
@@ -7783,7 +7867,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
             </Text>
             {!isGroupConversation(activeConversation) && activeConversation?.otherRatingSummary?.count && activeConversation.otherUserId ? <AnimatedRatingCommentsBadge label={activeConversation.otherRatingSummary.label} onPress={() => setRatingDetailsTarget({ id: activeConversation.otherUserId!, name: activeConversation.otherName || "FairFares member" })} /> : null}
           </TouchableOpacity>
-          {!isGroupConversation(activeConversation) && activeConversation?.otherPhone && Number(activeConversation.otherUserId || 0) !== currentUserId ? (
+          {!isGroupConversation(activeConversation) && activeConversation && (rideThread ? contact?.key === panelKey : activeConversation.otherPhone) && Number(activeConversation.otherUserId || 0) !== currentUserId ? (
             <TouchableOpacity style={styles.headerAction} onPress={() => void callActiveConversationMember()} accessibilityRole="button" accessibilityLabel={`Call ${activeConversation.otherName || "member"}`}>
               <Text style={styles.headerCallIcon}>☎</Text>
             </TouchableOpacity>
@@ -7791,7 +7875,37 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
           <TouchableOpacity style={styles.headerAction} onPress={showChatOptions} accessibilityLabel="Chat options"><DotsIcon /></TouchableOpacity>
         </View>
 
-        {!isGroupConversation(activeConversation) && !activeConversation?.otherIsGuest && activeConversation?.canRateOtherUser ? (
+        {panel ? (
+          <View style={[styles.rideBanner, { backgroundColor: isLight ? "#e3f8ef" : "#10382f", borderColor: isLight ? "#c6dbce" : "#39554b" }]}>
+            {activeConversation?.canRateOtherUser && !activeConversation.otherIsGuest && !isGroupConversation(activeConversation) ? (
+              <TouchableOpacity style={styles.ridePanelHalf} accessibilityRole="button"
+                onPress={() => { setRatingScore(0); setRatingComment(""); setRatingOpen(true); }}>
+                <View pointerEvents="none" style={[styles.ridePanelDivider, { backgroundColor: isLight ? "#fff5df" : "#392e1d", borderColor: isLight ? "#dbcba7" : "#76613e" }]} />
+                <View style={styles.ridePanelRow}>
+                  <Text style={styles.ratingPromptIconText}>★</Text>
+                  <Text style={[styles.ridePanelTitle, { color: isLight ? "#744400" : "#ffda8c" }]}>
+                    {language === "te" ? "రేటింగ్ ఇవ్వండి" : "Rate your experience"}
+                  </Text>
+                </View>
+                <Text style={[styles.ridePanelCaption, { color: isLight ? "#765c35" : "#dec9a6" }]}>
+                  {language === "te" ? "మీ అభిప్రాయం చెప్పండి" : "Share your feedback"}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity style={styles.ridePanelHalf} disabled={!panel.offer}
+              accessibilityRole={panel.offer ? "button" : "text"}
+              onPress={() => panel.offer && onBookRide(panel.offer)}>
+              <View style={styles.ridePanelRow}>
+                <Text style={{ fontSize: 16 }}>{panel.state === "accepted" ? "✅" : panel.state === "pending" ? "⏳" : "🚙"}</Text>
+                <Text style={[styles.ridePanelTitle, { color: panel.state === "pending"
+                  ? (isLight ? "#925000" : "#ffc164") : (isLight ? "#006549" : "#70edc0") }]}>
+                  {panel.label}{panel.offer ? " ›" : ""}
+                </Text>
+              </View>
+              {!!panel.schedule && <Text style={[styles.ridePanelCaption, { color: isLight ? "#395e53" : "#b4d9ce" }]}>{panel.schedule}</Text>}
+            </TouchableOpacity>
+          </View>
+        ) : !isGroupConversation(activeConversation) && !activeConversation?.otherIsGuest && activeConversation?.canRateOtherUser ? (
           <TouchableOpacity style={styles.ratingPrompt} activeOpacity={0.88} onPress={() => { setRatingScore(0); setRatingComment(""); setRatingOpen(true); }} accessibilityRole="button" accessibilityLabel={`Rate ${activeConversation.otherName || "this member"}`}>
             <View style={styles.ratingPromptIcon}><Text style={styles.ratingPromptIconText}>★</Text></View>
             <View style={styles.ratingPromptCopy}>
@@ -9352,6 +9466,12 @@ const styles = StyleSheet.create({
   safetyReportSubmit: { minHeight: 44, borderRadius: 22, paddingHorizontal: 18, alignItems: "center", justifyContent: "center", backgroundColor: "#b83243" },
   safetyReportSubmitDisabled: { opacity: 0.46 },
   safetyReportSubmitText: { color: "#fff", fontSize: 14, fontWeight: "900" },
+  rideBanner: { marginHorizontal: 10, marginTop: 7, marginBottom: 2, flexDirection: "row", overflow: "hidden", borderRadius: 18, borderWidth: 1 },
+  ridePanelHalf: { flex: 1, minHeight: 62, justifyContent: "center", alignItems: "center", paddingHorizontal: 10, paddingVertical: 8, gap: 3 },
+  ridePanelRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5 },
+  ridePanelTitle: { flexShrink: 1, fontSize: 13, fontWeight: "800", textAlign: "center" },
+  ridePanelCaption: { fontSize: 11, fontWeight: "600", textAlign: "center" },
+  ridePanelDivider: { position: "absolute", top: 0, bottom: 0, left: -30, right: 0, borderRightWidth: 1, transform: [{ skewX: "-14deg" }] },
   ratingPrompt: { marginHorizontal: 10, marginTop: 7, marginBottom: 2, minHeight: 54, borderRadius: 18, backgroundColor: "rgba(255,250,241,0.96)", borderWidth: 1, borderColor: "rgba(245,158,11,0.26)", flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 11, shadowColor: "#000", shadowOpacity: 0.13, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 5 },
   ratingPromptIcon: { width: 34, height: 34, borderRadius: 17, backgroundColor: "rgba(245,158,11,0.18)", alignItems: "center", justifyContent: "center" },
   ratingPromptIconText: { color: "#f59e0b", fontSize: 20, lineHeight: 23, fontWeight: "900" },

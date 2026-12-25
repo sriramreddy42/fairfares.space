@@ -59,3 +59,18 @@ assert.equal((await offline()).rows.length, 1);
 assert.equal(disk.size, 0);
 assert.equal((await createStopShelf(1001, storage)()).rows.length, 0);
 console.log("Storage, account separation, deletion and temporary fallback passed");
+
+const kamareddy = { label: "Kamareddy, TG, India", source: "active-route", lat: 18.32, lng: 78.34 };
+const saved = personalStop(kamareddy, "kamareddy");
+assert.equal(saved.label, kamareddy.label);
+assert.equal(saved.lat, kamareddy.lat);
+assert.equal(saved.lng, kamareddy.lng);
+assert.equal(personalStop({...kamareddy, lat: 0, lng: 0}, "kamareddy"), null);
+const shelf = createStopShelf(1003, storage);
+await shelf({label: saved.label.toLowerCase(), privatePoint: true, used: 1}, "star");
+await shelf(saved, "use");
+const restored = (await createStopShelf(1003, storage)()).rows;
+assert.equal(restored.length, 1);
+assert.equal(restored[0].favorite, "star");
+assert.deepEqual([restored[0].lat, restored[0].lng], [kamareddy.lat, kamareddy.lng]);
+console.log("Kamareddy saved coordinates and legacy shortcut upgrade passed");

@@ -102,6 +102,7 @@ export async function startActiveRideLocationSharing(rideId: string): Promise<{ 
   if (!TaskManager) return { backgroundAvailable: false };
   const expiresAt = Date.now() + 12 * 60 * 60 * 1000;
   await AsyncStorage.setItem(ACTIVE_RIDE_LOCATION_KEY, JSON.stringify({ rideId, expiresAt }));
+  const te = await AsyncStorage.getItem("fairfares.mobile.language.v1").catch(() => null) === "te";
   // Re-register to replace old options, including on a multi-stop handoff.
   try {
     await Location.startLocationUpdatesAsync(ACTIVE_RIDE_LOCATION_TASK, {
@@ -110,8 +111,8 @@ export async function startActiveRideLocationSharing(rideId: string): Promise<{ 
       pausesUpdatesAutomatically: false,
       showsBackgroundLocationIndicator: true,
       foregroundService: {
-        notificationTitle: "FairFares ride location",
-        notificationBody: "Sharing your location with your matched rider until this ride ends."
+        notificationTitle: te ? "FairFares లైవ్ లొకేషన్" : "FairFares ride location",
+        notificationBody: te ? "రైడ్ ముగిసే వరకు మీ లొకేషన్ రైడర్‌కి కనిపిస్తుంది." : "Sharing your location with your matched rider until this ride ends."
       }
     });
   } catch (error) {

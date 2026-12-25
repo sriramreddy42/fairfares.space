@@ -1,9 +1,3 @@
 <resources>
-  <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
-    <item name="android:enforceNavigationBarContrast">true</item>
-    <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>
-    <item name="colorPrimary">@color/colorPrimary</item>
-    <item name="android:statusBarColor">@color/ff_status_bar</item>
-    <item name="android:windowLightStatusBar">false</item>
-  </style>
+  <!-- Use the same AppTheme in both device modes. -->
 </resources>

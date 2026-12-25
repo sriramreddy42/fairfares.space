@@ -39,6 +39,10 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    // Apply the app palette before any activity or React view is created.
+    androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
+      androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
+    )
     DefaultNewArchitectureEntryPoint.releaseLevel = try {
       ReleaseLevel.valueOf(BuildConfig.REACT_NATIVE_RELEASE_LEVEL.uppercase())
     } catch (e: IllegalArgumentException) {

@@ -30,19 +30,21 @@ export function tripHeading(driver: boolean, dropoff: boolean, place = "", telug
 
 export function progressLabel(count: number, waiting: boolean, te = false) {
   if (count === 0) return te ? "తర్వాతి స్టాప్ మీదే" : "Your stop is next";
-  if (waiting) return te ? `మీ పికప్‌కు ముందు ${count} పికప్‌లు` : `${count} pickup${count === 1 ? "" : "s"} before you`;
-  return te ? `మీ గమ్యానికి ముందు ${count} స్టాప్‌లు` : `${count} stop${count === 1 ? "" : "s"} before yours`;
+  if (te) return `మీ వంతుకు ముందు ఇంకా ${count} ${waiting ? "పికప్" : "స్టాప్"}${count === 1 ? "" : "‌లు"}`;
+  if (waiting) return `${count} pickup${count === 1 ? "" : "s"} before you`;
+  return `${count} stop${count === 1 ? "" : "s"} before yours`;
 }
 
 type TripRow = {
   stopsBefore?: number;
+  mixedStops?: boolean;
   activityRole?: string;
   dispatchStatus?: string;
   dispatchPhase?: string;
   tripCompleted?: boolean;
 };
 
-export function liveTripStage<T extends TripRow>(rows: T[]) {
+export function liveTripStage<T extends TripRow>(rows: T[], te = false) {
   const active = ["ARRIVED", "EN_ROUTE", "IN_PROGRESS"]
     .map(status => rows.find(ride => ride.dispatchStatus === status && !ride.tripCompleted))
     .find(Boolean) ?? rows.find(r => r.activityRole === "MINE" && r.dispatchStatus === "ACCEPTED"
@@ -51,7 +53,13 @@ export function liveTripStage<T extends TripRow>(rows: T[]) {
   const dropoff = active.dispatchPhase === "DROPOFF";
   if (active.activityRole === "MINE" && active.stopsBefore != null && active.dispatchStatus !== "ARRIVED"
       && (active.stopsBefore > 0 || dropoff)) {
-    return {active, stage: progressLabel(active.stopsBefore, active.dispatchStatus === "ACCEPTED")};
+    return {active, stage: progressLabel(active.stopsBefore, active.dispatchStatus === "ACCEPTED" && !active.mixedStops, te)};
+  }
+  if (te) {
+    const stage = active.dispatchStatus === "IN_PROGRESS" ? "రైడ్ నడుస్తోంది"
+      : active.dispatchStatus === "ARRIVED" ? (dropoff ? "గమ్యానికి చేరుకున్నారు" : "పికప్ దగ్గరికి వచ్చేశారు")
+      : dropoff ? "గమ్యానికి వెళ్తున్నారు" : active.activityRole === "MINE" ? "డ్రైవర్ మీ దగ్గరికి వస్తున్నారు" : "పికప్‌కి వెళ్తున్నారు";
+    return { active, stage };
   }
   const stage = active.dispatchStatus === "IN_PROGRESS" ? "Ride in progress"
     : active.dispatchStatus === "ARRIVED" ? (dropoff ? "Arrived at destination" : "Arrived at pickup")

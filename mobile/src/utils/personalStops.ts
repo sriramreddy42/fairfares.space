@@ -26,7 +26,7 @@ export function privateStop(place: RidePlaceSuggestion) {
 export function personalStop(place: RidePlaceSuggestion, typed: string): PersonalStop | null {
   // A Google shortcut restarts a user-entered search. Do not persist provider
   // labels, coordinates, or a receipt in the private history.
-  const queryOnly = ["popular-google-stop", "google-place-search", "previous-selection", "geocoded", "entered-address", "active-route"].includes(place.source);
+  const queryOnly = ["popular-google-stop", "google-place-search", "previous-selection", "geocoded", "entered-address"].includes(place.source);
   const label = (queryOnly ? typed : place.label).trim();
   if (!label || label.length > 240 || (!queryOnly && (!Number.isFinite(place.lat) || !Number.isFinite(place.lng)
     || Math.abs(place.lat) > 90 || Math.abs(place.lng) > 180 || (!place.lat && !place.lng)))) return null;
@@ -36,8 +36,12 @@ export function personalStop(place: RidePlaceSuggestion, typed: string): Persona
 
 export function updateStops(rows: PersonalStop[], stop: PersonalStop, action: "use" | "remove" | "unstar" | "home" | "work" | "star") {
   const key = stopKey(stop);
-  const previous = rows.find(row => stopKey(row) === key);
-  const rest = rows.filter(row => stopKey(row) !== key).map(row =>
+  // Upgrade a legacy text-only shortcut only after a real point is chosen.
+  const legacy = action === "use" && stop.lat != null && stop.lng != null
+    ? rows.find(row => row.lat == null && row.lng == null && normalize(row.label) === normalize(stop.label))
+    : undefined;
+  const previous = rows.find(row => stopKey(row) === key) ?? legacy;
+  const rest = rows.filter(row => row !== legacy && stopKey(row) !== key).map(row =>
     (action === "home" || action === "work") && row.favorite === action ? { ...row, favorite: undefined } : row);
   const favorite = action === "use" ? previous?.favorite : action === "unstar" || action === "remove" ? undefined : action;
   const all = action === "remove" ? rest : [{ ...stop, favorite, used: Date.now() }, ...rest];

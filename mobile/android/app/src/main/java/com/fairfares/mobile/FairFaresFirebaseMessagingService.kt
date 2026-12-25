@@ -100,7 +100,7 @@ class FairFaresFirebaseMessagingService : ExpoFirebaseMessagingService() {
       .apply { avatarWithAppBadge?.let { setIcon(IconCompat.createWithBitmap(it)) } }
       .build()
     val style = NotificationCompat.MessagingStyle(
-      Person.Builder().setName("You").setKey("fairfares-current-user").build()
+      Person.Builder().setName(if (data["language"] == "te") "మీరు" else "You").setKey("fairfares-current-user").build()
     )
       .setGroupConversation(isGroup)
       .addMessage(letter, remoteMessage.sentTime.takeIf { it > 0 } ?: System.currentTimeMillis(), sender)

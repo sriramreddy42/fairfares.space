@@ -2416,6 +2416,63 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
 
+    @patch.object(app, "send_mobile_push_for_users")
+    def test_calls_are_pair_scoped_from_acceptance_until_each_dropoff(self, _push):
+        with app.db() as con:
+            second = self.insert_user(con, "Rider Two", "pair2@example.com")
+            for uid, token, phone in [(self.rider_id, "one", "+12025550101"),
+                                      (second, "two", "+12025550102"),
+                                      (self.driver_id, "driver", "+12025550103")]:
+                con.execute("UPDATE users SET phone=? WHERE id=?", (phone, uid))
+                con.execute("INSERT INTO sessions(token,user_id) VALUES (?,?)", (token, uid))
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "300 East 17th Ave, Denver, CO", "Colorado Springs, CO", seats=4)
+            ids = []
+            for uid in (self.rider_id, second):
+                ride = self.insert_ride(con, uid, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO", seats=1)
+                app.create_ride_dispatch_notifications(con, ride, uid)
+                ids.append(ride["public_id"])
+            rider = con.execute("SELECT * FROM users WHERE id=?", (self.rider_id,)).fetchone()
+            thread, error = app.get_or_create_ride_conversation(con, offer["public_id"], rider)
+            self.assertFalse(error)
+            for uid in (self.rider_id, self.driver_id):
+                row = app.get_chat_conversation_for_user(con, thread["id"], uid)
+                payload = app.chat_row_payload(row, uid)
+                self.assertTrue(payload["rideContactOnly"])
+                self.assertEqual(payload["otherPhone"], "")
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def contact(token, idx, peer=""):
+            url = f"/api/mobile/rides/pickup-contact?rideId={ids[idx]}&peerId={peer}"
+            code, result = self.request_json(server, "GET", url, token)
+            return code, result.get("phone")
+
+        self.assertEqual(contact("one", 0), (403, None))
+        self.assertEqual(contact("driver", 0), (403, None))
+        for rid in ids:
+            code, result = app.apply_ride_dispatch_action(self.driver_id, rid, "ACCEPT")
+            self.assertEqual(code, 200, result)
+        with app.db() as con:
+            # Reopening the same person thread outside the ride cannot expose their number.
+            con.execute("UPDATE chat_conversations SET ride_post_id=NULL WHERE id=?", (thread["id"],))
+            row = app.get_chat_conversation_for_user(con, thread["id"], self.rider_id)
+            self.assertEqual(app.chat_row_payload(row, self.rider_id)["otherPhone"], "")
+        self.assertEqual(contact("", 0), (401, None))
+        self.assertEqual(contact("driver", 1, second), (200, "+12025550102"))
+        self.assertEqual(contact("two", 1), (200, "+12025550103"))
+        self.assertEqual(contact("two", 0), (403, None))
+        self.assertEqual(contact("one", 1), (403, None))
+        self.assertEqual(contact("driver", 0, second), (403, None))
+        for status in ("ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "NO_SHOW", "EXPIRED"):
+            with app.db() as con:
+                con.execute("UPDATE ride_dispatch_notifications SET status=? WHERE request_ride_post_id=(SELECT id FROM ride_posts WHERE public_id=?)", (status, ids[0]))
+            active = status in ("ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS")
+            self.assertEqual(contact("one", 0, self.driver_id), (200, "+12025550103") if active else (403, None))
+            self.assertEqual(contact("driver", 0), (200, "+12025550101") if active else (403, None))
+            self.assertEqual(contact("driver", 1), (200, "+12025550102"))
+
     def test_no_show_deadline_depends_on_pickup_progress(self):
         with app.db() as con:
             offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "300 East 17th Ave, Denver, CO", "Colorado Springs, CO")

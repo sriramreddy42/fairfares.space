@@ -857,10 +857,16 @@ function addFiniteParam(params: URLSearchParams, key: string, value: number | nu
   }
 }
 
-export async function getRideAvailability(ids: string[]) {
+export async function getRideAvailability(ids: string[], trip: Pick<RideInput, "originLat" | "originLng" | "destinationLat" | "destinationLng">) {
   const params = new URLSearchParams();
   ids.forEach(id => params.append("id", id));
-  const result = await request<{ offers: Record<string, { availableSeats: number; bookingClosed: boolean }> }>(
+  if (trip.originLat != null && trip.originLng != null && trip.destinationLat != null && trip.destinationLng != null) {
+    params.set("origin_lat", String(trip.originLat));
+    params.set("origin_lng", String(trip.originLng));
+    params.set("destination_lat", String(trip.destinationLat));
+    params.set("destination_lng", String(trip.destinationLng));
+  }
+  const result = await request<{ offers: Record<string, { availableSeats: number; bookingClosed: boolean; repeatDates?: RidePost["repeatDates"] }> }>(
     `/api/mobile/rides/availability?${params.toString()}`
   );
   return result.offers;
@@ -885,6 +891,16 @@ export async function getRideListing(rideId: string) {
 
 let lockTrip: { id: string; phase?: string; status?: string; label: string; eta?: number; expires: number; fetched?: number } | undefined;
 
+let notificationLanguage: "en" | "te" = "en";
+let currentTripRow: RidePost | undefined;
+export function setNotificationLanguage(next: "en" | "te") {
+  if (notificationLanguage === next) return;
+  notificationLanguage = next;
+  tripSubscription = "";
+  tripRetryAfter = 0;
+  if (lockTrip && currentTripRow) syncLockScreen([currentTripRow]);
+}
+
 let androidTripToken = "";
 let tripSubscription = "";
 let tripRetryAfter = 0;
@@ -896,12 +912,12 @@ function registerTripUpdates() {
   const session = authTokenGeneration;
   const bind = (token: string, environment: string) => {
     if (!token || session !== authTokenGeneration || trip !== lockTrip) return;
-    const key = trip.id + ":" + token;
+    const key = trip.id + ":" + token + ":" + notificationLanguage;
     if (key === tripSubscription) return;
     tripSubscription = key;
     void request<{ enabled: boolean }>("/api/mobile/trip-push", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rideId: trip.id, platform: Platform.OS, token, environment })
+      body: JSON.stringify({ rideId: trip.id, platform: Platform.OS, token, environment, language: notificationLanguage })
     }).then(result => {
       if (!result.enabled && tripSubscription === key) {
         tripSubscription = "";
@@ -930,7 +946,8 @@ function publishLockTrip() {
 
 function syncLockScreen(rows: RidePost[]) {
   if (Platform.OS !== "ios" && Platform.OS !== "android") return;
-  const { active, stage } = liveTripStage(rows);
+  const { active, stage } = liveTripStage(rows, notificationLanguage === "te");
+  currentTripRow = active;
   if (!active) {
     lockTrip = undefined;
     tripSubscription = "";
@@ -1248,9 +1265,9 @@ export async function getRidePickupSequence(rideId: string) {
   );
 }
 
-export async function getRidePickupContact(rideId: string) {
+export async function getRidePickupContact(rideId: string, peerId: number) {
   return request<{ ok: boolean; phone: string }>(
-    `/api/mobile/rides/pickup-contact?rideId=${encodeURIComponent(rideId)}`
+    `/api/mobile/rides/pickup-contact?rideId=${encodeURIComponent(rideId)}&peerId=${peerId}`
   );
 }
 
@@ -1295,6 +1312,7 @@ export type AccommodationLocationLookup = {
 };
 
 export type AccommodationLocationOptions = {
+  cityResolved?: boolean;
   ok: boolean;
   metro: string;
   selectedLocation: string;
@@ -2255,7 +2273,7 @@ export async function registerMobilePushToken(token: string, platform: string, d
   const result = await request<{ ok: boolean; enabled: boolean }>("/api/mobile/push-token", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token, platform, deviceLabel, enabled, deviceId, notificationSchema })
+    body: JSON.stringify({ token, platform, deviceLabel, enabled, deviceId, notificationSchema, language: notificationLanguage })
   }, { attempts: 3 });
   if (platform === "android" && session === authTokenGeneration) {
     androidTripToken = enabled && result.enabled ? token : "";
@@ -2273,7 +2291,7 @@ export async function registerCommunityGuestPushToken(token: string, platform: s
   return request<{ ok: boolean; enabled: boolean }>("/api/mobile/push-token", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(communityGuestToken || guest.token ? { "X-FairFares-Guest-Token": communityGuestToken || guest.token } : {}) },
-    body: JSON.stringify({ token, platform, deviceLabel, enabled: true, notificationSchema })
+    body: JSON.stringify({ token, platform, deviceLabel, enabled: true, notificationSchema, language: notificationLanguage })
   }, { attempts: 3 });
 }
 
@@ -4158,5 +4176,13 @@ export async function acceptCurrentPolicies() {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ consentAccepted: true })
+  });
+}
+
+export async function decideRepeatRides(requestGroup: string, rideIds: string[], action: "ACCEPT" | "DECLINE" | "CANCELLED" | "RIDER_CANCELLED") {
+  return request<{updated: string[]; failed: string[]}>("/api/mobile/rides/dispatch", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ requestGroup, rideIds, action })
   });
 }

@@ -158,6 +158,18 @@ class ChatPersonThreadsTest(unittest.TestCase):
         self.assertEqual(context["id"], "FFC-ASK-CHAT")
         self.assertEqual(int(context["ownerUserId"]), owner_id)
 
+    def test_ride_chat_phone_is_not_searchable(self):
+        with app.db() as con:
+            rider = self.insert_user(con, "First", "first@example.com")
+            driver = self.insert_user(con, "Second", "second@example.com")
+            con.execute("UPDATE users SET phone='+12025550123' WHERE id=?", (driver,))
+            thread = self.insert_direct_conversation(con, rider, driver, 0, 1)
+        self.assertEqual(len(app.get_chat_conversations_for_user(rider, search_query="2025550123")), 1)
+        with app.db() as con:
+            con.execute("UPDATE chat_conversations SET conversation_type='RIDE' WHERE id=?", (thread,))
+        self.assertFalse(app.get_chat_conversations_for_user(rider, search_query="2025550123"))
+        self.assertEqual(app.get_chat_conversations_for_user(rider, search_query="Second")[0]["otherPhone"], "")
+
     def test_direct_chat_exposes_only_other_participant_phone_and_groups_hide_it(self):
         with app.db() as con:
             first_user_id = self.insert_user(con, "First Caller", "caller-one@example.com")

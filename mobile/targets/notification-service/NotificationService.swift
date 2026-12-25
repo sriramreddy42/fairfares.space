@@ -79,10 +79,10 @@ final class NotificationService: UNNotificationServiceExtension {
             resolvedBody = preview
             logger.notice("Decrypted notification preview successfully")
         } else if boolValue(payload["isMention"]) {
-            resolvedBody = "Mentioned you in a group message"
+            resolvedBody = (payload["language"] as? String) == "te" ? "గ్రూప్‌లో మిమ్మల్ని మెన్షన్ చేశారు" : "Mentioned you in a group message"
             logger.notice("Mention preview unavailable; using mention fallback")
         } else if isEncryptedPlaceholder(content.body) {
-            resolvedBody = "New Chitthi letter"
+            resolvedBody = (payload["language"] as? String) == "te" ? "చిట్టిలో కొత్త మెసేజ్ వచ్చింది" : "New Chitthi letter"
             logger.notice("Preview unavailable; using encrypted-message fallback")
         }
         if isGroup {

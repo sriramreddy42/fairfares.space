@@ -1,3 +1,6 @@
+import * as DeviceLocation from "expo-location";
+import { locationCountryCodeFromLabel } from "./src/utils/locationRegion";
+import { recordStoreActivity } from "./src/utils/storeReview";
 import { StatusBar } from "expo-status-bar";
 import Constants from "expo-constants";
 import * as AppleAuthentication from "expo-apple-authentication";
@@ -16,7 +19,7 @@ import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { BottomTabs, TabKey } from "./src/components/BottomTabs";
 import { DateTimeField, todayLocalIso } from "./src/components/DateTimeField";
-import { absoluteAssetUrl, acceptCurrentPolicies, AppVersionPolicy, bookRentalCar, completeSocialPhone, createMobileHousingPost, getAccommodationLocationOptions, getAppVersionPolicy, getBootstrap, getCars, getChatConversations, getChatDeviceKeys, getHousing, getHousingAreaStats, getHousingListing, getRideListing, getRidePlaceSuggestions, getSiteServices, hydrateAuthToken, isAuthenticationRejection, mobileLogin, mobileLogout, mobileSignup, mobileSocialLogin, MobileHousingPostInput, MobileSocialAuthPayload, openChatForPost, openChatWithPerson, registerChatDeviceKey, registerCommunityGuestPushToken, registerMobilePushToken, RidePlaceSuggestion, sendEncryptedChatMessage, setAuthToken, startRentalCheckout, submitAppFeedback, trackAppLaunch, trackProductEvent, updateDiceBearAvatar, updateMobileProfile } from "./src/api/client";
+import { setNotificationLanguage, absoluteAssetUrl, acceptCurrentPolicies, AppVersionPolicy, bookRentalCar, completeSocialPhone, createMobileHousingPost, getAccommodationLocationOptions, getAppVersionPolicy, getBootstrap, getCars, getChatConversations, getChatDeviceKeys, getHousing, getHousingAreaStats, getHousingListing, getRideListing, getRidePlaceSuggestions, getSiteServices, hydrateAuthToken, isAuthenticationRejection, mobileLogin, mobileLogout, mobileSignup, mobileSocialLogin, MobileHousingPostInput, MobileSocialAuthPayload, openChatForPost, openChatWithPerson, registerChatDeviceKey, registerCommunityGuestPushToken, registerMobilePushToken, RidePlaceSuggestion, sendEncryptedChatMessage, setAuthToken, startRentalCheckout, trackAppLaunch, trackProductEvent, updateDiceBearAvatar, updateMobileProfile } from "./src/api/client";
 import { appAssets } from "./src/assets";
 import { awaitChatIdentityRecovery, beginChatIdentityRecovery, invalidateChatIdentityRecovery } from "./src/utils/chatRecovery";
 import type { ServiceKey } from "./src/screens/ServicesScreen";
@@ -34,6 +37,7 @@ import { shareHousingListing } from "./src/utils/listingShare";
 import { readCachedDeviceCity, resolveCurrentDeviceCity } from "./src/utils/deviceCity";
 import { DashboardScreen } from "./src/screens/DashboardScreen";
 import { HousingScreen } from "./src/screens/HousingScreen";
+import type { RideSearchTarget } from "./src/screens/HousingScreen";
 import { MessengerScreen } from "./src/screens/MessengerScreen";
 import { ProfileScreen } from "./src/screens/ProfileScreen";
 import { ServicesScreen } from "./src/screens/ServicesScreen";
@@ -85,9 +89,6 @@ const CRITICAL_BRAND_IMAGE_SOURCES = [
   require("./assets/launch-cityscape-v2.jpg"),
   require("./assets/launch-car-mobile.png")
 ];
-const REVIEW_PROMPT_DELAY_MS = 180_000;
-const REVIEW_PROMPT_READY_GRACE_MS = 5 * 60_000;
-const reviewPromptStorageKey = (userId: number | string) => `fairfares.mobile.review-prompt.v1.${userId}`;
 const UPDATE_DISMISS_STORAGE_KEY = "fairfares.mobile.update-dismissed.v1";
 const UPDATE_RECHECK_MS = 15 * 60_000;
 
@@ -123,7 +124,7 @@ function splitListingCityAndState(value: string) {
     const state = parts[1]?.toUpperCase();
     return state && US_STATE_CODES.has(state) ? { city: parts[0], state, country: "US" as const } : null;
   }
-  if (parts.length === 3 && parts[2]?.toUpperCase() === "IN") {
+  if (parts.length === 3 && /^(IN|India)$/i.test(parts[2] || "")) {
     const state = INDIA_STATE_NAMES.get(parts[1]?.toLocaleLowerCase() || "");
     return state ? { city: parts[0], state, country: "IN" as const } : null;
   }
@@ -450,6 +451,7 @@ function FairFaresApp() {
   const [housingDetailReturnTab, setHousingDetailReturnTab] = useState<TabKey | null>(null);
   const [linkedCommunityPostId, setLinkedCommunityPostId] = useState("");
   const [linkedCarpoolRide, setLinkedCarpoolRide] = useState<RidePost | null>(null);
+  const [rideSearchTarget, setRideSearchTarget] = useState<RideSearchTarget | null>(null);
   const appReadyForContentLinksRef = useRef(false);
   const pendingContentLinkRef = useRef<string | null>(null);
   const pendingNotificationResponseRef = useRef<Notifications.NotificationResponse | null>(null);
@@ -491,13 +493,15 @@ function FairFaresApp() {
   const [searchArea, setSearchArea] = useState("");
   // A selected city is a metro browse by default. Radius is opt-in when the
   // member is intentionally looking near one particular place.
+  const indiaHousing = locationCountryCodeFromLabel(searchCity || discoveryLocation || city) === "IN"
+    || /[ఀ-౿]|^kamared[dy]y?$|,.+,\s*IN$/i.test(searchCity);
   const [searchRadius, setSearchRadius] = useState("");
   const [searchNeed, setSearchNeed] = useState("need_place");
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
   const [searchCitySuggestions, setSearchCitySuggestions] = useState<string[]>([]);
   const selectedCitySuggestionRef = useRef("");
   const [searchSuggestionsLoading, setSearchSuggestionsLoading] = useState(false);
-  const [searchSuggestionMetro, setSearchSuggestionMetro] = useState("");
+  const [distanceOpen, setDistanceOpen] = useState(false);
   const [chitthiSuggestionCity, setChitthiSuggestionCity] = useState("");
   const [housingResultsFocusKey, setHousingResultsFocusKey] = useState(0);
 
@@ -540,6 +544,7 @@ function FairFaresApp() {
   const [listingCountry, setListingCountry] = useState<"US" | "IN">("US");
   const [listingCitySuggestions, setListingCitySuggestions] = useState<string[]>([]);
   const [listingCityLoading, setListingCityLoading] = useState(false);
+  const [listingLocalities, setListingLocalities] = useState<string[]>([]);
   const [listingAddressSuggestions, setListingAddressSuggestions] = useState<RidePlaceSuggestion[]>([]);
   const [listingAddressLoading, setListingAddressLoading] = useState(false);
   const [listingAddressValidated, setListingAddressValidated] = useState(false);
@@ -564,13 +569,6 @@ function FairFaresApp() {
   const [paymentUrl, setPaymentUrl] = useState("");
   const [paymentMessage, setPaymentMessage] = useState("");
   const [paymentStatus, setPaymentStatus] = useState<{ title: string; body: string; action: string } | null>(null);
-  const [reviewPromptArmedUserId, setReviewPromptArmedUserId] = useState(0);
-  const [reviewPromptReadyAt, setReviewPromptReadyAt] = useState(0);
-  const [reviewPromptOpen, setReviewPromptOpen] = useState(false);
-  const [reviewPromptRating, setReviewPromptRating] = useState(0);
-  const [reviewPromptText, setReviewPromptText] = useState("");
-  const [reviewPromptBusy, setReviewPromptBusy] = useState(false);
-  const [reviewPromptContext, setReviewPromptContext] = useState<{ name: string; photoUrl: string; listingTitle: string } | null>(null);
   const [profileCompletionOpen, setProfileCompletionOpen] = useState(false);
   const [founderNoteOpen, setFounderNoteOpen] = useState(false);
   const founderNoteHandledRef = useRef(false);
@@ -602,6 +600,9 @@ function FairFaresApp() {
   const contentOpacity = useRef(new Animated.Value(0)).current;
   const pushTokenRef = useRef("");
   const pushRegistrationRunningRef = useRef(false);
+  const latestLanguage = useRef(language);
+  latestLanguage.current = language;
+  const guestPushTokenRef = useRef("");
   const guestPushRegistrationRunningRef = useRef(false);
   const guestPushRegistrationCompleteRef = useRef(false);
   const lastPushRegistrationSyncRef = useRef(0);
@@ -774,6 +775,8 @@ function FairFaresApp() {
     : housingListingSuccess?.mode === "HAVE_PLACE"
       ? "Your listing is live. Search matching renters nearby, and replies will arrive in Chitthi."
       : "Your request is live. Search matching rooms and places nearby, and replies will arrive in Chitthi.";
+  const refreshPushLanguage = useRef(() => enableMobileNotifications(false));
+  refreshPushLanguage.current = () => enableMobileNotifications(false);
   async function enableMobileNotifications(requestPermission = true) {
     if (Platform.OS === "web") {
       return false;
@@ -786,45 +789,45 @@ function FairFaresApp() {
       if (Platform.OS === "android") {
         androidChannels = await Promise.all([
           Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.chitthi, {
-            name: "Chitthi messages",
+            name: language === "te" ? "చిట్టి మెసేజ్‌లు" : "Chitthi messages",
             importance: Notifications.AndroidImportance.HIGH,
             sound: "default",
             vibrationPattern: [0, 250, 150, 250],
             lightColor: "#4f7cff"
           }),
           Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.carpool, {
-            name: "Carpool activity",
+            name: language === "te" ? "కార్‌పూల్ అప్‌డేట్లు" : "Carpool activity",
             importance: Notifications.AndroidImportance.HIGH,
             sound: "default",
             vibrationPattern: [0, 250, 150, 250],
             lightColor: "#22c55e"
           }),
           Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.housing, {
-            name: "Housing matches",
+            name: language === "te" ? "ఇళ్లు, రూములు" : "Housing matches",
             importance: Notifications.AndroidImportance.HIGH,
             sound: "default",
             vibrationPattern: [0, 250, 150, 250],
             lightColor: "#10b981"
           }),
           Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.rentals, {
-            name: "Rental bookings",
+            name: language === "te" ? "కారు బుకింగ్‌లు" : "Rental bookings",
             importance: Notifications.AndroidImportance.HIGH,
             sound: "default",
             vibrationPattern: [0, 250, 150, 250],
             lightColor: "#f59e0b"
           }),
           Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.support, {
-            name: "Support replies",
+            name: language === "te" ? "సపోర్ట్ రిప్లైలు" : "Support replies",
             importance: Notifications.AndroidImportance.DEFAULT,
             sound: "default"
           }),
           Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.updates, {
-            name: "Other FairFares updates",
+            name: language === "te" ? "ఇతర FairFares అప్‌డేట్లు" : "Other FairFares updates",
             importance: Notifications.AndroidImportance.DEFAULT,
             sound: "default"
           }),
           Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.marketing, {
-            name: "FairFares ideas and deals",
+            name: language === "te" ? "FairFares ఆఫర్లు" : "FairFares ideas and deals",
             importance: Notifications.AndroidImportance.DEFAULT,
             sound: "default",
             vibrationPattern: [0, 180],
@@ -846,11 +849,11 @@ function FairFaresApp() {
         if (requestPermission && !notificationPermissionPromptShownRef.current) {
           notificationPermissionPromptShownRef.current = true;
           Alert.alert(
-            "Turn on notifications",
-            "Enable notifications in Settings to hear Chitthi messages and receive housing matches, carpool, and rental updates.",
+            language === "te" ? "నోటిఫికేషన్లు ఆన్ చేయండి" : "Turn on notifications",
+            language === "te" ? "చిట్టి మెసేజ్‌లు, ఇళ్లు, కార్‌పూల్, రెంటల్ అప్‌డేట్ల కోసం ఫోన్ సెట్టింగ్స్‌లో నోటిఫికేషన్లు ఆన్ చేయండి." : "Enable notifications in Settings to hear Chitthi messages and receive housing matches, carpool, and rental updates.",
             [
-              { text: "Not now", style: "cancel" },
-              { text: "Open Settings", onPress: () => void Linking.openSettings() }
+              { text: language === "te" ? "ఇప్పుడు వద్దు" : "Not now", style: "cancel" },
+              { text: language === "te" ? "సెట్టింగ్స్ తెరవండి" : "Open Settings", onPress: () => void Linking.openSettings() }
             ]
           );
         }
@@ -879,11 +882,11 @@ function FairFaresApp() {
             ? "One or more FairFares notification categories are turned off. Enable Chitthi messages, Carpool activity, Housing matches, Rental bookings, and FairFares ideas and deals in Settings."
             : "FairFares notifications are blocked at the system level. Enable notifications in Settings.";
         Alert.alert(
-          "Notifications are hidden",
-          detail,
+          language === "te" ? "నోటిఫికేషన్లు కనిపించడం లేదు" : "Notifications are hidden",
+          language === "te" ? "ఫోన్ సెట్టింగ్స్‌లో FairFares తెరిచి మీకు కావాల్సిన అలర్ట్‌లు ఆన్ చేయండి." : detail,
           [
-            { text: "Not now", style: "cancel" },
-            { text: "Open Settings", onPress: () => void Linking.openSettings() }
+            { text: language === "te" ? "ఇప్పుడు వద్దు" : "Not now", style: "cancel" },
+            { text: language === "te" ? "సెట్టింగ్స్ తెరవండి" : "Open Settings", onPress: () => void Linking.openSettings() }
           ]
         );
       };
@@ -914,6 +917,9 @@ function FairFaresApp() {
       return false;
     } finally {
       pushRegistrationRunningRef.current = false;
+      if (language !== latestLanguage.current && authenticatedUserIdRef.current === registrationUserId && registrationUserId) {
+        void refreshPushLanguage.current();
+      }
     }
   }
 
@@ -940,7 +946,7 @@ function FairFaresApp() {
     try {
       if (Platform.OS === "android") {
         await Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.updates, {
-          name: "FairFares updates",
+          name: language === "te" ? "FairFares అప్‌డేట్లు" : "FairFares updates",
           importance: Notifications.AndroidImportance.HIGH,
           sound: "default",
           vibrationPattern: [0, 250, 150, 250],
@@ -963,6 +969,7 @@ function FairFaresApp() {
       if (!projectId) throw new Error("Expo project ID is unavailable.");
       const token = await Notifications.getExpoPushTokenAsync({ projectId });
       if (!token.data || authenticatedUserIdRef.current) return false;
+      guestPushTokenRef.current = token.data;
       await registerCommunityGuestPushToken(token.data, Platform.OS, Device.modelName || Device.deviceName || "Guest mobile device");
       guestPushRegistrationCompleteRef.current = true;
       return true;
@@ -1115,10 +1122,17 @@ function FairFaresApp() {
   }, [data?.housing, cars]);
 
   useEffect(() => {
-    // Chitthi is usable in-app without notification permission. First, quietly
-    // register devices where notification permission was already granted.
-    if (data?.user) void enableMobileNotifications(false);
-  }, [data?.user?.id]);
+    if (!languageReady) return;
+    setNotificationLanguage(language);
+    // Only update already-authorized devices. Changing language never asks for permission.
+    if (data?.user) {
+      guestPushTokenRef.current = "";
+      void enableMobileNotifications(false);
+    } else if (guestPushTokenRef.current && !authenticatedUserIdRef.current) {
+      void registerCommunityGuestPushToken(guestPushTokenRef.current, Platform.OS,
+        Device.modelName || Device.deviceName || "Guest mobile device").catch(() => undefined);
+    }
+  }, [data?.user?.id, languageReady, language]);
 
   useEffect(() => {
     if (Platform.OS === "web" || !data?.user || loading || launchVisible || loginOpen || signupCountryOpen || profileCompletionOpen || listingOpen || searchOpen || staffPickupOpen || paymentUrl || paymentStatus || bottomTabsHidden) return;
@@ -1200,7 +1214,6 @@ function FairFaresApp() {
       || listingOpen
       || paymentUrl
       || paymentStatus
-      || reviewPromptOpen
       || bottomTabsHidden
     ) return;
     const timer = setTimeout(() => {
@@ -1208,7 +1221,7 @@ function FairFaresApp() {
       setProfileCompletionOpen(true);
     }, 900);
     return () => clearTimeout(timer);
-  }, [bottomTabsHidden, data?.user, launchVisible, listingOpen, loading, loginOpen, paymentStatus, paymentUrl, reviewPromptOpen, searchOpen]);
+  }, [bottomTabsHidden, data?.user, launchVisible, listingOpen, loading, loginOpen, paymentStatus, paymentUrl, searchOpen]);
 
   useEffect(() => {
     setProfileCompletionName(data?.user?.name || "");
@@ -1231,45 +1244,6 @@ function FairFaresApp() {
     return () => subscription.remove();
   }, [data?.user?.id]);
 
-  useEffect(() => {
-    const userId = Number(data?.user?.id || 0);
-    if (!userId || data?.hasSubmittedMobileReview || reviewPromptArmedUserId !== userId || !reviewPromptReadyAt) return;
-    let cancelled = false;
-    let promptTimer: ReturnType<typeof setTimeout> | undefined;
-    const markReviewPromptHandled = async (action: "dismissed" | "positive" | "feedback") => {
-      setReviewPromptArmedUserId(0);
-      setReviewPromptReadyAt(0);
-      setReviewPromptOpen(false);
-      try {
-        await AsyncStorage.setItem(reviewPromptStorageKey(userId), JSON.stringify({
-          action,
-          handledAt: new Date().toISOString()
-        }));
-      } catch {
-        // If local storage is unavailable, still clear this in-memory prompt.
-      }
-    };
-    const schedulePrompt = async () => {
-      const existing = await AsyncStorage.getItem(reviewPromptStorageKey(userId)).catch(() => null);
-      if (cancelled || existing) return;
-      const waitMs = Math.max(0, reviewPromptReadyAt - Date.now());
-      promptTimer = setTimeout(() => {
-        if (cancelled) return;
-        if (loading || launchVisible || loginOpen || authBusy || searchOpen || listingOpen || staffPickupOpen || paymentUrl || paymentStatus || bottomTabsHidden || activeTab !== "housing") {
-          if (Date.now() - reviewPromptReadyAt <= REVIEW_PROMPT_READY_GRACE_MS) setReviewPromptReadyAt(Date.now() + 15_000);
-          return;
-        }
-        setReviewPromptRating(0);
-        setReviewPromptText("");
-        setReviewPromptOpen(true);
-      }, waitMs);
-    };
-    void schedulePrompt();
-    return () => {
-      cancelled = true;
-      if (promptTimer) clearTimeout(promptTimer);
-    };
-  }, [activeTab, authBusy, bottomTabsHidden, data?.hasSubmittedMobileReview, data?.user?.id, launchVisible, listingOpen, loading, loginOpen, paymentStatus, paymentUrl, reviewPromptArmedUserId, reviewPromptReadyAt, searchOpen, staffPickupOpen]);
 
   useEffect(() => {
     if (googleResponse?.type !== "success") return;
@@ -1459,8 +1433,10 @@ function FairFaresApp() {
         setSelectedNeed("rental_cars");
         setRentalFocusKey((value) => value + 1);
         setActiveTab("housing");
-      } else if (target === "carpool") {
-        setSelectedNeed("ride_need");
+      } else if (target === "carpool" || target === "carpool-offer") {
+        setRideOwnerOpenToken(0);
+        setLinkedCarpoolRide(null);
+        setSelectedNeed(target === "carpool-offer" ? "ride_offer" : "ride_need");
         setCarpoolFocusKey((value) => value + 1);
         setActiveTab("housing");
       } else {
@@ -1735,7 +1711,7 @@ function FairFaresApp() {
   }, []);
 
   useEffect(() => {
-    if (!searchOpen) return;
+    if (!searchOpen) { setDistanceOpen(false); return; }
     let cancelled = false;
     const cleanCity = normalizeCityInput(searchCity);
     setSearchSuggestionsLoading(true);
@@ -1751,13 +1727,11 @@ function FairFaresApp() {
           );
           const suggested = (options?.suggested || []).filter(Boolean).slice(0, 8);
           setSearchSuggestions(suggested);
-          setSearchSuggestionMetro(options?.metro || "");
         })
         .catch(() => {
           if (cancelled) return;
           setSearchCitySuggestions([]);
           setSearchSuggestions([]);
-          setSearchSuggestionMetro("");
         })
         .finally(() => { if (!cancelled) setSearchSuggestionsLoading(false); });
     }, 400);
@@ -1844,19 +1818,11 @@ function FairFaresApp() {
     }
   }
 
-  async function armReviewPromptAfterCardMessage() {
-    const userId = Number(data?.user?.id || 0);
-    if (!userId || data?.hasSubmittedMobileReview) return;
-    const alreadyHandled = await AsyncStorage.getItem(reviewPromptStorageKey(userId)).catch(() => null);
-    if (alreadyHandled) return;
-    setReviewPromptArmedUserId(userId);
-    setReviewPromptReadyAt(Date.now() + REVIEW_PROMPT_DELAY_MS);
-  }
-
   function markCardMessageSent(context: { postId?: string; rideId?: string; name?: string; photoUrl?: string; listingTitle?: string }) {
     const currentUserId = Number(data?.user?.id || 0);
     setSentCardOwnerUserId(currentUserId);
     if (context.postId) {
+      recordStoreActivity(currentUserId, "housing:" + context.postId);
       setSentCardPostIds((current) => current.includes(context.postId!) ? current : [...current, context.postId!]);
     }
     if (context.rideId) {
@@ -1872,56 +1838,8 @@ function FairFaresApp() {
         : current.chat.messagedRideIds;
       return { ...current, chat: { ...current.chat, messagedPostIds: postIds, messagedRideIds: rideIds } };
     });
-    setReviewPromptContext({
-      name: context.name?.trim() || "FairFares member",
-      photoUrl: absoluteAssetUrl(context.photoUrl || ""),
-      listingTitle: context.listingTitle?.trim() || "Marketplace listing"
-    });
-    void armReviewPromptAfterCardMessage();
   }
 
-  async function dismissReviewPrompt() {
-    const userId = Number(data?.user?.id || 0);
-    if (!userId) {
-      setReviewPromptOpen(false);
-      return;
-    }
-    setReviewPromptArmedUserId(0);
-    setReviewPromptReadyAt(0);
-    setReviewPromptOpen(false);
-    await AsyncStorage.setItem(reviewPromptStorageKey(userId), JSON.stringify({
-      action: "dismissed",
-      handledAt: new Date().toISOString()
-    })).catch(() => undefined);
-  }
-
-  async function submitReviewPrompt() {
-    const userId = Number(data?.user?.id || 0);
-    if (!userId || !reviewPromptRating || reviewPromptBusy) return;
-    setReviewPromptBusy(true);
-    const cleanText = reviewPromptText.trim();
-    try {
-      await AsyncStorage.setItem(reviewPromptStorageKey(userId), JSON.stringify({
-        action: reviewPromptRating >= 4 ? "positive" : "feedback",
-        handledAt: new Date().toISOString()
-      })).catch(() => undefined);
-      setReviewPromptArmedUserId(0);
-      setReviewPromptReadyAt(0);
-      setReviewPromptOpen(false);
-      await submitAppFeedback(
-        reviewPromptRating,
-        cleanText || (reviewPromptRating >= 4 ? "Enjoying FairFares mobile experience." : "FairFares mobile review prompt: user said it needs work."),
-        "mobile-review-prompt"
-      );
-      setData((current) => current ? { ...current, hasSubmittedMobileReview: true } : current);
-      setReviewPromptText("");
-      setReviewPromptRating(0);
-    } catch {
-      Alert.alert("FairFares", "Could not send your feedback right now.");
-    } finally {
-      setReviewPromptBusy(false);
-    }
-  }
 
   async function openRentalCheckout(paymentOption: "hold" | "full", bookingId = "") {
     try {
@@ -2125,7 +2043,35 @@ function FairFaresApp() {
     }
   }
 
-  async function runSearch(nextCity = searchCity, nextArea = searchArea, nextRadius = searchRadius, nextNeed = searchNeed) {
+  const [findingHomes, setFindingHomes] = useState(false);
+
+  async function findNearbyHomes() {
+    if (findingHomes) return;
+    setFindingHomes(true);
+    try {
+      const permission = await DeviceLocation.requestForegroundPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert(language === "te" ? "లొకేషన్ అనుమతి అవసరం" : "Location permission needed",
+          language === "te" ? "నగరం లేదా ఏరియా పేరుతో కూడా వెతకవచ్చు." : "You can still search by city or locality.");
+        return;
+      }
+      const gps = await resolveCurrentDeviceCity({ lastKnownMaxAgeMs: 60000, maxAccuracyMeters: 250, allowCachedFallback: false });
+      if (!gps || locationCountryCodeFromLabel(gps.city) !== "IN") {
+        Alert.alert(language === "te" ? "నగరం లేదా ఏరియా ఎంచుకోండి" : "Choose a city or locality",
+          language === "te" ? "ప్రస్తుత లొకేషన్ గుర్తించలేకపోయాం." : "We couldn't confirm your current location in India.");
+        return;
+      }
+      setSelectedSort("distanceAsc");
+      await runSearch(gps.city, "", searchRadius || String(5 / 1.609344), searchNeed,
+        { lat: Number(gps.latitude.toFixed(3)), lng: Number(gps.longitude.toFixed(3)) });
+    } catch {
+      Alert.alert(language === "te" ? "లొకేషన్ దొరకలేదు" : "Location unavailable");
+    } finally {
+      setFindingHomes(false);
+    }
+  }
+
+  async function runSearch(nextCity = searchCity, nextArea = searchArea, nextRadius = searchRadius, nextNeed = searchNeed, gps?: { lat: number; lng: number }) {
     const requestGeneration = ++housingRequestGenerationRef.current;
     setHousingSearchLoading(true);
     try {
@@ -2137,12 +2083,28 @@ function FairFaresApp() {
       // a newly entered city in another state.
       const cleanArea = cityRegion && areaRegion && cityRegion !== areaRegion ? "" : requestedArea;
       const cleanRadius = nextRadius
-        ? String(Math.max(1, Math.min(Number(nextRadius) || 10, 100)))
+        ? String(Math.max(1 / 1.609344, Math.min(Number(nextRadius) || 10, 100)))
         : "";
-      const options = await getAccommodationLocationOptions(cleanCity, cleanArea, true);
+      const options = gps ? null : await getAccommodationLocationOptions(cleanCity, cleanArea, true);
       if (housingRequestGenerationRef.current !== requestGeneration) return;
+      if (!gps && !options) {
+        Alert.alert(language === "te" ? "నగరాన్ని చెక్ చేయలేకపోయాం. మళ్లీ ప్రయత్నించండి." : "Couldn’t check the city. Please try again.");
+        return;
+      }
+      if (!gps && options && (options.cityResolved === false ||
+          (!cleanArea && !options.lat && !options.lng && options.cityResolved !== true))) {
+        setSearchCitySuggestions(options.cities.slice(0, 8));
+        Alert.alert(language === "te" ? "ఈ నగరం దొరకలేదు" : "We couldn’t find this city",
+          language === "te" ? "పేరు సరిగ్గా ఉందో చూసుకోండి లేదా దగ్గర్లోని ఇంకో నగరం ఎంచుకోండి." : "Check the spelling or try a nearby city.");
+        return;
+      }
       // Keep the place the user typed or selected; backend records do not
       // replace a specific search with a broader location.
+      if (!gps && indiaHousing && cleanRadius && (!options?.lat || !options?.lng)) {
+        Alert.alert(language === "te" ? "లొకేషన్ దొరకలేదు" : "Location unavailable",
+          language === "te" ? "దూరం లెక్కించలేకపోయాం. అన్నీ ఎంచుకుని మళ్లీ వెతకండి." : "We can’t measure distance here. Choose All to search by name.");
+        return;
+      }
       const resolvedArea = cleanArea;
       const hasExplicitRegion = /^[^,]+,\s*[A-Za-z]{2}(?:\s*,\s*(?:US|USA|United States))?$/i.test(cleanCity);
       const selectedSuggestion = selectedCitySuggestionRef.current.trim().toLowerCase();
@@ -2150,7 +2112,7 @@ function FairFaresApp() {
       const resolvedCity = cleanArea || preserveSelectedCity
         ? cleanCity
         : normalizeCityInput(options?.selectedLocation || cleanCity);
-      const nextCoordinates = { lat: options?.lat ?? null, lng: options?.lng ?? null };
+      const nextCoordinates = gps || { lat: options?.lat ?? null, lng: options?.lng ?? null };
       setCity(resolvedCity);
       setArea(resolvedArea);
       setChitthiSuggestionCity(resolvedCity);
@@ -2174,7 +2136,7 @@ function FairFaresApp() {
               location: {
                 ...current.location,
                 city: resolvedCity,
-                selected: resolvedArea ? `${resolvedCity} · ${resolvedArea}` : resolvedCity,
+                selected: gps ? (language === "te" ? "మీ ప్రస్తుత లొకేషన్" : "Current location") : resolvedArea ? `${resolvedCity} · ${resolvedArea}` : resolvedCity,
                 suggested: options?.selectedLocation || current.location.suggested,
                 suggestedAreas: options?.suggested?.filter(Boolean).slice(0, 12) || current.location.suggestedAreas
               },
@@ -2452,10 +2414,21 @@ function FairFaresApp() {
     setListingValidatedLabel("");
   }
 
+  function clearListingLocality() {
+    setListingLocalities([]);
+    setListingAddressSuggestions([]);
+    setListingAddressValidated(false);
+    setListingValidatedLabel("");
+    setListingForm(current => ({
+      ...current, primaryNeighborhood: "", streetAddress: "", apartmentName: "", area: "", zipCode: "",
+    }));
+  }
+
   function updateListingCityName(value: string) {
     // Starting a new city clears the prior state. This prevents a Denver, CO
     // selection from turning a later "Hou" query into the invalid "Hou, CO".
     const nextCity = value.replace(/,/g, "").trimStart();
+    if (nextCity !== listingForm.city) clearListingLocality();
     setListingForm((current) => ({ ...current, city: nextCity }));
     setListingValidation((current) => {
       const next = { ...current };
@@ -2470,6 +2443,7 @@ function FairFaresApp() {
   }
 
   function selectListingCountry(country: "US" | "IN") {
+    if (country !== listingCountry) clearListingLocality();
     setListingCountry(country);
     setListingStatePickerOpen(false);
     setListingForm((current) => {
@@ -2489,6 +2463,7 @@ function FairFaresApp() {
   function selectListingState(state: string, country: "US" | "IN") {
     const cityName = listingCityName(listingForm.city);
     if (!cityName) return;
+    if (listingStateCode(listingForm.city) !== state || country !== listingCountry) clearListingLocality();
     setListingForm((current) => ({
       ...current,
       city: country === "IN"
@@ -2510,6 +2485,7 @@ function FairFaresApp() {
 
   function selectListingCity(value: string) {
     const selectedCity = normalizeCityInput(value);
+    if (selectedCity !== listingForm.city) clearListingLocality();
     setListingForm((current) => ({ ...current, city: selectedCity }));
     setListingCountry(listingCountryCode(selectedCity) || listingCountry);
     setListingValidation((current) => {
@@ -2548,8 +2524,8 @@ function FairFaresApp() {
     });
   }
 
-  function useEnteredListingLocation() {
-    const location = listingLocationInput.trim();
+  function useEnteredListingLocation(selection?: string) {
+    const location = selection || listingLocationInput.trim();
     const normalizedCity = normalizeCityInput(listingForm.city).trim();
     const zipCode = listingForm.zipCode.trim();
     if (!location || !normalizedCity) {
@@ -2560,7 +2536,8 @@ function FairFaresApp() {
       }));
       return;
     }
-    setListingForm((current) => ({ ...current, city: normalizedCity }));
+    setListingForm((current) => ({ ...current, city: normalizedCity, ...(selection ? { primaryNeighborhood: selection } : {}) }));
+    setListingLocalities([]);
     setListingAddressSuggestions([]);
     setListingAddressValidated(true);
     setListingValidatedLabel([location, normalizedCity, zipCode].filter(Boolean).join(", "));
@@ -2595,7 +2572,7 @@ function FairFaresApp() {
           const exactCityAndRegion = /^[^,]+,\s*[A-Za-z]{2}(?:\s*,\s*(?:US|USA|United States))?$/i.test(query);
           const suggestions = (options?.cities || [])
             .map((value) => normalizeCityInput(value))
-            .filter((value) => value && (!typedCity || value.split(",", 1)[0]?.trim().toLocaleLowerCase().startsWith(typedCity)))
+            .filter((value) => value && (!typedCity || (listingCountry === "IN" && (options?.selectedLocation === value || /,\s*(IN|India)$/i.test(value))) || value.split(",", 1)[0]?.trim().toLocaleLowerCase().startsWith(typedCity)))
             .filter((value) => !exactCityAndRegion || value.toLocaleLowerCase() !== query.toLocaleLowerCase())
             .filter((value, index, values) => values.findIndex((candidate) => candidate.toLocaleLowerCase() === value.toLocaleLowerCase()) === index)
             .slice(0, 6);
@@ -2608,16 +2585,18 @@ function FairFaresApp() {
       active = false;
       clearTimeout(timer);
     };
-  }, [listingOpen, listingForm.city]);
+  }, [listingOpen, listingForm.city, listingCountry]);
 
   useEffect(() => {
+    setListingLocalities([]);
     if (!listingOpen || listingAddressValidated) {
       setListingAddressSuggestions([]);
       setListingAddressLoading(false);
       return;
     }
-    const query = listingLocationInput.trim();
-    if (query.length < 3) {
+    const useLocalities = listingCountry === "IN" && listingHasPropertyDetails;
+    const query = (useLocalities ? listingForm.primaryNeighborhood : listingLocationInput).trim();
+    if (query.length < (listingCountry === "IN" ? 2 : 3) || (listingCountry === "IN" && !listingStateCode(listingForm.city))) {
       setListingAddressSuggestions([]);
       setListingAddressLoading(false);
       return;
@@ -2625,6 +2604,15 @@ function FairFaresApp() {
     let active = true;
     const timer = setTimeout(() => {
       setListingAddressLoading(true);
+      if (useLocalities) {
+        setListingAddressSuggestions([]);
+        void getAccommodationLocationOptions(listingForm.city, query)
+          .then(options => {
+            if (active && options && ["offline-catalogue", "geoapify", "geoapify-cache"].includes(options.source) && options.metro?.trim().toLowerCase() === listingForm.city.trim().toLowerCase()) setListingLocalities((options.suggested || []).slice(0, 6));
+          })
+          .finally(() => { if (active) setListingAddressLoading(false); });
+        return;
+      }
       void getRidePlaceSuggestions(listingForm.city, query)
         .then((suggestions) => {
           if (active) setListingAddressSuggestions(suggestions.filter((item) => item.label).slice(0, 6));
@@ -2640,7 +2628,7 @@ function FairFaresApp() {
       active = false;
       clearTimeout(timer);
     };
-  }, [listingOpen, listingForm.area, listingForm.city, listingForm.streetAddress, listingForm.primaryNeighborhood, listingAddressValidated, listingLocationInput]);
+  }, [listingOpen, listingForm.area, listingForm.city, listingForm.streetAddress, listingForm.primaryNeighborhood, listingAddressValidated, listingLocationInput, listingCountry, listingHasPropertyDetails]);
 
   async function submitListing() {
     if (listingSubmittingRef.current) return;
@@ -2654,6 +2642,9 @@ function FairFaresApp() {
     const validation: Record<string, string> = {};
     if (listingIsRoommateSearch && roommatePlaceChoice === null) validation.roommatePlaceChoice = "Choose whether you already have the place.";
     if (!listingForm.city.trim()) validation.city = "Enter the city and state.";
+    if (listingCountry === "IN" && listingHasPropertyDetails && listingCountryCode(listingForm.city) !== "IN") {
+      validation.city = language === "te" ? "నగరం, రాష్ట్రం ఎంచుకోండి." : "Select your city and state.";
+    }
     if (!listingForm.description.trim()) validation.description = "Add a description so members understand the listing.";
     if (!listingForm.moveInDate.trim()) validation.moveInDate = listingHasPropertyDetails ? "Select when the place is available." : "Select your move-in date.";
     if (!listingForm.rentMin.trim()) validation.rentMin = listingHasPropertyDetails ? "Enter the monthly rent." : "Enter your monthly budget.";
@@ -3397,6 +3388,12 @@ function FairFaresApp() {
       preferredSuggestionCity={chitthiSuggestionCity}
       pendingPost={pendingPost}
       pendingRide={pendingRide}
+      onBookRide={(ride) => {
+        setPendingRide(null);
+        setPendingPost(null);
+        setLinkedCarpoolRide(ride);
+        setActiveTab("home");
+      }}
       pendingGroupInvite={pendingGroupInvite}
       notificationConversationId={notificationConversationId}
       notificationMessageId={notificationMessageId}
@@ -3429,6 +3426,10 @@ function FairFaresApp() {
     />
   );
 
+  const blockStoreReview = Boolean(loading || launchVisible || loginOpen || signupCountryOpen ||
+    socialContinuation || authBusy || contentLinkOpening || listingOpen || searchOpen || staffPickupOpen ||
+    paymentUrl || paymentStatus || bottomTabsHidden || founderNoteOpen ||
+    profileCompletionOpen || updatePolicy || characterAvatarPickerOpen);
   const selectedScreen = staffPickupOpen ? (
       <StaffPickupScreen onClose={() => setStaffPickupOpen(false)} />
     ) : activeTab === "messenger" ? (
@@ -3442,6 +3443,8 @@ function FairFaresApp() {
       />
     ) : activeTab === "community" ? (
       <CommunityScreen
+        onRideMessage={openRideMessage}
+        blockStoreReview={blockStoreReview}
         appearance={effectiveColorScheme === "light" ? "light" : "dark"}
         user={data?.user || null}
         city={hasSearchedHousingLocation ? city : (discoveryLocation || data?.location.city || city)}
@@ -3505,6 +3508,12 @@ function FairFaresApp() {
           else setCarpoolFocusKey((value) => value + 1);
           setActiveTab("housing");
         }}
+        onOpenRideSearch={(target) => {
+          setRideSearchTarget(target);
+          setRideOwnerReturnTab("community");
+          setSelectedNeed("ride_need");
+          setActiveTab("housing");
+        }}
         onOpenRentalCars={() => {
           setCarpoolFocusKey(0);
           setSelectedService("cars");
@@ -3552,6 +3561,7 @@ function FairFaresApp() {
       />
     ) : activeTab === "activity" ? (
       <DashboardScreen
+        blockStoreReview={blockStoreReview}
         data={data}
         onReserveRide={() => {
           setRideOwnerOpenTarget("workspace");
@@ -3714,14 +3724,17 @@ function FairFaresApp() {
         rideOwnerFocusId={rideOwnerFocusId}
         linkedHousingPost={linkedHousingPost}
         linkedCarpoolRide={linkedCarpoolRide}
+        rideSearchTarget={rideSearchTarget}
         onLinkedHousingPostOpened={() => setLinkedHousingPost(null)}
         onHousingDetailClosed={() => {
           if (housingDetailReturnTab) setActiveTab(housingDetailReturnTab);
           setHousingDetailReturnTab(null);
         }}
         onManageHousingListing={editHousingListing}
+        onGoHome={() => setActiveTab("home")}
         onOpenAskCommunity={() => setActiveTab("community")}
         onLinkedCarpoolRideOpened={() => setLinkedCarpoolRide(null)}
+        onRideSearchTargetOpened={() => setRideSearchTarget(null)}
         onRideOwnerClosed={() => {
           if (rideOwnerReturnTab) setActiveTab(rideOwnerReturnTab);
           setRideOwnerOpenTarget("workspace");
@@ -3781,14 +3794,17 @@ function FairFaresApp() {
         rideOwnerFocusId={rideOwnerFocusId}
         linkedHousingPost={linkedHousingPost}
         linkedCarpoolRide={linkedCarpoolRide}
+        rideSearchTarget={rideSearchTarget}
         onLinkedHousingPostOpened={() => setLinkedHousingPost(null)}
         onHousingDetailClosed={() => {
           if (housingDetailReturnTab) setActiveTab(housingDetailReturnTab);
           setHousingDetailReturnTab(null);
         }}
         onManageHousingListing={editHousingListing}
+        onGoHome={() => setActiveTab("home")}
         onOpenAskCommunity={() => setActiveTab("community")}
         onLinkedCarpoolRideOpened={() => setLinkedCarpoolRide(null)}
+        onRideSearchTargetOpened={() => setRideSearchTarget(null)}
         onRideOwnerClosed={() => {
           if (rideOwnerReturnTab) setActiveTab(rideOwnerReturnTab);
           setRideOwnerOpenTarget("workspace");
@@ -4436,49 +4452,6 @@ function FairFaresApp() {
           </ScrollView>
         </View>
       </Modal>
-      <Modal visible={reviewPromptOpen} transparent animationType="fade" presentationStyle="overFullScreen" statusBarTranslucent onRequestClose={() => void dismissReviewPrompt()}>
-        <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === "ios" ? "padding" : "height"}>
-          <View style={[styles.modalCard, styles.reviewPromptCard]}>
-            <View style={styles.reviewPromptHeader}>
-              <View style={styles.reviewPromptAvatar}>
-                <UserAvatar photoUrl={reviewPromptContext?.photoUrl} imageStyle={styles.reviewPromptAvatarImage} fallback={<Text style={styles.reviewPromptAvatarText}>{avatarInitials(reviewPromptContext?.name || "F")}</Text>} />
-              </View>
-              <View style={styles.reviewPromptHeaderCopy}>
-                <Text style={styles.reviewPromptEyebrow}>Quick check</Text>
-                <Text style={styles.reviewPromptPerson} numberOfLines={1}>{reviewPromptContext?.name || "FairFares member"}</Text>
-                <Text style={styles.reviewPromptListing} numberOfLines={1}>{reviewPromptContext?.listingTitle || "Marketplace listing"}</Text>
-              </View>
-            </View>
-            <Text style={styles.reviewPromptTitle}>How did messaging feel?</Text>
-            <Text style={styles.reviewPromptCopy}>Rate your Chitthi experience from this listing.</Text>
-            <View style={styles.reviewPromptStars}>
-              {[1, 2, 3, 4, 5].map((rating) => (
-                <TouchableOpacity key={rating} style={styles.reviewPromptStarButton} onPress={() => setReviewPromptRating(rating)} accessibilityLabel={`${rating} stars`}>
-                  <Text style={[styles.reviewPromptStar, rating <= reviewPromptRating && styles.reviewPromptStarActive]}>★</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            <TextInput
-              value={reviewPromptText}
-              onChangeText={(text) => setReviewPromptText(text.slice(0, 300))}
-              placeholder="Optional: what should we improve?"
-              placeholderTextColor={theme.colors.muted}
-              style={styles.reviewPromptInput}
-              multiline
-              maxLength={300}
-              textAlignVertical="top"
-            />
-            <View style={styles.reviewPromptActions}>
-              <TouchableOpacity style={[styles.reviewPromptSubmit, (!reviewPromptRating || reviewPromptBusy) && styles.disabledButton]} disabled={!reviewPromptRating || reviewPromptBusy} onPress={() => void submitReviewPrompt()}>
-                <Text style={styles.primaryButtonText}>{reviewPromptBusy ? "Sending…" : "Send feedback"}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.reviewPromptDismiss} onPress={() => void dismissReviewPrompt()} disabled={reviewPromptBusy}>
-                <Text style={styles.reviewPromptDismissText}>Not now</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
       <Modal
         visible={Boolean(housingListingSuccess)}
         transparent
@@ -4655,7 +4628,7 @@ function FairFaresApp() {
                   <View style={styles.listingCityStateLabelZip}><Text style={styles.listingFieldLabel}>ZIP</Text></View>
                 </View>
                 <View style={[styles.listingCityStateControl, (listingValidation.city || listingValidation.zipCode) && styles.listingInputInvalid]}>
-                  <TextInput value={listingCityName(listingForm.city)} onChangeText={updateListingCityName} placeholder="Denver" placeholderTextColor={theme.colors.muted} style={styles.listingCityStateCityInput} autoCorrect={false} autoCapitalize="words" />
+                  <TextInput value={listingCityName(listingForm.city)} onChangeText={updateListingCityName} placeholder={listingCountry === "IN" ? "Kamareddy" : "Denver"} placeholderTextColor={theme.colors.muted} style={styles.listingCityStateCityInput} autoCorrect={false} autoCapitalize="words" />
                   <View style={styles.listingCityStateDivider} />
                   <TouchableOpacity style={[styles.listingCityStatePicker, !listingCityName(listingForm.city) && styles.listingStatePickerDisabled]} onPress={() => { Keyboard.dismiss(); setListingStatePickerOpen((open) => !open); }} disabled={!listingCityName(listingForm.city)} accessibilityRole="button" accessibilityLabel={t("chooseState")}><Text numberOfLines={1} style={[styles.listingStatePickerText, !listingStateCode(listingForm.city) && styles.listingStatePickerPlaceholder]}>{listingStateCode(listingForm.city) || t("chooseState")}</Text><Text style={styles.listingStatePickerChevron}>{listingStatePickerOpen ? "⌃" : "⌄"}</Text></TouchableOpacity>
                   <View style={styles.listingCityStateDivider} />
@@ -4699,7 +4672,20 @@ function FairFaresApp() {
                 </View> : null}
                 {listingHasPropertyDetails ? (
                   <>
-                    {renderListingField("Neighborhood", <TextInput value={listingForm.primaryNeighborhood} onChangeText={(text) => updateListingLocationField("primaryNeighborhood", text)} placeholder="Capitol Hill, campus, or landmark" placeholderTextColor={theme.colors.muted} style={[styles.input, listingAddressValidated && styles.validatedInput, listingValidation.primaryNeighborhood && styles.listingInputInvalid]} autoCorrect={false} />, { required: true, errorKey: "primaryNeighborhood" })}
+                    {renderListingField(language === "te" ? "కాలనీ / ఏరియా" : "Neighborhood", <TextInput editable={listingCountry !== "IN" || listingCountryCode(listingForm.city) === "IN"} value={listingForm.primaryNeighborhood} onChangeText={(text) => updateListingLocationField("primaryNeighborhood", text)} placeholder={listingCountry !== "IN" ? "Capitol Hill, campus, or landmark" : listingCountryCode(listingForm.city) !== "IN" ? language === "te" ? "ముందు నగరం, రాష్ట్రం ఎంచుకోండి" : "Select city and state first" : language === "te" ? "కాలనీ లేదా ఏరియా పేరు" : "Colony or locality name"} placeholderTextColor={theme.colors.muted} style={[styles.input, listingAddressValidated && styles.validatedInput, listingValidation.primaryNeighborhood && styles.listingInputInvalid]} autoCorrect={false} />, { required: true, errorKey: "primaryNeighborhood" })}
+                    {listingLocalities.length ? (
+                      <View style={styles.chipRow}>
+                        <Text style={styles.suggestionHint}>{language === "te" ? "మీ ఏరియా ఎంచుకోండి" : "Select your locality"}</Text>
+                        {listingLocalities.map(name => (
+                          <TouchableOpacity key={name} style={styles.chip} onPress={() => {
+                            Keyboard.dismiss();
+                            useEnteredListingLocation(name);
+                          }}>
+                            <Text style={styles.chipText}>{name}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    ) : null}
                     {listingAddressLoading ? <View style={styles.addressStatusRow}><ActivityIndicator size="small" color={theme.colors.blue} /><Text style={styles.addressStatusText}>Checking location…</Text></View> : null}
                     {listingAddressSuggestions.length ? (
                       <View style={styles.addressSuggestionPanel}>
@@ -4715,7 +4701,16 @@ function FairFaresApp() {
                         ))}
                       </View>
                     ) : null}
-                    {!listingAddressValidated && listingLocationInput.trim().length >= 3 ? <TouchableOpacity style={styles.addressManualAction} onPress={useEnteredListingLocation}><Text style={styles.addressManualActionText}>Use this location</Text></TouchableOpacity> : null}
+                    {!listingAddressValidated && listingLocationInput.trim().length >= 2 ? (
+                      <TouchableOpacity style={styles.addressManualAction} onPress={() => useEnteredListingLocation()}>
+                        <Text style={styles.addressManualActionText}>{listingCountry === "IN"
+                          ? language === "te" ? `“${listingLocationInput.trim()}” ఈ పేరే వాడండి` : `Use “${listingLocationInput.trim()}”`
+                          : "Use this location"}</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {listingCountry === "IN" && listingForm.primaryNeighborhood.trim().length >= 2 ? <>
+                      <Text style={styles.suggestionHint}>{language === "te" ? "కాలనీ పేరు మాత్రమే ఇవ్వండి. కొత్త ఏరియా అయితే పోస్ట్ చేశాక ఈ నగరంలో కనిపిస్తుంది." : "Enter just the locality, without a house number. New areas are added to this city when you publish."}</Text>
+                    </> : null}
                     {listingAddressValidated ? <View style={styles.addressValidated}><Text style={styles.addressValidatedIcon}>✓</Text><Text style={styles.addressValidatedText}>Location set: {listingValidatedLabel}</Text></View> : null}
                     {listingFieldError("location")}
                   </>
@@ -4737,7 +4732,7 @@ function FairFaresApp() {
                         ))}
                       </View>
                     ) : null}
-                    {!listingAddressValidated && listingLocationInput.trim().length >= 3 ? <TouchableOpacity style={styles.addressManualAction} onPress={useEnteredListingLocation}><Text style={styles.addressManualActionText}>Use entered location</Text></TouchableOpacity> : null}
+                    {!listingAddressValidated && listingLocationInput.trim().length >= 3 ? <TouchableOpacity style={styles.addressManualAction} onPress={() => useEnteredListingLocation()}><Text style={styles.addressManualActionText}>Use entered location</Text></TouchableOpacity> : null}
                     {listingAddressValidated ? <View style={styles.addressValidated}><Text style={styles.addressValidatedIcon}>✓</Text><Text style={styles.addressValidatedText}>Location set: {listingValidatedLabel}</Text></View> : null}
                   </>
                 )}
@@ -4855,14 +4850,12 @@ function FairFaresApp() {
                 </TouchableOpacity>
                 <Text style={styles.modalTitle}>{t("housingSearchTitle")}</Text>
               </View>
-              <Text style={styles.modalCopy}>{t("housingSearchCopy")}</Text>
-              <View style={styles.miniGroup}>
-                <Text style={styles.miniLabel}>{t("lookingFor")}</Text>
+              <View>
                 <View style={styles.chipRow}>
                   {[
-                    ["need_place", t("needPlace")],
-                    ["need_roommates", t("needRoommates")],
-                    ["have_place", t("havePlaceNeedPeople")]
+                    ["need_place", language === "te" ? "ఇల్లు కావాలి" : "Find a place"],
+                    ["need_roommates", language === "te" ? "రూమ్‌మేట్స్ కావాలి" : "Roommates"],
+                    ["have_place", language === "te" ? "ఇల్లు ఉంది" : "I have a place"]
                   ].map(([value, label]) => (
                     <TouchableOpacity key={value} style={[styles.chip, searchNeed === value && styles.chipActive]} onPress={() => setSearchNeed(value)}>
                       <Text style={[styles.chipText, searchNeed === value && styles.chipTextActive]}>{label}</Text>
@@ -4870,18 +4863,25 @@ function FairFaresApp() {
                   ))}
                 </View>
               </View>
+              {indiaHousing && Platform.OS !== "web" ? (
+                <TouchableOpacity style={{ alignSelf: "flex-start", paddingVertical: 5 }} disabled={findingHomes || housingSearchLoading} onPress={findNearbyHomes}>
+                  <Text style={styles.addressManualActionText}>{findingHomes
+                    ? language === "te" ? "వెతుకుతున్నాం…" : "Finding nearby homes…"
+                    : language === "te" ? "నా దగ్గర్లో ఇళ్లు వెతకండి" : "Find homes near me"}</Text>
+                </TouchableOpacity>
+              ) : null}
               <View style={styles.searchInputWrap}>
                 <TextInput
                   value={searchCity}
                   onChangeText={(value) => {
                     selectedCitySuggestionRef.current = "";
                     setSearchCity(value);
+                    setSearchRadius("");
                     setSearchArea("");
                     setSearchCitySuggestions([]);
                     setSearchSuggestions([]);
-                    setSearchSuggestionMetro("");
                   }}
-                  placeholder={`${t("city")} / Metro`}
+                  placeholder={t("city")}
                   placeholderTextColor={theme.colors.muted}
                   autoCorrect={false}
                   spellCheck={false}
@@ -4897,7 +4897,6 @@ function FairFaresApp() {
                       setSearchArea("");
                       setSearchCitySuggestions([]);
                       setSearchSuggestions([]);
-                      setSearchSuggestionMetro("");
                     }}
                     accessibilityRole="button"
                     accessibilityLabel="Clear city search"
@@ -4912,7 +4911,7 @@ function FairFaresApp() {
                     <TouchableOpacity
                       key={cityOption}
                       style={styles.citySuggestionOption}
-                      onPress={() => { Keyboard.dismiss(); selectedCitySuggestionRef.current = cityOption; setSearchCity(cityOption); setSearchArea(""); setSearchCitySuggestions([]); }}
+                      onPress={() => { Keyboard.dismiss(); selectedCitySuggestionRef.current = cityOption; setSearchCity(cityOption); setSearchRadius(""); setSearchArea(""); setSearchCitySuggestions([]); }}
                     >
                       <Text style={styles.citySuggestionPin}>⌖</Text>
                       <Text style={styles.citySuggestionText}>{cityOption}</Text>
@@ -4923,7 +4922,7 @@ function FairFaresApp() {
               <View style={styles.searchInputWrap}>
                 <TextInput
                   value={searchArea}
-                  onChangeText={setSearchArea}
+                  onChangeText={(value) => { setSearchArea(value); setSearchSuggestions([]); }}
                   placeholder={t("areaOrLandmark")}
                   placeholderTextColor={theme.colors.muted}
                   autoCorrect={false}
@@ -4942,50 +4941,50 @@ function FairFaresApp() {
                   </TouchableOpacity>
                 ) : null}
               </View>
-              <View style={styles.suggestionPanel}>
-                <Text style={styles.suggestionTitle}>
-                  {searchSuggestionsLoading
-                    ? t("loadingNearbyAreas")
-                    : searchSuggestions.length
-                      ? t("nearbyAreas", { city: searchSuggestionMetro || normalizeCityInput(searchCity) })
-                      : t("areaSuggestions")}
-                </Text>
-                <ScrollView style={styles.suggestionList} contentContainerStyle={styles.suggestionListContent} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-                  {searchSuggestionChips().map((chip) => (
+              {searchArea.trim() && !searchCitySuggestions.length ? (
+                searchSuggestionsLoading ? <ActivityIndicator size="small" color={theme.colors.brand} /> :
+                <View style={styles.chipRow}>
+                  {searchSuggestionChips().filter(chip => chip !== searchArea.trim()).map(chip => (
                     <TouchableOpacity key={chip} style={styles.chip} onPress={() => { Keyboard.dismiss(); setSearchArea(chip); }}>
                       <Text style={styles.chipText}>{chip}</Text>
                     </TouchableOpacity>
                   ))}
-                  {!searchSuggestions.length && !searchCity.toLowerCase().includes("denver") ? (
-                    <Text style={styles.suggestionHint}>
-                      {searchSuggestionsLoading ? t("loadingNearbyAreas") : t("noAreaSuggestions")}
-                    </Text>
-                  ) : null}
-                </ScrollView>
+                  {!searchSuggestionChips().length ? <Text style={styles.suggestionHint}>
+                    {language === "te" ? "ఈ పేరుతోనే వెతకవచ్చు." : "You can search with the name you entered."}
+                  </Text> : null}
+                </View>
+              ) : null}
+              <TouchableOpacity accessibilityRole="button" accessibilityState={{ expanded: distanceOpen }}
+                onPress={() => setDistanceOpen(open => !open)}
+                style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 44 }}>
+                <Text style={styles.miniLabel}>{language === "te" ? "దూరం" : "Distance"}</Text>
+                <Text style={styles.chipText}>{searchRadius
+                  ? Math.round(Number(searchRadius) * (indiaHousing ? 1.609344 : 1)) + (indiaHousing ? language === "te" ? " కి.మీ." : " km" : " mi")
+                  : language === "te" ? "అన్నీ" : "All"} {distanceOpen ? "−" : "+"}</Text>
+              </TouchableOpacity>
+              {distanceOpen ? (
+                <View style={styles.chipRow}>
+                  {(indiaHousing ? [0, 1, 3, 5, 10] : [0, 5, 10, 20, 60]).map((amount) => {
+                    const chip = amount ? String(indiaHousing ? amount / 1.609344 : amount) : "";
+                    return (
+                    <TouchableOpacity key={chip} style={[styles.chip, searchRadius === chip && styles.chipActive]} onPress={() => setSearchRadius(chip)}>
+                      <Text style={[styles.chipText, searchRadius === chip && styles.chipTextActive]}>{amount ? `${amount} ${indiaHousing ? language === "te" ? "కి.మీ." : "km" : "mi"}` : indiaHousing ? language === "te" ? "అన్నీ" : "All" : "Metro"}</Text>
+                    </TouchableOpacity>
+                  ); })}
+                </View>
+              ) : null}
+              <View style={styles.chipRow}>
                 <TouchableOpacity onPress={() => void Linking.openURL("https://www.geonames.org/")} accessibilityRole="link">
                   <Text style={styles.suggestionHint}>Location data © GeoNames · CC BY 4.0</Text>
                 </TouchableOpacity>
-              </View>
-              <View style={styles.miniGroup}>
-                <Text style={styles.miniLabel}>{t("searchScope")}</Text>
-                <Text style={styles.suggestionHint}>{t("searchScopeCopy")}</Text>
-                <View style={styles.chipRow}>
-                  {["", "5", "10", "20", "60"].map((chip) => (
-                    <TouchableOpacity key={chip} style={[styles.chip, searchRadius === chip && styles.chipActive]} onPress={() => setSearchRadius(chip)}>
-                      <Text style={[styles.chipText, searchRadius === chip && styles.chipTextActive]}>{chip ? `${chip} mi` : "Metro"}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              </View>
-              <View style={styles.searchModalActions}>
-                <TouchableOpacity style={[styles.primaryButton, styles.searchPrimaryButton]} onPress={() => runSearch()}>
-                  <Text style={styles.primaryButtonText}>{t("searchListings")}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.secondaryButton} onPress={() => setSearchOpen(false)}>
-                  <Text style={styles.secondaryButtonText}>{t("close")}</Text>
-                </TouchableOpacity>
+                {indiaHousing ? <TouchableOpacity onPress={() => void Linking.openURL("https://www.geoapify.com/")} accessibilityRole="link">
+                  <Text style={styles.suggestionHint}>Powered by Geoapify</Text>
+                </TouchableOpacity> : null}
               </View>
             </ScrollView>
+            <TouchableOpacity style={[styles.primaryButton, styles.searchPrimaryButton]} disabled={housingSearchLoading || findingHomes} onPress={() => runSearch()}>
+              {housingSearchLoading ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryButtonText}>{t("searchListings")}</Text>}
+            </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -5123,26 +5122,6 @@ const styles = StyleSheet.create({
   profileCompletionInput: { minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: "rgba(206,224,246,0.28)", backgroundColor: "rgba(7,19,37,0.72)", color: "#fff", paddingHorizontal: 12, fontSize: 14, fontWeight: "700" },
   profileCompletionPrimary: { width: "100%", minHeight: 48, borderRadius: theme.radius.pill, backgroundColor: theme.colors.green, alignItems: "center", justifyContent: "center", marginTop: 2 },
   profileCompletionPrimaryText: { color: "#0c1a10", fontSize: 16, fontWeight: "900" },
-  reviewPromptCard: { width: "100%", maxWidth: 410, alignSelf: "center", padding: 20, gap: 16, borderRadius: 28 },
-  reviewPromptHeader: { flexDirection: "row", alignItems: "center", gap: 12 },
-  reviewPromptAvatar: { width: 56, height: 56, borderRadius: 28, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: "#123C27", borderWidth: 1.5, borderColor: "rgba(86,190,100,0.72)" },
-  reviewPromptAvatarImage: { width: "100%", height: "100%" },
-  reviewPromptAvatarText: { color: theme.colors.text, fontSize: 17, fontWeight: "900" },
-  reviewPromptHeaderCopy: { flex: 1, minWidth: 0, gap: 2 },
-  reviewPromptEyebrow: { color: theme.colors.green, fontSize: 11, fontWeight: "900", textTransform: "uppercase", letterSpacing: 1.1 },
-  reviewPromptPerson: { color: theme.colors.text, fontSize: 17, lineHeight: 22, fontWeight: "900" },
-  reviewPromptListing: { color: theme.colors.muted, fontSize: 12, lineHeight: 16, fontWeight: "700" },
-  reviewPromptTitle: { color: theme.colors.text, fontSize: 25, lineHeight: 31, fontWeight: "900" },
-  reviewPromptCopy: { color: theme.colors.muted, fontSize: 14, lineHeight: 20, fontWeight: "700", marginTop: -8 },
-  reviewPromptStars: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 1 },
-  reviewPromptStarButton: { width: 52, height: 52, alignItems: "center", justifyContent: "center" },
-  reviewPromptStar: { color: "#4B4F55", fontSize: 38, lineHeight: 45 },
-  reviewPromptStarActive: { color: "#F5B942" },
-  reviewPromptInput: { width: "100%", minHeight: 100, maxHeight: 140, color: theme.colors.text, backgroundColor: theme.colors.panel2, borderRadius: 18, borderWidth: 1, borderColor: theme.colors.line, paddingHorizontal: 14, paddingTop: 13, paddingBottom: 13, fontSize: 14, lineHeight: 20, fontWeight: "700" },
-  reviewPromptActions: { width: "100%", gap: 5 },
-  reviewPromptSubmit: { width: "100%", minHeight: 52, borderRadius: theme.radius.pill, backgroundColor: theme.colors.green, alignItems: "center", justifyContent: "center" },
-  reviewPromptDismiss: { width: "100%", minHeight: 44, alignItems: "center", justifyContent: "center" },
-  reviewPromptDismissText: { color: theme.colors.soft, fontSize: 15, fontWeight: "900" },
   launchOverlay: { ...StyleSheet.absoluteFillObject, zIndex: 1000, alignItems: "center", justifyContent: "center", backgroundColor: "#020817", overflow: "hidden" },
   launchBackdrop: { ...StyleSheet.absoluteFillObject, width: "100%", height: "100%", opacity: 0.88 },
   launchBackdropShade: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(1,8,23,0.18)" },
@@ -5188,9 +5167,9 @@ const styles = StyleSheet.create({
   authInput: { minHeight: 46, borderWidth: 1, borderColor: theme.colors.line, borderRadius: 14 },
   authPrimaryButton: { minHeight: 48, borderRadius: 15, backgroundColor: theme.colors.brand, shadowColor: theme.colors.brand, shadowOpacity: 0.22, shadowRadius: 9, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
   modalCard: { backgroundColor: theme.colors.panel, borderRadius: 26, padding: 18, gap: 14, borderWidth: 1, borderColor: theme.colors.line, opacity: 1 },
-  searchModalCard: { height: "90%", maxHeight: "90%", paddingBottom: theme.spacing.md },
-  searchModalScroll: { flex: 1 },
-  searchModalContent: { gap: 14, paddingBottom: 20 },
+  searchModalCard: { maxHeight: "90%", paddingBottom: theme.spacing.md },
+  searchModalScroll: { flexGrow: 0, flexShrink: 1 },
+  searchModalContent: { gap: 10, paddingBottom: 4 },
   searchModalActions: { gap: theme.spacing.xs, paddingTop: theme.spacing.sm, borderTopWidth: 1, borderTopColor: theme.colors.line },
   listingModalCard: { maxHeight: "94%" },
   listingForm: { width: "100%", maxWidth: "100%", alignSelf: "stretch", gap: theme.spacing.md, paddingBottom: theme.spacing.lg },

@@ -1,3 +1,4 @@
+import { suppressStoreReview } from "../utils/storeReview";
 import React, { useEffect, useState } from "react";
 import { Alert, KeyboardAvoidingView, Modal, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -25,7 +26,7 @@ export function RiderFeedback({ rows, userId, onRated }: {
     setComment("");
     setPublish(false);
     if (key) void AsyncStorage.getItem(key).then(seen => {
-      if (active && !seen) show(key);
+      if (active && !seen) { suppressStoreReview(); show(key); }
     }).catch(() => undefined);
     return () => { active = false; };
   }, [key]);

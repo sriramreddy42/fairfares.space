@@ -34,7 +34,10 @@ assert.equal(tripHeading(false, false, "", true), "డ్రైవర్ వస�
 
 const rider = { activityRole: "MINE", dispatchStatus: "ACCEPTED", dispatchPhase: "PICKUP", stopsBefore: 2 };
 assert.equal(liveTripStage([rider]).stage, "2 pickups before you");
+assert.equal(liveTripStage([{...rider, mixedStops: true}]).stage, "2 stops before yours");
 assert.equal(liveTripStage([{...rider, dispatchStatus:"IN_PROGRESS", dispatchPhase:"ONBOARD", stopsBefore:1}]).stage, "1 stop before yours");
 assert.equal(liveTripStage([{...rider, dispatchStatus:"EN_ROUTE", dispatchPhase:"DROPOFF", stopsBefore:0}]).stage, "Your stop is next");
 assert.equal(tripEta("ACCEPTED","PICKUP",{...base, status:"ACCEPTED", stopsBefore:2, available:false, location:undefined, ageSeconds:12})?.minutes,8);
 assert.equal(tripEta("IN_PROGRESS","ONBOARD",{...base, status:"IN_PROGRESS",phase:"ONBOARD",stopsBefore:1})?.minutes,8);
+assert.equal(liveTripStage([rider], true).stage, "మీ వంతుకు ముందు ఇంకా 2 పికప్‌లు");
+assert.equal(liveTripStage([{...rider, dispatchStatus:"EN_ROUTE", dispatchPhase:"DROPOFF", stopsBefore:0}], true).stage, "తర్వాతి స్టాప్ మీదే");

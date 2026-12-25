@@ -79,7 +79,7 @@ export function HousingCard({ post, onMessage, onOpen, distanceLabel, width, hei
             </Text>
           ) : post.distanceMiles !== null ? (
             <Text numberOfLines={1} style={[styles.distance, isLight && styles.distanceLight, compact && styles.distanceCompact]}>
-              ⌖ {post.distanceMiles} mi{distanceLabel ? ` from ${distanceLabel}` : " away"}
+              ⌖ {post.country === "IN" ? (post.distanceMiles * 1.609344).toFixed(1) + " km" : post.distanceMiles + " mi"}{distanceLabel ? ` from ${distanceLabel}` : " away"}
             </Text>
           ) : null}
         </View>

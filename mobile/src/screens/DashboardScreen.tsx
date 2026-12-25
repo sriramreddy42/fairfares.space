@@ -1,4 +1,10 @@
+import { canCallRide } from "../utils/rideContact";
+import { callRide } from "../utils/callRide";
+import { DriverNoShow } from "../components/DriverNoShow";
+import { RepeatDates } from "../components/RepeatDates";
+import { decideRepeatRides } from "../api/client";
 import { progressLabel, tripHeading } from "../utils/tripEta";
+import { suppressStoreReview, useStoreReview } from "../utils/storeReview";
 import { RiderFeedback } from "../components/RiderFeedback";
 import { canReviewTrip, completedAt } from "../utils/completedRide";
 import { TripSafety } from "../components/TripSafety";
@@ -6,7 +12,7 @@ import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation"
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Location from "expo-location";
 import { ActivityIndicator, AppState, Alert, Linking, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
-import { getRidePickupContact, completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivity, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
+import { completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivity, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
 import { UserAvatar } from "../components/UserAvatar";
 import { EmbeddedRideMap } from "../components/RideMap";
 import { isLightAppearance, theme } from "../theme";
@@ -20,6 +26,7 @@ import { BootstrapPayload, HousingActivityPost, RentalServiceBooking, RidePost }
 import { useLanguage } from "../i18n";
 
 type Props = {
+  blockStoreReview?: boolean;
   data: BootstrapPayload | null;
   onReserveRide?: () => void;
   onRideMessage?: (ride: RidePost) => void;
@@ -170,7 +177,7 @@ function statusCopy(ride: RidePost) {
   if (status === "DRIVER_NO_SHOW") return "Driver did not arrive";
   if (status === "NO_SHOW") return "No-show recorded";
   if (ride.activityRole === "MINE" && ride.stopsBefore != null && ["IN_PROGRESS", "EN_ROUTE", "ACCEPTED"].includes(status)
-      && (ride.stopsBefore > 0 || ride.dispatchPhase === "DROPOFF")) return progressLabel(ride.stopsBefore, status === "ACCEPTED");
+      && (ride.stopsBefore > 0 || ride.dispatchPhase === "DROPOFF")) return progressLabel(ride.stopsBefore, status === "ACCEPTED" && !ride.mixedStops);
   if (status === "ACCEPTED") return `${etaFromDistance(ride.pickupDistanceMiles)} · Accepted`;
   if (status === "EN_ROUTE") return tripHeading(isIncomingRiderRequest(ride), ride.dispatchPhase === "DROPOFF", (ride.dispatchPhase === "DROPOFF" ? ride.destination : ride.origin) || "");
   if (status === "ARRIVED") return "Driver arrived";
@@ -278,7 +285,7 @@ function ActivityIcon({ kind, color }: { kind: "route" | "items" | "riders" | "l
   return <Text style={[styles.activityGlyph, { color }]}>{symbols[kind]}</Text>;
 }
 
-export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHousing, onEditHousing, onOpenServices, onOpenRideOwner, onRequireLogin }: Props) {
+export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideMessage, onOpenHousing, onEditHousing, onOpenServices, onOpenRideOwner, onRequireLogin }: Props) {
   const { t, language } = useLanguage();
   const te = language === "te";
   const isLight = isLightAppearance(useColorScheme());
@@ -299,6 +306,10 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   const [publicComment, setPublicComment] = useState(false);
   const [ratingComment, setRatingComment] = useState("");
   const [rideDetailsRide, setRideDetailsRide] = useState<RidePost | null>(null);
+  const activityLoadSequenceRef = useRef(0);
+  useEffect(() => { if (ratingRide) suppressStoreReview(); }, [ratingRide]);
+  useStoreReview(userId, rides, Boolean(blockStoreReview || loading || ratingRide || rideDetailsRide ||
+    rideActionBusyId || housingEditBusyId || housingCompletionBusyId));
   const [riderDriverLocations, setRiderDriverLocations] = useState<Record<string, RiderDriverLocation>>({});
   const driverLocationSubscription = useRef<Location.LocationSubscription | null>(null);
   const sharingDriverRideId = useRef("");
@@ -337,6 +348,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   useEffect(() => {
     let cancelled = false;
     async function loadActivity() {
+      const loadSequence = ++activityLoadSequenceRef.current;
       if (!data?.user) {
         setRides([]);
         setBookings([]);
@@ -353,7 +365,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       setLoading(!cached);
       setRefreshError("");
       const [rideResult, bookingResult, housingResult] = await Promise.allSettled([getRideActivity(), getRentalBookings(), getHousingActivity()]);
-      if (cancelled) return;
+      if (cancelled || loadSequence !== activityLoadSequenceRef.current) return;
       const nextRides = rideResult.status === "fulfilled" ? rideResult.value : cached?.rides || [];
       const nextBookings = bookingResult.status === "fulfilled" ? bookingResult.value : cached?.bookings || [];
       const nextHousing = housingResult.status === "fulfilled" ? housingResult.value : cached?.housing || [];
@@ -409,6 +421,29 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       return true;
     }).sort((a, b) => departureTimestamp(a) - departureTimestamp(b));
   }, [displayableRides]);
+  const [cancelDatesFor, setCancelDatesFor] = useState("");
+  const pendingGroups = new Map<string, RidePost[]>();
+  for (const r of pendingRiderRequests) {
+    if (r.requestGroup) pendingGroups.set(r.requestGroup, [...(pendingGroups.get(r.requestGroup) || []), r]);
+  }
+  for (const group of pendingGroups.values()) group.sort((a,b) => departureTimestamp(a)-departureTimestamp(b));
+
+  async function updateDates(group: string, ids: string[], action: "ACCEPT" | "DECLINE" | "CANCELLED" | "RIDER_CANCELLED") {
+    if (rideActionBusyId) return;
+    setRideActionBusyId(ids[0]);
+    try {
+      const result = await decideRepeatRides(group, ids, action);
+      setCancelDatesFor("");
+      setRides(await getRideActivity({force:true}));
+      if (result.failed.length) {
+        const dates = rides.filter(r => result.failed.includes(r.id)).map(r => r.pickupDate);
+        Alert.alert(te ? "కొన్ని తేదీలు మారలేదు" : "Some dates could not be updated", dates.join(", "));
+      }
+    } catch {
+      Alert.alert(te ? "యాక్టివిటీ మళ్లీ చూడండి" : "Refresh Activity to check the dates");
+    } finally { setRideActionBusyId(""); }
+  }
+
   const upcomingEntries = useMemo(() => {
     const listings = driverListedRides.filter(ride => ride.type === "CARPOOL_OFFER" && ride.status === "ACTIVE");
     const byListing = new Map(listings.map(ride => [ride.id, { ride, confirmed: [] as RidePost[], pending: [] as RidePost[] }]));
@@ -574,6 +609,10 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       Alert.alert("Request expired", "This ride date has passed, so the request can no longer be accepted.");
       return;
     }
+    // A request started before this mutation can return an older Activity
+    // snapshot after the server has accepted the ride. Invalidate that read
+    // before applying the authoritative dispatch response.
+    activityLoadSequenceRef.current += 1;
     setRideActionBusyId(ride.id);
     try {
       let backgroundAllowed = false;
@@ -584,8 +623,13 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
       }
-      const updated = await respondToRideDispatch(ride.id, action);
-      setRides((current) => current.map((item) => item.id === ride.id ? { ...item, ...updated } : item));
+      const updated = await respondToRideDispatch(ride.id, action, action === "RIDER_NO_SHOW" ? { reason: "Driver did not arrive" } : {});
+      setRides((current) => {
+        const next = current.map((item) => item.id === ride.id ? { ...item, ...updated } : item);
+        const snapshot = activitySnapshots.get(userId);
+        if (snapshot) activitySnapshots.set(userId, { ...snapshot, rides: next, updatedAt: Date.now() });
+        return next;
+      });
       if (action === "EN_ROUTE") {
         if (backgroundAllowed) {
           try {
@@ -602,7 +646,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       }
       if (action === "CANCELLED") {
         await stopActiveRideLocationSharing(ride.id);
-      } else if (["COMPLETED", "RIDER_NO_SHOW", "DRIVER_NO_SHOW"].includes(action)) {
+      } else if (["COMPLETED", "DRIVER_NO_SHOW"].includes(action)) {
         await stopActiveRideLocationSharing();
       }
       if (action === "ACCEPT") {
@@ -628,7 +672,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
           ],
         );
       } else if (action === "RIDER_NO_SHOW") {
-        Alert.alert("Missed pickup recorded", "This ride has been closed. You can find another ride anytime.");
+        Alert.alert(te ? "రిపోర్ట్ నమోదైంది" : "Missed pickup recorded", te ? "ఈ రైడ్ ముగిసింది. మరో రైడ్ వెతకవచ్చు." : "This ride has been closed. You can find another ride anytime.");
       } else if (action === "DRIVER_NO_SHOW") {
         Alert.alert("Missed pickup recorded", "This ride has been closed and the rider has been notified.");
       } else if (action === "CANCELLED" || action === "RIDER_CANCELLED") {
@@ -659,16 +703,6 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
     if (!conversation?.lastMessage) return "";
     if (/end-to-end encrypted message/i.test(conversation.lastMessage)) return "New secure Chitthi message";
     return conversation.lastMessage;
-  }
-
-  async function callRider(ride: RidePost) {
-    try {
-      const { phone } = await getRidePickupContact(ride.id);
-      if (!phone) throw new Error("No phone number is available. Please message the rider.");
-      await Linking.openURL(`tel:${phone}`);
-    } catch (error) {
-      Alert.alert("Could not call rider", error instanceof Error ? error.message : "Please message the rider.");
-    }
   }
 
   async function openRideRoute(ride: RidePost) {
@@ -874,6 +908,20 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
   }
 
   function renderPendingRequest(ride: RidePost, grouped: boolean) {
+    const group = ride.requestGroup && pendingGroups.get(ride.requestGroup);
+    if (group && group.length > 1 && ride.requestGroup) {
+      if (group[0].id !== ride.id) return null;
+      const key = ride.requestGroup;
+      return <View key={key} style={styles.rideMember}>
+        <Text style={styles.requestBadge}>{ride.ownerName} · {group.length} {te ? "తేదీలు" : "dates"} · {ride.seats} {te ? (ride.seats === 1 ? "సీటు" : "సీట్లు") : (ride.seats === 1 ? "seat" : "seats")}</Text>
+        <Text style={styles.requestRouteTitle}>{riderRequestRouteLabel(ride)} · {ride.pickupTime}</Text>
+        <RepeatDates days={group.map(r => ({id:r.id, date:r.pickupDate}))} initial={group.map(r => r.id)}
+          busy={!!rideActionBusyId} confirm={te ? "అంగీకరించండి" : "Accept selected"}
+          submit={ids => void updateDates(key,ids,"ACCEPT")} decline={ids => void updateDates(key,ids,"DECLINE")}
+          />
+        <TouchableOpacity style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.requestActionText}>{t("message")}</Text></TouchableOpacity>
+      </View>;
+    }
     return (
       <View key={`request-${ride.id}`} style={grouped ? styles.rideMember : styles.carpoolRequestRow}>
         <View style={styles.upcomingContent}>
@@ -908,7 +956,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       ? ride.ownerUserId ? `/api/chat/notification-avatar?user=${ride.ownerUserId}` : undefined
       : photo;
     const vehicle = driver ? "" : riderVehicleLabel(ride);
-    const canCall = driver && (status === "ARRIVED" || status === "IN_PROGRESS");
+    const canCall = canCallRide(ride);
     const contribution = ride.matchedContributionPerSeat ?? ride.contributionPerSeat;
     return (
       <View key={`upcoming-${ride.activityRole}-${ride.id}`} style={grouped ? styles.rideMember : styles.carpoolRequestRow}>
@@ -933,9 +981,23 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
           {renderLiveDriverPreview(ride)}
           {["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status) && <TripSafety rideId={ride.id} />}
           {!driver && ride.pickupPin && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
+          {ride.requestGroup && status === "ACCEPTED" && canCancelPickup(ride) && (() => {
+            const group = ride.requestGroup!;
+            const remaining = rides.filter(r => r.requestGroup === group && r.dispatchStatus === "ACCEPTED" && !r.isExpired && canCancelPickup(r))
+              .sort((a,b) => departureTimestamp(a)-departureTimestamp(b));
+            if (remaining.length < 2) return null;
+            return cancelDatesFor !== ride.id ?
+              <TouchableOpacity onPress={() => setCancelDatesFor(ride.id)}><Text style={styles.viewRequestsText}>{te ? "తేదీలు చూడండి" : "Manage dates"} · {remaining.length}</Text></TouchableOpacity>
+              : <RepeatDates days={remaining.map(r => ({id:r.id,date:r.pickupDate}))} initial={[ride.id]}
+                  busy={!!rideActionBusyId} close={() => setCancelDatesFor("")} confirm={te ? "రద్దు చేయండి" : "Cancel selected"}
+                  submit={ids => Alert.alert(te ? `${ids.length} రైడ్‌లు రద్దు చేయాలా?` : `Cancel ${ids.length} ${ids.length === 1 ? "ride" : "rides"}?`,
+                    te ? "చివరి నిమిషంలో రద్దు చేస్తే మీ ప్రొఫైల్‌పై ప్రభావం పడొచ్చు." : cancellationWarning(remaining.find(r => r.id === ids[0]) || ride),
+                    [{text:te ? "వద్దు" : "Keep rides",style:"cancel"}, {text:te ? "రద్దు చేయండి" : "Cancel rides",style:"destructive",
+                      onPress:() => void updateDates(group,ids,driver ? "CANCELLED" : "RIDER_CANCELLED")}])} />;
+          })()}
           <View style={styles.actionRow}>
             <TouchableOpacity accessibilityRole="button" style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.primarySmallPillText}>{t("message")}</Text></TouchableOpacity>
-            {canCall ? <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void callRider(ride)}><Text style={styles.secondaryPillText}>{t("tripCall")}</Text></TouchableOpacity> : null}
+            {canCall ? <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void callRide(ride.id, ride.ownerUserId, language === "te")}><Text style={styles.secondaryPillText}>{t("tripCall")}</Text></TouchableOpacity> : null}
             <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void openRideRoute(ride)}><Text style={styles.secondaryPillText}>{t("tripRoute")}</Text></TouchableOpacity>
             {canCancelPickup(ride) ? (
               <TouchableOpacity accessibilityRole="button" style={styles.declinePill} disabled={Boolean(rideActionBusyId)} onPress={() => confirmRideCancellation(ride, !driver)}>
@@ -943,6 +1005,8 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
               </TouchableOpacity>
             ) : null}
           </View>
+          {!driver && <DriverNoShow ride={ride} busy={Boolean(rideActionBusyId)}
+            report={() => void handleRequestDecision(ride, "RIDER_NO_SHOW")} />}
         </View>
       </View>
     );
@@ -987,7 +1051,8 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
       </View>
       <View style={[styles.carpoolHub, isLight && styles.carpoolHubLight]}>
         {!loading && !upcomingEntries.length ? <Text style={styles.emptyCopy}>{t("noUpcomingTrips")}</Text> : null}
-        {upcomingEntries.map(({ ride, pending, confirmed }) => {
+        {upcomingEntries.map(({ ride, pending: allPending, confirmed }) => {
+          const pending = allPending.filter(r => !r.requestGroup || pendingGroups.get(r.requestGroup)?.[0]?.id === r.id);
           const grouped = isDriverListedRide(ride);
           return (
             <View key={`${ride.activityRole}-${ride.id}`} style={grouped ? styles.rideGroup : undefined}>
@@ -1002,7 +1067,7 @@ export function DashboardScreen({ data, onReserveRide, onRideMessage, onOpenHous
                   <Text style={styles.upcomingDate}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text>
                   <Text style={styles.requestRouteTitle}>{routeLabel(ride)}</Text>
                   <Text style={styles.carpoolMiniMeta}>{ride.seats || 1} {ride.seats === 1 ? "seat" : "seats"} · {ride.contributionPerSeat ? money(ride.contributionPerSeat, ride.currencySymbol || "") : "Direct agreement"}</Text>
-                  {!confirmed.length && !pending.length ? <Text style={styles.carpoolMiniMeta}>{t("noConfirmedRiders")}</Text> : null}
+                  {!confirmed.length && !allPending.length ? <Text style={styles.carpoolMiniMeta}>{t("noConfirmedRiders")}</Text> : null}
                 </>
               ) : null}
               {pending.length > 0 ? <Text style={styles.carpoolGroupLabel}>{t("riderRequests")} · {pending.length}</Text> : null}

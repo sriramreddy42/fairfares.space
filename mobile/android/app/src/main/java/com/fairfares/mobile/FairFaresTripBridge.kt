@@ -49,16 +49,20 @@ internal object TripAlert {
     val open = PendingIntent.getActivity(context, ID,
       Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    val te = stage.any { it.code in 0x0C00..0x0C7F }
+    val detail = if (te) {
+      if (eta) "ఇంకా సుమారు $minutes నిమిషాలు" else "రైడ్ వివరాలకు FairFares తెరవండి"
+    } else if (eta) "Estimated arrival in $minutes min" else "Open FairFares for trip details"
     val builder = Notification.Builder(context, CHANNEL)
       .setSmallIcon(R.drawable.notification_fairfares_road)
       .setContentTitle(stage)
-      .setContentText(if (eta) "Estimated arrival in $minutes min" else "Open FairFares for trip details")
+      .setContentText(detail)
       .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
       .setShowWhen(false).setTimeoutAfter(if (eta) remaining else 30 * 60_000L)
     if (Build.VERSION.SDK_INT >= 36 && manager.canPostPromotedNotifications()) {
       // Android 36.0 lacks the named constant introduced in 36.1.
       builder.extras.putBoolean("android.requestPromotedOngoing", true)
-      builder.setShortCriticalText(if (eta) "${minutes}m" else if (stage.startsWith("Arrived")) "Here" else "Ride")
+      builder.setShortCriticalText(if (te) { if (eta) "$minutes ని." else "రైడ్" } else if (eta) "${minutes}m" else if (stage.startsWith("Arrived")) "Here" else "Ride")
     }
     try {
       manager.notify(ID, builder.build())

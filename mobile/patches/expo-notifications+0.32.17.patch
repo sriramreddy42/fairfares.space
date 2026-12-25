@@ -127,3 +127,30 @@ index 610d303..148fdc7 100644
    private fun applySoundsAndVibrations(content: INotificationContent, builder: NotificationCompat.Builder) {
      val shouldPlaySound = shouldPlaySound()
      val shouldVibrate = shouldVibrate()
+diff --git a/node_modules/expo-notifications/ios/EXNotifications/ServerRegistration/ServerRegistrationModule.swift b/node_modules/expo-notifications/ios/EXNotifications/ServerRegistration/ServerRegistrationModule.swift
+--- a/node_modules/expo-notifications/ios/EXNotifications/ServerRegistration/ServerRegistrationModule.swift
++++ b/node_modules/expo-notifications/ios/EXNotifications/ServerRegistration/ServerRegistrationModule.swift
+@@ -86,7 +86,7 @@
+   // MARK: - Registration information
+
+   private func getRegistrationInfo() throws -> String? {
+-    return try fetchStringWithQuery(registrationGetQuery())
++    return try fetchStringWithQuery(registrationGetQuery(), optionalRegistration: true)
+   }
+
+   private func setRegistrationInfo(registrationInfo: String) throws {
+@@ -132,9 +132,13 @@
+     return query as CFDictionary
+   }
+
+-  private func fetchStringWithQuery(_ query: CFDictionary) throws -> String? {
++  private func fetchStringWithQuery(_ query: CFDictionary, optionalRegistration: Bool = false) throws -> String? {
+     var item: CFTypeRef?
+     let status = SecItemCopyMatching(query, &item)
++    #if targetEnvironment(simulator)
++    // Unsigned simulator builds may lack Keychain access at startup.
++    if optionalRegistration && status == errSecMissingEntitlement { return nil }
++    #endif
+     if status == errSecSuccess {
+       guard let existingItem = item as? Data,
+         let installationId = String.init(data: existingItem, encoding: .utf8) else {

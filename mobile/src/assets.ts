@@ -52,7 +52,7 @@ export const appAssets = {
   carpoolStepChat: require("../assets/carpool-reference/step-chat-transparent.png") as ImageSourcePropType,
   carpoolTrustLeaf: require("../assets/carpool-reference/trust-leaf-icon.png") as ImageSourcePropType,
   carpoolTravelHero: require("../assets/carpool-reference/travel-hero-banner.png") as ImageSourcePropType,
-  carpoolWideHero: require("../assets/carpool-reference/carpool-wide-hero-notch-text.png") as ImageSourcePropType,
+  carpoolWideHero: require("../assets/carpool-reference/carpool-wide-hero.png") as ImageSourcePropType,
   carpoolRideSharingBanner: require("../assets/carpool-reference/ride-sharing-banner.png") as ImageSourcePropType,
   rideEarnLoading: require("../assets/list-your-ride-earn-loading.png") as ImageSourcePropType,
   launchCityscape: require("../assets/launch-cityscape-v2.jpg") as ImageSourcePropType,
