@@ -20207,7 +20207,6 @@ def notify_rider_no_show_prompts() -> None:
             JOIN ride_posts request ON request.id = d.request_ride_post_id
             WHERE d.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED')
               AND COALESCE(d.journey_phase, 'PICKUP') = 'PICKUP'
-              AND d.rider_no_show_prompt_notified_at IS NULL
               AND request.status IN ('ACCEPTED', 'ACTIVE')
             """
         ).fetchall()
@@ -20227,6 +20226,11 @@ def notify_rider_no_show_prompts() -> None:
                         continue
                 except ValueError:
                     pass
+            # A prompt timestamp is the durable idempotency marker. If the
+            # five-minute fallback is not due yet, do not send the prompt a
+            # second time on the next scheduler tick.
+            if prompt_at:
+                continue
             deadline = driver_no_show_deadline(
                 con, row, int(row_value(row, "driver_ride_post_id") or 0),
                 status, "PICKUP",
