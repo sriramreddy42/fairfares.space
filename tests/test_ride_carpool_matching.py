@@ -2606,6 +2606,13 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertIn("Mark yourself arrived", blocked["error"])
         self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_id, "EN_ROUTE")[0], 200)
         self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_id, "ARRIVED")[0], 200)
+        # The rider no-show window begins ten minutes after the driver's
+        # recorded arrival, not merely when the scheduled pickup time passed.
+        with app.db() as con:
+            con.execute(
+                "UPDATE ride_dispatch_notifications SET responded_at = ? WHERE request_ride_post_id = (SELECT id FROM ride_posts WHERE public_id = ?)",
+                ((datetime.now(app.UTC) - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"), request_id),
+            )
         status, response = app.apply_ride_dispatch_action(self.driver_id, request_id, "DRIVER_NO_SHOW")
         self.assertEqual(status, 200, response)
         self.assertEqual(response["ride"]["dispatchStatus"], "NO_SHOW")
