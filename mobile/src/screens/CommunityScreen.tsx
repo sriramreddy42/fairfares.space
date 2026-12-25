@@ -4313,7 +4313,14 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,.72)", "rgba(0,0,0,.20)", "rgba(0,0,0,0)"]} style={styles.activeRideAskMapTopFade} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,.18)", "rgba(0,0,0,.78)"]} style={styles.activeRideAskMapBottomFade} />
           <View pointerEvents="box-none" style={styles.activeRideMapHeader}>
-            {rideNoShowEligible(activeAskRide) ? (
+            {activeAskRideIsDriver && activeRideStatus === "ARRIVED" && !activeRideIsDropoff ? (
+              <TouchableOpacity style={styles.activeRideAskMapStatus} onPress={() => {
+                if (riderNoShowEligible(activeAskRide)) void updateDriverAskTrip("DRIVER_NO_SHOW");
+                else Alert.alert(tr("Not yet", "ఇంకా కాదు"), tr("You can report a rider no-show 10 minutes after marking arrived.", "చేరుకున్నట్లు గుర్తించిన 10 నిమిషాల తర్వాత ప్రయాణికుడు రాలేదని రిపోర్ట్ చేయవచ్చు."));
+              }} accessibilityRole="button" accessibilityLabel={tr("Rider didn’t arrive", "ప్రయాణికుడు రాలేదు")}>
+                <Text style={styles.activeRideAskMapStatusText} numberOfLines={2}>{tr("Rider didn’t arrive", "ప్రయాణికుడు రాలేదు")}</Text>
+              </TouchableOpacity>
+            ) : rideNoShowEligible(activeAskRide) ? (
               <TouchableOpacity style={styles.activeRideAskMapStatus} onPress={() => confirmMissingDriver(activeAskRide)} accessibilityRole="button" accessibilityLabel={tr("Driver didn’t arrive", "డ్రైవర్ రాలేదు")}>
                 <Text style={styles.activeRideAskMapStatusText} numberOfLines={2}>{activeRideMapStatus}</Text>
               </TouchableOpacity>
