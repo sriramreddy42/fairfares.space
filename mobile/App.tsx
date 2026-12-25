@@ -227,8 +227,8 @@ const listingIntentChoices: Array<{ value: ListingIntent; title: string; descrip
 ];
 
 const signupCallingCodes = [
-  { label: "United States / Canada", flag: "🇺🇸", code: "+1" },
   { label: "India", flag: "🇮🇳", code: "+91" },
+  { label: "United States / Canada", flag: "🇺🇸", code: "+1" },
   { label: "United Kingdom", flag: "🇬🇧", code: "+44" },
   { label: "Australia", flag: "🇦🇺", code: "+61" },
   { label: "United Arab Emirates", flag: "🇦🇪", code: "+971" },
@@ -420,7 +420,9 @@ function FairFaresApp() {
   const [signupCompany, setSignupCompany] = useState("");
   const [signupName, setSignupName] = useState("");
   const [signupPhone, setSignupPhone] = useState("");
-  const [signupCallingCode, setSignupCallingCode] = useState("+1");
+  // FairFares is currently India-first. Keep the picker available for users
+  // elsewhere, but make new signup/social-phone forms start with +91.
+  const [signupCallingCode, setSignupCallingCode] = useState("+91");
   const [signupCountryOpen, setSignupCountryOpen] = useState(false);
   const [signupConsentAccepted, setSignupConsentAccepted] = useState(false);
   const [socialConsentOnly, setSocialConsentOnly] = useState(false);

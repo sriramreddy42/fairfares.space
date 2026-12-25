@@ -38408,7 +38408,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     )
                     user_id = con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         except sqlite3.IntegrityError:
-            self.signup_page("An account with that email already exists.")
+            self.signup_page("An account with this email already exists. Please log in instead.")
             return
         attach_referral_rewards_to_user(user_id, email, phone, name)
         if referral_code:
@@ -46420,7 +46420,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         "SELECT * FROM users WHERE id = ?", (int(existing_email_user["id"]),)
                     ).fetchone()
                 if existing_email_user and not int(row_value(existing_email_user, "guest_account") or 0):
-                    self.send_json({"ok": False, "error": "An account with that email already exists."}, 409)
+                    self.send_json({"ok": False, "error": "An account with this email already exists. Please log in instead."}, 409)
                     return
                 stored_phone = phone or submitted_phone
                 phone_owner = find_user_by_login_identifier(con, stored_phone)
@@ -46465,7 +46465,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 user = con.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
                 cleanup_expired_sessions_periodically(con)
         except sqlite3.IntegrityError:
-            self.send_json({"ok": False, "error": "An account with that email already exists."}, 409)
+            self.send_json({"ok": False, "error": "An account with this email already exists. Please log in instead."}, 409)
             return
         token = create_verification(user_id, email)
         link = self.activation_url(token)
