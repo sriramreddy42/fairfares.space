@@ -48976,9 +48976,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         user_id = int(row_value(user, "id") or 0)
         cache_key = ("rides", "activity", user_id)
+        # Run the no-show reconciler before using the short activity cache.
+        # The push worker normally does this every 15 seconds, but Activity
+        # must also repair a stalled/old accepted dispatch when a member opens
+        # the screen, so it cannot remain "Confirmed" forever.
+        notify_rider_no_show_prompts()
         # Reconcile time-sensitive dispatches before using the short activity
-        # cache. Otherwise an ARRIVED card can survive after its pickup grace
-        # window has passed.
+        # cache. Listing expiry never closes an accepted trip.
         with db() as con:
             expired_dispatches = expire_stale_ride_dispatches(con)
         if expired_dispatches:
