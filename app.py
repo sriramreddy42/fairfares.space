@@ -38491,6 +38491,21 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     "/signup",
                 )
                 return
+            # Re-check both identities at activation time. Signup already
+            # checks them, but this closes races and prevents a stale link from
+            # activating an email/phone that another account claimed later.
+            activating_user_id = int(verification["user_id"])
+            activating_user = con.execute("SELECT * FROM users WHERE id = ?", (activating_user_id,)).fetchone()
+            duplicate_email = find_user_by_email(con, row_value(verification, "email"))
+            duplicate_phone = find_user_by_login_identifier(con, row_value(activating_user, "phone")) if activating_user else None
+            if (duplicate_email and int(row_value(duplicate_email, "id") or 0) != activating_user_id) or (duplicate_phone and int(row_value(duplicate_phone, "id") or 0) != activating_user_id):
+                self.activation_message_page(
+                    "Account details already in use",
+                    "This email or phone number is already linked to another FairFares account. Sign in to that account or contact support.",
+                    "Go to Login",
+                    "/login",
+                )
+                return
             con.execute(
                 """
                 UPDATE users
@@ -46441,13 +46456,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 if existing_email_user and not int(row_value(existing_email_user, "guest_account") or 0):
                     pending_seconds = account_verification_retry_after_seconds(con, int(existing_email_user["id"]))
                     if not int(row_value(existing_email_user, "is_verified") or 0) and pending_seconds:
-                        pending_minutes = max(1, int((pending_seconds + 59) // 60))
                         self.send_json(
                             {
                                 "ok": False,
                                 "activationPending": True,
                                 "retryAfterSeconds": pending_seconds,
-                                "error": f"We already sent a verification email. Try again in {pending_minutes} minute{'s' if pending_minutes != 1 else ''}.",
+                                "error": "We already sent a verification email to this address. Open it to activate your account.",
                             },
                             409,
                         )
@@ -46462,6 +46476,18 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         "SELECT * FROM users WHERE id = ?", (int(phone_owner["id"]),)
                     ).fetchone()
                 if phone_owner and (not existing_email_user or int(phone_owner["id"]) != int(existing_email_user["id"])) and not int(row_value(phone_owner, "guest_account") or 0):
+                    pending_seconds = account_verification_retry_after_seconds(con, int(phone_owner["id"]))
+                    if not int(row_value(phone_owner, "is_verified") or 0) and pending_seconds:
+                        self.send_json(
+                            {
+                                "ok": False,
+                                "activationPending": True,
+                                "retryAfterSeconds": pending_seconds,
+                                "error": "This phone number is linked to a pending signup. Verify the email used for that signup.",
+                            },
+                            409,
+                        )
+                        return
                     self.send_json({"ok": False, "error": "An account with that phone number already exists. Log in or recover that account."}, 409)
                     return
                 claimed_guest = None
