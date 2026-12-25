@@ -24802,9 +24802,11 @@ def apply_ride_dispatch_action(
         )
         push_body_parts.append(f"Driver is {distance_label} from pickup.")
     if next_status == "NO_SHOW":
-        # The person reported by the other side must receive an explicit
-        # policy warning.  Do not warn the reporter: they are only recording
-        # that the counterpart did not arrive.
+        # The reported party gets the policy warning, while the person who
+        # submitted the report gets a separate confirmation. Previously only
+        # the reported party was pushed, so the reporter could see the
+        # in-app banner but never receive a notification confirming that the
+        # missed pickup was recorded.
         if action == "RIDER_NO_SHOW":
             push_body_parts.insert(0, "The rider reported that you did not arrive. Repeated missed pickups may affect your profile and could lead to account suspension.")
         else:
@@ -24839,12 +24841,29 @@ def apply_ride_dispatch_action(
     # recent notification still reflects the action they just performed.
     # Cancelling a saved search must not alert an unrequested driver.
     if not request_group and not (rider_action and current_status == "PENDING" and notification["booking_kind"] == "MATCH"):
-        send_mobile_push_for_users(
-            [driver_user_id if rider_action else requester_user_id],
-            push_title,
-            " ".join(push_body_parts).strip() or "Open FairFares to review your carpool activity.",
-            {"type": "CARPOOL_STATUS", "rideId": ride_public_id, "status": next_status, "target": "activity"},
-        )
+        status_payload = {"type": "CARPOOL_STATUS", "rideId": ride_public_id, "status": next_status, "target": "activity"}
+        reported_user_id = driver_user_id if action == "RIDER_NO_SHOW" else requester_user_id
+        reporter_user_id = requester_user_id if action == "RIDER_NO_SHOW" else driver_user_id
+        if next_status == "NO_SHOW":
+            send_mobile_push_for_users(
+                [reporter_user_id],
+                "Missed pickup recorded",
+                "This ride has ended and was moved to Past activity.",
+                status_payload,
+            )
+            send_mobile_push_for_users(
+                [reported_user_id],
+                push_title,
+                " ".join(push_body_parts).strip() or "Open FairFares to review your carpool activity.",
+                status_payload,
+            )
+        else:
+            send_mobile_push_for_users(
+                [driver_user_id if rider_action else requester_user_id],
+                push_title,
+                " ".join(push_body_parts).strip() or "Open FairFares to review your carpool activity.",
+                status_payload,
+            )
     response = mobile_ride_payload(updated or request_row, share_points=rider_action or next_status in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"})
     response["activityRole"] = "DRIVER_NOTIFICATION"
     response["dispatchStatus"] = next_status
