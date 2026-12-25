@@ -9233,6 +9233,10 @@ def init_db() -> None:
         # One-time reminder for a driver to manually confirm arrival; GPS
         # proximity must never mark a rider as arrived automatically.
         ensure_column(con, "ride_dispatch_notifications", "driver_arrival_check_notified_at", "driver_arrival_check_notified_at TEXT")
+        # One-time rider prompt after the pickup grace window opens. This is
+        # separate from the final NO_SHOW event so the rider can still review
+        # the ride and choose whether to report the driver.
+        ensure_column(con, "ride_dispatch_notifications", "rider_no_show_prompt_notified_at", "rider_no_show_prompt_notified_at TEXT")
         ensure_column(con, "ride_dispatch_notifications", "cancellation_reason", "cancellation_reason TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_dispatch_notifications", "cancelled_by_user_id", "cancelled_by_user_id INTEGER")
         ensure_column(con, "ride_dispatch_notifications", "started_at", "started_at TEXT")
@@ -20174,6 +20178,64 @@ def notify_driver_arrival_check(dispatch_id: int, driver_latitude: float, driver
     )
 
 
+def notify_rider_no_show_prompts() -> None:
+    """Prompt riders once when the driver no-show reporting window opens."""
+    due: list[tuple[int, str, str, str]] = []
+    now = datetime.now(FAIRFARES_TZ)
+    with db() as con:
+        rows = con.execute(
+            """
+            SELECT d.id AS dispatch_id, d.status, d.driver_ride_post_id,
+                   request.*,
+                   request.public_id AS request_public_id,
+                   request.user_id AS rider_user_id
+            FROM ride_dispatch_notifications d
+            JOIN ride_posts request ON request.id = d.request_ride_post_id
+            WHERE d.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+              AND COALESCE(d.journey_phase, 'PICKUP') = 'PICKUP'
+              AND d.rider_no_show_prompt_notified_at IS NULL
+              AND request.status IN ('ACCEPTED', 'ACTIVE')
+            """
+        ).fetchall()
+        for row in rows:
+            deadline = driver_no_show_deadline(
+                con, row, int(row_value(row, "driver_ride_post_id") or 0),
+                str(row_value(row, "status") or ""), "PICKUP",
+            )
+            if not deadline or now < deadline:
+                continue
+            claimed = con.execute(
+                """
+                UPDATE ride_dispatch_notifications
+                SET rider_no_show_prompt_notified_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND rider_no_show_prompt_notified_at IS NULL
+                """,
+                (int(row_value(row, "dispatch_id") or 0),),
+            )
+            if claimed.rowcount == 1:
+                due.append((
+                    int(row_value(row, "rider_user_id") or 0),
+                    clean_text_value(row_value(row, "request_public_id"), 40),
+                    clean_text_value(row_value(row, "origin_label"), 90),
+                    clean_text_value(row_value(row, "destination_label"), 90),
+                ))
+    for rider_user_id, ride_id, origin, destination in due:
+        if not rider_user_id or not ride_id:
+            continue
+        route = " → ".join(value for value in (origin, destination) if value)
+        send_mobile_push_for_users(
+            [rider_user_id],
+            "Driver didn’t arrive?",
+            f"Open FairFares to review your ride and report a missed pickup if needed.{(' ' + route) if route else ''}",
+            {
+                "type": "CARPOOL_STATUS",
+                "rideId": ride_id,
+                "status": "NO_SHOW_PROMPT",
+                "target": "activity",
+            },
+        )
+
+
 def accommodation_location_point(query: str, search_metro: str = "", allow_refresh: bool = True) -> dict[str, object]:
     query = normalize_accommodation_place_label(query)
     if not query and search_metro:
@@ -24789,7 +24851,7 @@ def apply_ride_dispatch_action(
         "ARRIVED": "Your ride is here",
         "COMPLETED": "Carpool ride completed",
         "CANCELLED": "Carpool ride cancelled",
-        "NO_SHOW": "Driver did not arrive" if action == "RIDER_NO_SHOW" else "Rider did not arrive",
+        "NO_SHOW": "Driver did not arrive" if action == "RIDER_NO_SHOW" else "You missed this ride",
         "IN_PROGRESS": "Carpool ride started",
     }
     push_body_parts: list[str] = []
@@ -30047,6 +30109,7 @@ def start_mobile_push_scheduler() -> None:
             try:
                 process_mobile_push_outbox(250)
                 check_expo_push_receipts(500)
+                notify_rider_no_show_prompts()
             except Exception as exc:
                 print(f"Mobile push worker failed: {exc}")
             # New messages wake this worker immediately. The timeout remains a
