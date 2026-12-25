@@ -428,6 +428,7 @@ function FairFaresApp() {
   const [socialConsentOnly, setSocialConsentOnly] = useState(false);
   const [socialConsentAccepted, setSocialConsentAccepted] = useState(false);
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [signupRetryAfterSeconds, setSignupRetryAfterSeconds] = useState<number | null>(null);
@@ -3204,6 +3205,10 @@ function FairFaresApp() {
       setAuthMessage("Create a password with at least 8 characters.");
       return;
     }
+    if (password !== confirmPassword) {
+      setAuthMessage("Passwords do not match. Enter the same password in both fields.");
+      return;
+    }
     if (!signupConsentAccepted) {
       setAuthMessage("You must agree to the Terms of Service and Community Guidelines and acknowledge the Privacy Policy.");
       return;
@@ -3220,6 +3225,7 @@ function FairFaresApp() {
       setSignupPhone("");
       setIdentifier(payload.activationRequired ? cleanEmail : "");
       setPassword("");
+      setConfirmPassword("");
       setSignupConsentAccepted(false);
       if (payload.activationRequired) {
         setAuthMode("login");
@@ -4207,6 +4213,17 @@ function FairFaresApp() {
               accessibilityLabel="Password"
               style={[styles.input, styles.authInput]}
             />
+            {authMode === "signup" ? <TextInput
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+              placeholder="Confirm password"
+              placeholderTextColor={theme.colors.muted}
+              secureTextEntry
+              autoComplete="new-password"
+              returnKeyType="done"
+              accessibilityLabel="Confirm password"
+              style={[styles.input, styles.authInput]}
+            /> : null}
             {authMode === "signup" ? <Text style={styles.authHint}>Use 8+ characters. Activate your account from the email we send.</Text> : null}
             {authMode === "signup" ? (
               <View style={styles.signupConsentRow}>
