@@ -24847,7 +24847,7 @@ def apply_ride_dispatch_action(
         if next_status == "NO_SHOW":
             send_mobile_push_for_users(
                 [reporter_user_id],
-                "Missed pickup recorded",
+                "Driver didn't arrive" if action == "RIDER_NO_SHOW" else "Rider didn't arrive",
                 "This ride has ended and was moved to Past activity.",
                 status_payload,
             )

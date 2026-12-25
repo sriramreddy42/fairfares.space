@@ -1628,7 +1628,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       const driverNoShow = ride === driverNoShowRide;
       const noShow = status === "NO_SHOW";
       const rideTitle = noShow
-        ? driverTrip ? "Missed pickup recorded" : "No-show recorded"
+        ? driverTrip ? "Rider didn't arrive" : "Driver didn't arrive"
         : driverNoShow
         ? "Your driver has not arrived"
         : incomingRequest
