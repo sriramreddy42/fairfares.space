@@ -4097,7 +4097,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     try {
       await respondToRideDispatch(ride.id, "RIDER_NO_SHOW", { reason: "Driver did not arrive" });
       setRideActivityRows(rows => rows.filter(row => row.id !== ride.id));
-      Alert.alert(tr("Missed pickup recorded", "రిపోర్ట్ నమోదైంది"), tr("This ride has ended.", "ఈ రైడ్ ముగిసింది."));
+      Alert.alert(tr("Driver didn’t arrive", "డ్రైవర్ రాలేదు"), tr("Your report was recorded. This ride has ended and was moved to Past activity.", "మీ రిపోర్ట్ నమోదైంది. ఈ రైడ్ ముగిసి గత రైడ్స్‌లోకి మార్చబడింది."));
     } catch (error) {
       Alert.alert(tr("Could not report missed pickup", "రిపోర్ట్ చేయలేకపోయాం"), error instanceof Error ? error.message : tr("Please try again.", "మళ్లీ ప్రయత్నించండి."));
     } finally {

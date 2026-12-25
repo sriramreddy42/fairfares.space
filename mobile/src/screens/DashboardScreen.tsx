@@ -679,7 +679,7 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
           ],
         );
       } else if (action === "RIDER_NO_SHOW") {
-        Alert.alert(te ? "రిపోర్ట్ నమోదైంది" : "Missed pickup recorded", te ? "ఈ రైడ్ ముగిసింది. మరో రైడ్ వెతకవచ్చు." : "This ride has been closed. You can find another ride anytime.");
+        Alert.alert(te ? "డ్రైవర్ రాలేదు" : "Driver didn’t arrive", te ? "మీ రిపోర్ట్ నమోదైంది. ఈ రైడ్ ముగిసింది." : "Your report was recorded. This ride has ended and was moved to Past activity.");
       } else if (action === "DRIVER_NO_SHOW") {
         Alert.alert("Missed pickup recorded", "This ride has been closed and the rider has been notified.");
       } else if (action === "CANCELLED" || action === "RIDER_CANCELLED") {
