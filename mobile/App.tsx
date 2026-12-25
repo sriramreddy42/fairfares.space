@@ -430,12 +430,24 @@ function FairFaresApp() {
   const [password, setPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
+  const [signupRetryAfterSeconds, setSignupRetryAfterSeconds] = useState<number | null>(null);
   const [socialContinuation, setSocialContinuation] = useState("");
   const pendingSocialContinuationRef = useRef("");
   const socialModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handledGoogleResponseRef = useRef("");
   const [socialRecoveryEmailHint, setSocialRecoveryEmailHint] = useState("");
   const [showSocialRecoveryEmail, setShowSocialRecoveryEmail] = useState(false);
+
+  useEffect(() => {
+    if (signupRetryAfterSeconds === null) return undefined;
+    if (signupRetryAfterSeconds <= 0) {
+      setSignupRetryAfterSeconds(null);
+      setAuthMessage("You can try again now.");
+      return undefined;
+    }
+    const timer = setTimeout(() => setSignupRetryAfterSeconds((seconds) => seconds === null ? null : Math.max(0, seconds - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [signupRetryAfterSeconds]);
   const [, googleResponse, promptGoogleSignIn] = Google.useIdTokenAuthRequest({
     iosClientId: GOOGLE_IOS_CLIENT_ID,
     androidClientId: GOOGLE_ANDROID_CLIENT_ID,
@@ -3170,6 +3182,7 @@ function FairFaresApp() {
   async function submitSignup() {
     if (authBusy) return;
     setAuthMessage("");
+    setSignupRetryAfterSeconds(null);
     const cleanName = signupName.trim().replace(/\s+/g, " ");
     const cleanEmail = identifier.trim().toLowerCase();
     const nationalPhone = signupPhone.replace(/\D/g, "").replace(/^0+/, "");
@@ -3228,7 +3241,13 @@ function FairFaresApp() {
         runPostLoginTasks(Number(payload.user?.id || 0), chatRecovery);
       }
     } catch (error) {
-      setAuthMessage(error instanceof Error ? error.message : "Signup failed. Please try again.");
+      const payload = (error as Error & { fairFaresPayload?: { activationPending?: boolean; retryAfterSeconds?: number } })?.fairFaresPayload;
+      if (payload?.activationPending && Number(payload.retryAfterSeconds) > 0) {
+        setSignupRetryAfterSeconds(Math.ceil(Number(payload.retryAfterSeconds)));
+        setAuthMessage("");
+      } else {
+        setAuthMessage(error instanceof Error ? error.message : "Signup failed. Please try again.");
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -4205,7 +4224,7 @@ function FairFaresApp() {
                 </Text>
               </View>
             ) : null}
-            {authMessage ? <Text style={styles.authMessage}>{authMessage}</Text> : null}
+            {authMessage || signupRetryAfterSeconds !== null ? <Text style={styles.authMessage}>{signupRetryAfterSeconds !== null ? `We already sent a verification email. Try again in ${Math.max(1, Math.ceil(signupRetryAfterSeconds / 60))} minute${Math.ceil(signupRetryAfterSeconds / 60) === 1 ? "" : "s"}.` : authMessage}</Text> : null}
             <TouchableOpacity
               style={[styles.primaryButton, styles.authPrimaryButton, authBusy && styles.disabledButton]}
               onPress={authMode === "login" ? submitLogin : submitSignup}

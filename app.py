@@ -4821,6 +4821,25 @@ def release_expired_account_signup(con: sqlite3.Connection, user_id: int) -> boo
     return True
 
 
+def account_verification_retry_after_seconds(con: sqlite3.Connection, user_id: int) -> int:
+    """Return the remaining lifetime of an active account-verification link."""
+    verification = con.execute(
+        """SELECT expires_at, created_at FROM email_verifications
+           WHERE user_id = ? AND purpose = 'ACCOUNT' AND used_at IS NULL
+           ORDER BY datetime(created_at) DESC LIMIT 1""",
+        (user_id,),
+    ).fetchone()
+    if not verification:
+        return 0
+    raw_expiry = row_value(verification, "expires_at")
+    try:
+        expiry = datetime.fromisoformat(str(raw_expiry)) if raw_expiry else datetime.fromisoformat(str(verification["created_at"])) + timedelta(minutes=ACCOUNT_VERIFICATION_TTL_MINUTES)
+        remaining = (expiry - datetime.now(UTC).replace(tzinfo=None)).total_seconds()
+    except ValueError:
+        return 0
+    return max(0, int(remaining + 0.999))
+
+
 def send_with_resend(email: str, subject: str, text_body: str, html_body: str) -> str:
     api_key = os.environ.get("RESEND_API_KEY")
     if not api_key:
@@ -46420,6 +46439,19 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         "SELECT * FROM users WHERE id = ?", (int(existing_email_user["id"]),)
                     ).fetchone()
                 if existing_email_user and not int(row_value(existing_email_user, "guest_account") or 0):
+                    pending_seconds = account_verification_retry_after_seconds(con, int(existing_email_user["id"]))
+                    if not int(row_value(existing_email_user, "is_verified") or 0) and pending_seconds:
+                        pending_minutes = max(1, int((pending_seconds + 59) // 60))
+                        self.send_json(
+                            {
+                                "ok": False,
+                                "activationPending": True,
+                                "retryAfterSeconds": pending_seconds,
+                                "error": f"We already sent a verification email. Try again in {pending_minutes} minute{'s' if pending_minutes != 1 else ''}.",
+                            },
+                            409,
+                        )
+                        return
                     self.send_json({"ok": False, "error": "An account with this email already exists. Please log in instead."}, 409)
                     return
                 stored_phone = phone or submitted_phone
