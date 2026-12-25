@@ -92,6 +92,7 @@ SESSION_COOKIE = "fairfares_session"
 TERMS_VERSION = "2026-08-25"
 PRIVACY_VERSION = "2026-08-10"
 COMMUNITY_GUIDELINES_VERSION = "2026-08-10"
+ACCOUNT_VERIFICATION_TTL_MINUTES = 5
 
 
 def consent_values(payload: dict[str, object]) -> tuple[bool, str | None]:
@@ -4765,13 +4766,59 @@ def apply_staff_role_overrides(con: sqlite3.Connection) -> None:
 
 
 def create_verification(user_id: int, email: str, purpose: str = "ACCOUNT") -> str:
-    token = secrets.token_urlsafe(32)
     with db() as con:
+        if purpose == "ACCOUNT":
+            active = con.execute(
+                """SELECT token, email, expires_at, created_at FROM email_verifications
+                   WHERE user_id = ? AND purpose = 'ACCOUNT' AND used_at IS NULL
+                   ORDER BY datetime(created_at) DESC LIMIT 1""",
+                (user_id,),
+            ).fetchone()
+            if active:
+                try:
+                    expiry = datetime.fromisoformat(str(active["expires_at"])) if active["expires_at"] else datetime.fromisoformat(str(active["created_at"])) + timedelta(minutes=ACCOUNT_VERIFICATION_TTL_MINUTES)
+                    still_active = datetime.now(UTC).replace(tzinfo=None) < expiry
+                except ValueError:
+                    still_active = False
+                if still_active and normalize_email(active["email"]) == normalize_email(email):
+                    return str(active["token"])
+                con.execute("UPDATE email_verifications SET used_at = CURRENT_TIMESTAMP WHERE token = ?", (active["token"],))
+            token = secrets.token_urlsafe(32)
+            expires_at = (datetime.now(UTC) + timedelta(minutes=ACCOUNT_VERIFICATION_TTL_MINUTES)).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            token = secrets.token_urlsafe(32)
+            expires_at = None
         con.execute(
-            "INSERT INTO email_verifications (token, user_id, email, purpose) VALUES (?, ?, ?, ?)",
-            (token, user_id, email, purpose),
+            "INSERT INTO email_verifications (token, user_id, email, purpose, expires_at) VALUES (?, ?, ?, ?, ?)",
+            (token, user_id, email, purpose, expires_at),
         )
     return token
+
+
+def release_expired_account_signup(con: sqlite3.Connection, user_id: int) -> bool:
+    """Make an unverified, expired signup reusable without deleting history."""
+    user = con.execute("SELECT is_verified, guest_account FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not user or int(row_value(user, "is_verified") or 0) or int(row_value(user, "guest_account") or 0):
+        return False
+    verification = con.execute(
+        """SELECT expires_at, created_at FROM email_verifications
+           WHERE user_id = ? AND purpose = 'ACCOUNT' AND used_at IS NULL
+           ORDER BY datetime(created_at) DESC LIMIT 1""",
+        (user_id,),
+    ).fetchone()
+    if not verification:
+        return False
+    raw_expiry = row_value(verification, "expires_at")
+    try:
+        expiry = datetime.fromisoformat(str(raw_expiry)) if raw_expiry else datetime.fromisoformat(str(verification["created_at"])) + timedelta(minutes=ACCOUNT_VERIFICATION_TTL_MINUTES)
+        expired = datetime.now(UTC).replace(tzinfo=None) >= expiry
+    except ValueError:
+        expired = True
+    if not expired:
+        return False
+    con.execute("UPDATE email_verifications SET used_at = CURRENT_TIMESTAMP WHERE user_id = ? AND purpose = 'ACCOUNT' AND used_at IS NULL", (user_id,))
+    con.execute("UPDATE users SET guest_account = 1, is_verified = 0 WHERE id = ?", (user_id,))
+    return True
 
 
 def send_with_resend(email: str, subject: str, text_body: str, html_body: str) -> str:
@@ -7322,6 +7369,7 @@ def init_db() -> None:
                 email TEXT NOT NULL,
                 purpose TEXT NOT NULL DEFAULT 'ACCOUNT',
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                expires_at TEXT,
                 used_at TEXT,
                 FOREIGN KEY(user_id) REFERENCES users(id)
             );
@@ -8902,6 +8950,7 @@ def init_db() -> None:
         ensure_column(con, "staff_account_requests", "created_user_id", "created_user_id INTEGER")
         ensure_column(con, "car_service_costs", "receipt_url", "receipt_url TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "email_verifications", "purpose", "purpose TEXT NOT NULL DEFAULT 'ACCOUNT'")
+        ensure_column(con, "email_verifications", "expires_at", "expires_at TEXT")
         ensure_column(con, "driver_licenses", "verification_notes", "verification_notes TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "transactions", "cardholder_name", "cardholder_name TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "transactions", "billing_verification_status", "billing_verification_status TEXT NOT NULL DEFAULT 'NOT_CHECKED'")
@@ -38317,6 +38366,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     self.signup_page(ABUSE_BLOCKED_ERROR)
                     return
                 existing_email_user = find_user_by_email(con, email)
+                if existing_email_user:
+                    release_expired_account_signup(con, int(existing_email_user["id"]))
+                    existing_email_user = con.execute(
+                        "SELECT * FROM users WHERE id = ?", (int(existing_email_user["id"]),)
+                    ).fetchone()
                 if existing_email_user and not int(existing_email_user["guest_account"] or 0):
                     raise sqlite3.IntegrityError
                 guest = existing_email_user if existing_email_user else None
@@ -38362,9 +38416,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         token = create_verification(user_id, email)
         link = self.activation_url(token)
         outbox_file, delivery_status = send_activation_email(email, name, link)
-        message = "We sent an activation link to your email."
+        message = f"We sent an activation link to your email. It expires in {ACCOUNT_VERIFICATION_TTL_MINUTES} minutes, and the account stays inactive until you verify it."
         if not delivery_status.startswith("sent"):
-            message = "Your activation link is ready, but the email provider did not deliver it."
+            message = f"Your signup is pending verification for {ACCOUNT_VERIFICATION_TTL_MINUTES} minutes, but the email provider did not deliver the activation link. Check the address or try again."
         self.activation_pending_page(email, outbox_file, link, message, delivery_status)
 
     def activate_account(self) -> None:
@@ -38387,13 +38441,42 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             if not verification:
                 self.activation_message_page("Activation link invalid", "That activation link is not valid. Try signing in to receive a fresh link.")
                 return
-            if verification["used_at"] and verification["is_verified"]:
-                self.activation_message_page("Account already activated", "Your FairFares account is already active.", "Go to Login", "/login")
+            if verification["used_at"]:
+                if verification["is_verified"]:
+                    self.activation_message_page("Account already activated", "Your FairFares account is already active.", "Go to Login", "/login")
+                else:
+                    self.activation_message_page(
+                        "Activation link no longer valid",
+                        "That activation link was replaced or already used. Request a fresh link or sign up again.",
+                        "Create account",
+                        "/signup",
+                    )
+                return
+            expires_at = row_value(verification, "expires_at")
+            try:
+                expiry = datetime.fromisoformat(str(expires_at)) if expires_at else datetime.fromisoformat(str(verification["created_at"])) + timedelta(minutes=ACCOUNT_VERIFICATION_TTL_MINUTES)
+                expired = datetime.now(UTC).replace(tzinfo=None) >= expiry
+            except ValueError:
+                expired = True
+            if expired:
+                con.execute("UPDATE email_verifications SET used_at = CURRENT_TIMESTAMP WHERE token = ?", (token,))
+                if not int(row_value(verification, "is_verified") or 0):
+                    # Keep the row for audit/history, but release the
+                    # identity so the person can retry with another email
+                    # while reusing the same phone number.
+                    con.execute("UPDATE users SET guest_account = 1, is_verified = 0 WHERE id = ?", (verification["user_id"],))
+                self.activation_message_page(
+                    "Activation link expired",
+                    f"This activation link expired after {ACCOUNT_VERIFICATION_TTL_MINUTES} minutes. Sign up again or request a fresh link.",
+                    "Create account",
+                    "/signup",
+                )
                 return
             con.execute(
                 """
                 UPDATE users
                 SET is_verified = 1,
+                    guest_account = 0,
                     verified_at = COALESCE(verified_at, CURRENT_TIMESTAMP)
                 WHERE id = ?
                 """,
@@ -46331,11 +46414,21 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     self.send_abuse_blocked()
                     return
                 existing_email_user = find_user_by_email(con, email)
+                if existing_email_user:
+                    release_expired_account_signup(con, int(existing_email_user["id"]))
+                    existing_email_user = con.execute(
+                        "SELECT * FROM users WHERE id = ?", (int(existing_email_user["id"]),)
+                    ).fetchone()
                 if existing_email_user and not int(row_value(existing_email_user, "guest_account") or 0):
                     self.send_json({"ok": False, "error": "An account with that email already exists."}, 409)
                     return
                 stored_phone = phone or submitted_phone
                 phone_owner = find_user_by_login_identifier(con, stored_phone)
+                if phone_owner:
+                    release_expired_account_signup(con, int(phone_owner["id"]))
+                    phone_owner = con.execute(
+                        "SELECT * FROM users WHERE id = ?", (int(phone_owner["id"]),)
+                    ).fetchone()
                 if phone_owner and (not existing_email_user or int(phone_owner["id"]) != int(existing_email_user["id"])) and not int(row_value(phone_owner, "guest_account") or 0):
                     self.send_json({"ok": False, "error": "An account with that phone number already exists. Log in or recover that account."}, 409)
                     return
@@ -46385,9 +46478,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 "token": "",
                 "user": mobile_user_payload(user),
                 "message": (
-                    "Account created. We sent an activation link to your email."
+                    f"Verify your email within {ACCOUNT_VERIFICATION_TTL_MINUTES} minutes. We sent an activation link; the account remains inactive until you use it."
                     if delivered
-                    else "Account created, but the activation email could not be delivered. Check the address or contact FairFares support."
+                    else f"Your signup is pending email verification for {ACCOUNT_VERIFICATION_TTL_MINUTES} minutes, but the activation email could not be delivered. Check the address or try again."
                 ),
             },
             201,
