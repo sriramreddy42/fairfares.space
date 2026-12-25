@@ -14824,6 +14824,16 @@ def driver_trust_summary(user_id: int) -> dict[str, object]:
                 """,
                 (user_id,),
             ).fetchall()
+            driver_cancellations = con.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM ride_dispatch_notifications
+                WHERE driver_user_id = ?
+                  AND status = 'CANCELLED'
+                  AND cancelled_by_user_id = ?
+                """,
+                (user_id, user_id),
+            ).fetchone()
             missed_pickups = con.execute(
                 """
                 SELECT COUNT(*) AS count
@@ -14850,7 +14860,9 @@ def driver_trust_summary(user_id: int) -> dict[str, object]:
         return empty
     counts = {str(row_value(row, "status") or "").upper(): int(row_value(row, "count") or 0) for row in status_rows}
     completed = counts.get("COMPLETED", 0)
-    cancelled = counts.get("CANCELLED", 0)
+    # A rider cancelling their own request also closes the dispatch row, but
+    # that must never count against the driver.
+    cancelled = int(row_value(driver_cancellations, "count") or 0)
     missed = int(row_value(missed_pickups, "count") or 0)
     started = completed + cancelled + missed
     labels: list[str] = []
