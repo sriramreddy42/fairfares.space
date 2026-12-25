@@ -4200,6 +4200,15 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       }
       if (action === "DRIVER_NO_SHOW") await stopActiveRideLocationSharing(updated.id);
       setRideActivityRows((current) => current.map((ride) => ride.id === activeAskRide.id ? { ...ride, ...updated } : ride));
+      if (action === "DRIVER_NO_SHOW") {
+        // The server promotes the next accepted stop atomically with this
+        // no-show. Refresh immediately so the driver sees the next pickup
+        // exactly as they do after a valid PIN handoff, without waiting for
+        // the background activity poll.
+        const refreshedRides = await getRideActivity({ force: true });
+        setRideActivityRows(refreshedRides);
+        return refreshedRides;
+      }
       if (action === "EN_ROUTE" && options?.openRouteMap) {
         setTimeout(openActiveRideMap, 150);
       }
