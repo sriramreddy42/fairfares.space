@@ -168,14 +168,16 @@ function pickupDropCopy(ride: RidePost) {
 }
 
 function statusCopy(ride: RidePost) {
-  if ((ride.dispatchStatus || ride.status) === "COMPLETED") return "Completed";
-  if (ride.isExpired) return "Expired";
   const dispatch = (ride.dispatchStatus || "").toUpperCase();
   const status = (dispatch || ride.status || "ACTIVE").toUpperCase();
+  // A resolved dispatch must keep its outcome label even when the original
+  // pickup timestamp also makes the underlying ride post look expired.
+  if (status === "NO_SHOW") return ride.activityRole === "DRIVER_NOTIFICATION" ? "You missed this ride" : "Driver didn’t arrive";
+  if (status === "COMPLETED") return "Completed";
+  if (ride.isExpired) return "Expired";
   if (status === "RIDER_CANCELLED") return "Rider cancelled";
   if (status === "RIDER_NO_SHOW") return "Rider did not arrive";
   if (status === "DRIVER_NO_SHOW") return "Driver did not arrive";
-  if (status === "NO_SHOW") return "No-show recorded";
   if (ride.activityRole === "MINE" && ride.stopsBefore != null && ["IN_PROGRESS", "EN_ROUTE", "ACCEPTED"].includes(status)
       && (ride.stopsBefore > 0 || ride.dispatchPhase === "DROPOFF")) return progressLabel(ride.stopsBefore, status === "ACCEPTED" && !ride.mixedStops);
   if (status === "ACCEPTED") return `${etaFromDistance(ride.pickupDistanceMiles)} · Accepted`;
