@@ -8,7 +8,7 @@ import { suppressStoreReview, useStoreReview } from "../utils/storeReview";
 import { RiderFeedback } from "../components/RiderFeedback";
 import { canReviewTrip, completedAt } from "../utils/completedRide";
 import { TripSafety } from "../components/TripSafety";
-import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
+import { canCancelPickup, cancellationWarning, riderNoShowEligible } from "../utils/rideCancellation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Location from "expo-location";
 import { ActivityIndicator, AppState, Alert, Linking, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
@@ -1008,7 +1008,13 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
             <TouchableOpacity accessibilityRole="button" style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.primarySmallPillText}>{t("message")}</Text></TouchableOpacity>
             {canCall ? <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void callRide(ride.id, ride.ownerUserId, language === "te")}><Text style={styles.secondaryPillText}>{t("tripCall")}</Text></TouchableOpacity> : null}
             <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void openRideRoute(ride)}><Text style={styles.secondaryPillText}>{t("tripRoute")}</Text></TouchableOpacity>
-            {canCancelPickup(ride) ? (
+            {driver && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? (
+              <TouchableOpacity accessibilityRole="button" style={styles.declinePill} disabled={Boolean(rideActionBusyId)} onPress={() => {
+                if (riderNoShowEligible(ride)) void handleRequestDecision(ride, "DRIVER_NO_SHOW");
+                else Alert.alert("Not yet", "You can report a rider no-show 10 minutes after marking arrived.");
+              }}><Text style={styles.requestActionText}>Rider didn’t arrive</Text></TouchableOpacity>
+            ) : null}
+            {canCancelPickup(ride) && !(driver && status === "ARRIVED" && ride.dispatchPhase === "PICKUP") ? (
               <TouchableOpacity accessibilityRole="button" style={styles.declinePill} disabled={Boolean(rideActionBusyId)} onPress={() => confirmRideCancellation(ride, !driver)}>
                 <Text style={styles.requestActionText}>Cancel ride</Text>
               </TouchableOpacity>

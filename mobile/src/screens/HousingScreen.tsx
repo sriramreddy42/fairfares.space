@@ -3077,9 +3077,11 @@ export function HousingScreen({
                         {isIncoming && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? (
                           <>
                             {pickupPinRide?.id === ride.id ? renderPickupPinForm() : null}
-                            {riderNoShowEligible(ride) ? <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => updateRideDispatch(ride, "DRIVER_NO_SHOW", { reason: "Rider did not arrive" })} disabled={rideActivityBusy}>
+                            <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => riderNoShowEligible(ride)
+                              ? updateRideDispatch(ride, "DRIVER_NO_SHOW", { reason: "Rider did not arrive" })
+                              : Alert.alert("Not yet", "You can report a rider no-show 10 minutes after marking arrived.")} disabled={rideActivityBusy}>
                               <Text style={styles.rideOwnerActionText}>Rider did not arrive</Text>
-                            </TouchableOpacity> : null}
+                            </TouchableOpacity>
                           </>
                         ) : null}
                         {isRiderTrip && canReviewTrip(ride, Number(data?.user?.id)) && !ride.myRating ? (
@@ -3087,7 +3089,7 @@ export function HousingScreen({
                             <Text style={styles.rideOwnerActionText}>★ Rate your ride</Text>
                           </TouchableOpacity>
                         ) : null}
-                        {(isIncoming || isRiderTrip) && canCancelPickup(ride) ? (
+                        {(isIncoming || isRiderTrip) && canCancelPickup(ride) && !(isIncoming && status === "ARRIVED" && ride.dispatchPhase === "PICKUP") ? (
                           <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => askToCancelRide(ride, isRiderTrip)} disabled={rideActivityBusy}>
                             <Text style={styles.rideOwnerActionText}>Cancel ride</Text>
                           </TouchableOpacity>
