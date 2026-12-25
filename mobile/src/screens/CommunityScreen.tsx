@@ -1628,7 +1628,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       const driverNoShow = ride === driverNoShowRide;
       const noShow = status === "NO_SHOW";
       const rideTitle = noShow
-        ? driverTrip ? "Missed pickup recorded" : "Driver no-show recorded"
+        ? driverTrip ? "Missed pickup recorded" : "No-show recorded"
         : driverNoShow
         ? "Your driver has not arrived"
         : incomingRequest
@@ -1654,7 +1654,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         body: noShow
           ? driverTrip
             ? "You did not arrive for this ride. Repeated missed pickups may affect your profile and could lead to account suspension."
-            : "The driver did not arrive. This ride has been closed and recorded in Past activity."
+            : "This ride was closed after a missed-pickup report and recorded in Past activity."
           : `${ride.origin || "Pickup"} → ${ride.destination || "Destination"}`,
         actionLabel: noShow ? "Open Activity" : driverNoShow ? "Report no-show" : incomingRequest ? "Review request" : driverTrip ? "Manage ride" : "Review ride",
         action: incomingRequest ? "ride-request" : "ride",
