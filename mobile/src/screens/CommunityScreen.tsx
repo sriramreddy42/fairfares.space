@@ -4177,6 +4177,21 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     if (!activeAskRide || !activeAskRideIsDriver) return false;
     setDriverTripActionBusy(true);
     try {
+      if (action === "DRIVER_NO_SHOW") {
+        // The arrival push can reach the driver before the Activity refresh
+        // does. Re-read the dispatch so this action is never sent with an
+        // older ACCEPTED/EN_ROUTE snapshot.
+        const refreshed = await getRideActivity({ force: true });
+        const latest = refreshed.find((ride) => ride.id === activeAskRide.id);
+        if (latest) {
+          setRideActivityRows(refreshed);
+          const latestStatus = String(latest.dispatchStatus || latest.status || "").toUpperCase();
+          if (latestStatus !== "ARRIVED") {
+            Alert.alert(tr("Arrival not recorded yet", "చేరుకున్నట్లు ఇంకా నమోదు కాలేదు"), tr("Wait until the rider sees your arrival, then try again.", "ప్రయాణికుడికి మీ చేరుకున్న సమాచారం కనిపించిన తర్వాత మళ్లీ ప్రయత్నించండి."));
+            return false;
+          }
+        }
+      }
       const updated = await respondToRideDispatch(activeAskRide.id, action, pickupPin ? { pickupPin } : {});
       if (action === "EN_ROUTE") {
         // Do not block the status transition on iOS/Android GPS startup.
