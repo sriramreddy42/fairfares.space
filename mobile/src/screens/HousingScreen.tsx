@@ -6,7 +6,7 @@ import { createRideSelections } from "../utils/rideSelection";
 import { suppressStoreReview } from "../utils/storeReview";
 import { pickupLabels, resolvePickupPosition, usablePickupFix, withinPickupDeadline } from "../utils/ridePickup";
 import { listingError, type ListingStep } from "../utils/rideListing";
-import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
+import { canCancelPickup, cancellationWarning, riderNoShowEligible, rideNoShowEligible } from "../utils/rideCancellation";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import "react-native-get-random-values";
 import * as Location from "expo-location";
@@ -3058,7 +3058,7 @@ export function HousingScreen({
                             </TouchableOpacity>
                           </>
                         ) : null}
-                        {isRiderTrip && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(status) && ride.canReportDriverNoShow === true ? (
+                        {isRiderTrip && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(status) && rideNoShowEligible(ride) ? (
                           <TouchableOpacity
                             style={styles.rideOwnerDeclineButton}
                             onPress={() => Alert.alert(
@@ -3077,9 +3077,9 @@ export function HousingScreen({
                         {isIncoming && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? (
                           <>
                             {pickupPinRide?.id === ride.id ? renderPickupPinForm() : null}
-                            <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => updateRideDispatch(ride, "DRIVER_NO_SHOW", { reason: "Rider did not arrive" })} disabled={rideActivityBusy}>
+                            {riderNoShowEligible(ride) ? <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => updateRideDispatch(ride, "DRIVER_NO_SHOW", { reason: "Rider did not arrive" })} disabled={rideActivityBusy}>
                               <Text style={styles.rideOwnerActionText}>Rider did not arrive</Text>
-                            </TouchableOpacity>
+                            </TouchableOpacity> : null}
                           </>
                         ) : null}
                         {isRiderTrip && canReviewTrip(ride, Number(data?.user?.id)) && !ride.myRating ? (

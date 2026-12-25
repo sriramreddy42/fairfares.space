@@ -2,13 +2,16 @@ import React, { useEffect, useState } from "react";
 import { Alert, AppState, Text, TouchableOpacity } from "react-native";
 import { useLanguage } from "../i18n";
 import type { RidePost } from "../types";
+import { rideNoShowEligible, ridePickupTimestamp } from "../utils/rideCancellation";
 
 export function DriverNoShow({ ride, busy, report }: {
   ride: RidePost; busy: boolean; report: () => void;
 }) {
   const { language } = useLanguage();
   const te = language === "te";
-  const deadline = Date.parse(ride.driverNoShowAt || "");
+  const serverDeadline = Date.parse(ride.driverNoShowAt || "");
+  const pickup = ridePickupTimestamp(ride);
+  const deadline = Number.isFinite(serverDeadline) ? serverDeadline : Number.isFinite(pickup) ? pickup + 10 * 60 * 1000 : NaN;
   const [, refresh] = useState(0);
   useEffect(() => {
     if (!Number.isFinite(deadline) || Date.now() >= deadline) return;
@@ -26,7 +29,7 @@ export function DriverNoShow({ ride, busy, report }: {
 
   if (ride.activityRole !== "MINE" || ride.role !== "RIDER" || ride.dispatchPhase !== "PICKUP"
       || !["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(ride.dispatchStatus || "")
-      || (!ride.canReportDriverNoShow && !(deadline <= Date.now()))) return null;
+      || !rideNoShowEligible(ride)) return null;
 
   return (
     <TouchableOpacity accessibilityRole="button" disabled={busy}

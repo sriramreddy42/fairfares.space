@@ -6,7 +6,7 @@ import { recordStoreActivity, useStoreReview } from "../utils/storeReview";
 import { plannedTripMap, riderMapRoute, riderStartNotice } from "../utils/riderMap";
 import { RiderFeedback } from "../components/RiderFeedback";
 import { TripSafety } from "../components/TripSafety";
-import { canCancelPickup, cancellationWarning } from "../utils/rideCancellation";
+import { canCancelPickup, cancellationWarning, rideHasPassedPickup, rideNoShowEligible, riderNoShowEligible } from "../utils/rideCancellation";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Contacts from "expo-contacts";
@@ -114,7 +114,9 @@ function ArrivalContactIcon({ type }: { type: "call" | "message" }) {
 
 function isCurrentCommunityRide(ride: RidePost) {
   const status = String(ride.dispatchStatus || ride.status || "").toUpperCase();
-  if (ride.tripCompleted || ["COMPLETED", "CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "EXPIRED", "DECLINED"].includes(status)) return false;
+  const keepForNoShow = rideNoShowEligible(ride);
+  if (ride.tripCompleted || ["COMPLETED", "CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "DECLINED"].includes(status)) return false;
+  if (status === "EXPIRED" && !keepForNoShow) return false;
   // Pickup expiry also applies to long journeys. Keep live trip controls
   // available once a driver has actually started the trip.
   if (["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status)) return true;
@@ -1595,8 +1597,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         // Surface the no-show decision as soon as the server-side pickup
         // deadline opens. This keeps it visible even when the rider is on Ask
         // rather than Activity, without allowing an early report.
-        const driverNoShowRide = rides.find((item) => item.activityRole === "MINE"
-          && item.role === "RIDER" && item.canReportDriverNoShow === true);
+        const driverNoShowRide = rides.find((item) => rideNoShowEligible(item));
         const ride = driverNoShowRide || pendingDriverRequest || rides.find((item) => ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(item.dispatchStatus || item.status || "").toUpperCase()));
         if (!ride) {
         // Keep the cached notice while the screen remounts, but remove it
@@ -1649,8 +1650,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       const status = String(ride.dispatchStatus || ride.status || "").toUpperCase();
       // An expired dispatch is history, even if a stale status field still
       // says EN_ROUTE/ARRIVED. Never surface its map or trip controls.
-      if (ride.isExpired || ["EXPIRED", "CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "DECLINED", "COMPLETED"].includes(status)) return false;
+      if ((ride.isExpired && !rideNoShowEligible(ride)) || ["CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "DECLINED", "COMPLETED"].includes(status)) return false;
+      if (status === "EXPIRED" && !rideNoShowEligible(ride)) return false;
       if (["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status)) return true;
+      if (rideNoShowEligible(ride)) return true;
       // A future accepted booking is a scheduled trip, not an active journey.
       // Keep it in the compact ride summary until its calendar day, then make
       // the operational map available for the driver/rider.
@@ -3931,8 +3934,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     (riderRoute.kind === "start" && activeRidePickup && rideMapDistanceMiles(riderRoute.origin, activeRidePickup) < 0.05));
   const mapStart = showPlannedRoute ? plannedMap?.origin : routeOrigin ?? plannedMap?.origin ?? activeRideMapDestination;
   const mapEnd = showPlannedRoute ? plannedMap?.destination : activeRideMapDestination ?? plannedMap?.destination ?? mapStart;
-  const activeRideCanRenderMap = Boolean(activeAskRide && !activeAskRide.isExpired
-    && !["EXPIRED", "CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "DECLINED", "COMPLETED"].includes(activeRideStatus)
+  const activeRideCanRenderMap = Boolean(activeAskRide
+    && (!activeAskRide.isExpired || rideNoShowEligible(activeAskRide))
+    && (!["EXPIRED", "CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "DECLINED", "COMPLETED"].includes(activeRideStatus)
+      || rideNoShowEligible(activeAskRide))
     && mapStart && mapEnd);
   const activeRidePickupWaypoints = useMemo(() => {
     if (!activeAskRideIsDriver) return [];
@@ -3953,10 +3958,12 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   const waitTime = waitingForPickup && waitingEta && waitingEta.id === activeAskRide?.id && waitingEta.expires > Date.now()
     ? tr(`${waitingEta.minutes} min`, `${waitingEta.minutes} నిమి.`) : "";
   const awaitingStart = riderStartNotice(activeRideStatus, activeAskRideIsDriver, activeRidePhase, activeAskRide?.stopsBefore);
-  const startHint = awaitingStart
+  const startHint = awaitingStart && !(activeAskRide && rideNoShowEligible(activeAskRide))
     ? tr("We’ll notify you when your driver is on the way.", "డ్రైవర్ బయలుదేరగానే మీకు తెలియజేస్తాం.")
     : "";
-  const activeRideStatusText = awaitingStart
+  const activeRideStatusText = activeAskRide && rideNoShowEligible(activeAskRide)
+    ? tr("Driver didn’t arrive", "డ్రైవర్ రాలేదు")
+    : awaitingStart
     ? tr("Your driver hasn’t started yet", "డ్రైవర్ ఇంకా బయలుదేరలేదు")
     : waitingForPickup ? [progress, waitTime].filter(Boolean).join(" · ")
     : activeRideStatus === "ARRIVED"
@@ -4129,7 +4136,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   };
 
   const updateDriverAskTrip = async (
-    action: "EN_ROUTE" | "ARRIVED" | "START_RIDE" | "COMPLETED",
+    action: "EN_ROUTE" | "ARRIVED" | "START_RIDE" | "COMPLETED" | "DRIVER_NO_SHOW",
     pickupPin = "",
     options?: { openRouteMap?: boolean },
   ) => {
@@ -4142,6 +4149,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         // Riders are informed right away; sharing continues to initialize.
         void beginActiveRideLocationSharing(updated.id).catch(() => Alert.alert("Location sharing paused", "Check your location permissions."));
       }
+      if (action === "DRIVER_NO_SHOW") await stopActiveRideLocationSharing(updated.id);
       setRideActivityRows((current) => current.map((ride) => ride.id === activeAskRide.id ? { ...ride, ...updated } : ride));
       if (action === "EN_ROUTE" && options?.openRouteMap) {
         setTimeout(openActiveRideMap, 150);
@@ -4288,7 +4296,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
                 ? tr(`Pickup · ${shortRideLocation(stopName)}`, `పికప్ · ${shortRideLocation(stopName)}`) : activeRideRouteLabel)}</Text>
             </View>
           </View>
-        </TouchableOpacity></View> : <TouchableOpacity style={styles.activeRideSummary} onPress={openActiveRideMap} accessibilityRole="button" accessibilityLabel={tr("Open pickup directions", "పికప్‌కు దారి చూడండి")}>
+        </TouchableOpacity></View> : <View style={styles.activeRideSummary}>
           <View style={styles.activeRideSummaryCopy}>
             <Text style={styles.activeRideSummaryTitle}>{activeRideStatusText}</Text>
             {startHint ? <Text style={styles.activeRideSummaryText}>{startHint}</Text> : null}
@@ -4297,8 +4305,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
             {!activeAskRideIsDriver && activeRideStatus === "ARRIVED" && !activeRideIsDropoff && activeAskRide.pickupPin
               ? <Text style={styles.activeRideSummaryTitle}>Pickup PIN · {activeAskRide.pickupPin}</Text> : null}
           </View>
-          <Text style={styles.activeRideSummaryAction}>{activeRideIsDropoff ? tr("Open destination ↗", "గమ్యం తెరవండి ↗") : tr("Open pickup ↗", "పికప్ తెరవండి ↗")}</Text>
-        </TouchableOpacity>}
+          {activeRideStatus !== "EXPIRED" && !activeAskRide.isExpired && !rideHasPassedPickup(activeAskRide)
+            ? <TouchableOpacity onPress={openActiveRideMap} accessibilityRole="button" accessibilityLabel={tr("Open pickup directions", "పికప్‌కు దారి చూడండి")}><Text style={styles.activeRideSummaryAction}>{activeRideIsDropoff ? tr("Open destination ↗", "గమ్యం తెరవండి ↗") : tr("Open pickup ↗", "పికప్ తెరవండి ↗")}</Text></TouchableOpacity>
+            : null}
+        </View>}
         {!(activeAskRideIsDriver && activeRideJourneyStops.length) ? <View style={styles.activeRideAskActions}>
           {activeAskRideIsDriver && activeRideStatus === "ACCEPTED" ? <TouchableOpacity style={styles.activeRideAskAction} onPress={confirmStartPickup} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideAskActionText}>{driverTripActionBusy ? tr("Starting…", "ప్రారంభమవుతోంది…") : tr("Start to pickup", "పికప్‌కు బయలుదేరండి")}</Text></TouchableOpacity> : null}
           {activeAskRideIsDriver && activeRideStatus === "EN_ROUTE" ? <TouchableOpacity style={styles.activeRideAskAction} onPress={() => void updateDriverAskTrip("ARRIVED")} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideAskActionText}>{driverTripActionBusy ? tr("Updating…", "మారుస్తున్నాం…") : tr("I've arrived", "చేరుకున్నాను")}</Text></TouchableOpacity> : null}
@@ -4312,6 +4322,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
               void startArrivalHandoff();
             }
           }} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideAskActionText}>{driverTripActionBusy ? tr("Updating…", "మారుస్తున్నాం…") : activeRideIsDropoff ? tr("Complete drop-off", "ప్రయాణం ముగించండి") : startFromArrivalLabel}</Text></TouchableOpacity> : null}
+          {activeAskRideIsDriver && riderNoShowEligible(activeAskRide) ? <TouchableOpacity style={[styles.activeRideAskAction, styles.activeRideAskCancelAction]} onPress={() => void updateDriverAskTrip("DRIVER_NO_SHOW")} disabled={driverTripActionBusy} accessibilityRole="button"><Text style={styles.activeRideAskCancelText}>{tr("Rider didn’t arrive", "ప్రయాణికుడు రాలేదు")}</Text></TouchableOpacity> : null}
           {canCallRide(activeAskRide) && <>
             <TouchableOpacity style={styles.activeRideAskAction} accessibilityRole="button"
               onPress={() => void callRide(activeAskRide.id, activeAskRide.ownerUserId, language === "te")}>

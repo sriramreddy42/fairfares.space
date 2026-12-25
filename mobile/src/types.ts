@@ -406,6 +406,8 @@ export type RidePost = {
   pickupTime: string;
   canReportDriverNoShow?: boolean;
   driverNoShowAt?: string;
+  canReportRiderNoShow?: boolean;
+  riderNoShowAt?: string;
   startDate: string;
   endDate: string;
   daysOfWeek: string[];

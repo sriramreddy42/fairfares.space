@@ -2481,7 +2481,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertIsNotNone(pickup)
             def deadline(status, phase="PICKUP"):
                 return app.driver_no_show_deadline(con, request, offer["id"], status, phase)
-            self.assertEqual(deadline("ACCEPTED"), pickup)
+            self.assertEqual(deadline("ACCEPTED"), pickup + timedelta(minutes=10))
             for status in ("EN_ROUTE", "ARRIVED"):
                 self.assertEqual(deadline(status), pickup + timedelta(minutes=10))
                 self.assertIsNone(deadline(status, "DROPOFF"))
@@ -2513,7 +2513,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertEqual(code, 200, result)
             return next(item for item in result["rides"] if item["id"] == rid)
 
-        self.assertTrue(activity()["canReportDriverNoShow"])
+        self.assertFalse(activity()["canReportDriverNoShow"])
         code, result = self.request_json(server, "POST", "/api/mobile/rides/dispatch", "pickup-driver", {"rideId": rid, "action": "EN_ROUTE"})
         self.assertEqual(code, 200, result)
         item = activity()
@@ -2530,8 +2530,8 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(code, 200, result)
 
     @patch.object(app, "send_mobile_push_for_users")
-    def test_rider_can_report_unstarted_driver_at_pickup(self, _mock_push):
-        pickup = datetime.now(app.FAIRFARES_TZ)
+    def test_rider_can_report_unstarted_driver_after_ten_minute_grace(self, _mock_push):
+        pickup = datetime.now(app.FAIRFARES_TZ) - timedelta(minutes=10)
         pickup_date = pickup.date().isoformat()
         pickup_time = pickup.strftime("%I:%M %p").lstrip("0")
         with app.db() as con:

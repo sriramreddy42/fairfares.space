@@ -1,10 +1,45 @@
 import type { RidePost } from "../types";
 
+export function ridePickupTimestamp(ride: RidePost) {
+  const explicit = Date.parse(ride.pickupAt || "");
+  if (Number.isFinite(explicit)) return explicit;
+  if (!ride.pickupDate) return NaN;
+  const time = (ride.pickupTime || "00:00").trim();
+  const iso = Date.parse(`${ride.pickupDate}T${time}`);
+  if (Number.isFinite(iso)) return iso;
+  const readable = Date.parse(`${ride.pickupDate} ${time}`);
+  return Number.isFinite(readable) ? readable : NaN;
+}
+
+export function rideHasPassedPickup(ride: RidePost, now = Date.now()) {
+  const pickup = ridePickupTimestamp(ride);
+  return Number.isFinite(pickup) && pickup <= now;
+}
+
+export function rideNoShowEligible(ride: RidePost, now = Date.now()) {
+  const status = (ride.dispatchStatus || ride.status || "").toUpperCase();
+  if (ride.activityRole !== "MINE" || ride.role !== "RIDER" || (ride.dispatchPhase || "PICKUP").toUpperCase() !== "PICKUP") return false;
+  if (!(status === "ACCEPTED" || status === "EN_ROUTE" || status === "ARRIVED" || status === "EXPIRED")) return false;
+  const serverDeadline = Date.parse(ride.driverNoShowAt || "");
+  if (ride.canReportDriverNoShow === true) return true;
+  if (Number.isFinite(serverDeadline)) return serverDeadline <= now;
+  const pickup = ridePickupTimestamp(ride);
+  return Number.isFinite(pickup) && pickup + 10 * 60 * 1000 <= now;
+}
+
+export function riderNoShowEligible(ride: RidePost, now = Date.now()) {
+  const status = (ride.dispatchStatus || ride.status || "").toUpperCase();
+  if (ride.activityRole !== "DRIVER_NOTIFICATION" || (ride.dispatchPhase || "PICKUP").toUpperCase() !== "PICKUP" || status !== "ARRIVED") return false;
+  if (ride.canReportRiderNoShow === true) return true;
+  const deadline = Date.parse(ride.riderNoShowAt || "");
+  return Number.isFinite(deadline) && deadline <= now;
+}
+
 export function canCancelPickup(ride: RidePost) {
   const status = (ride.dispatchStatus || ride.status || "").toUpperCase();
   return !ride.tripCompleted && (ride.dispatchPhase || "PICKUP").toUpperCase() === "PICKUP"
     && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(status)
-    && !(ride.isExpired && status === "ACCEPTED");
+    && !(status === "ACCEPTED" && (ride.isExpired || rideHasPassedPickup(ride)));
 }
 
 export function cancellationWarning(ride: RidePost, now = Date.now()) {

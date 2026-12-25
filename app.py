@@ -23274,19 +23274,35 @@ def ride_post_expired(
 
 
 def driver_no_show_deadline(con, request_row, offer_id, status, phase):
-    """Use this rider's scheduled time, even when another stop is first."""
+    """Allow a rider to report a missing driver ten minutes after pickup.
+
+    Keep the same grace period whether the driver has started sharing or is
+    still marked ACCEPTED.  The rider needs a fair chance to wait at pickup;
+    the UI can keep the map visible during this window and expose the report
+    action only after the deadline.
+    """
     if phase != "PICKUP" or status not in ("ACCEPTED", "EN_ROUTE", "ARRIVED"):
         return None
     pickup = ride_post_pickup_at(request_row)
     if pickup is None:
         return None
-    started = status in ("EN_ROUTE", "ARRIVED") or (offer_id and con.execute(
-        """SELECT 1 FROM ride_dispatch_notifications WHERE driver_ride_post_id = ?
-           AND (status IN ('EN_ROUTE','ARRIVED','IN_PROGRESS')
-                OR (status='COMPLETED' AND started_at IS NOT NULL)) LIMIT 1""",
-        (offer_id,),
-    ).fetchone())
-    return pickup + timedelta(minutes=10 if started else 0)
+    return pickup + timedelta(minutes=10)
+
+
+def rider_no_show_deadline(notification, status, phase):
+    """Give the driver ten minutes at pickup before a rider no-show report."""
+    if phase != "PICKUP" or status != "ARRIVED":
+        return None
+    raw = row_value(notification, "responded_at")
+    if not raw:
+        return None
+    try:
+        arrived = datetime.fromisoformat(str(raw).replace("Z", "+00:00").replace(" ", "T"))
+    except ValueError:
+        return None
+    if arrived.tzinfo is None:
+        arrived = arrived.replace(tzinfo=UTC)
+    return arrived + timedelta(minutes=10)
 
 
 def ride_effective_status(row: sqlite3.Row | dict[str, object]) -> str:
@@ -24500,6 +24516,7 @@ def apply_ride_dispatch_action(
                 return 409, {"ok": False, "error": "This date has changed."}
         # The pickup deadline cannot end an onboard passenger's journey.
         if (current_phase == "PICKUP" and current_status != "IN_PROGRESS" and ride_post_expired(request_row)
+                and action not in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW"}
                 and not continuing_pickup(con, notification["driver_ride_post_id"], current_status)):
             return 409, {"ok": False, "error": "This ride date has passed."}
         if current_phase != "PICKUP" and action in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW", "START_RIDE"}:
@@ -24510,8 +24527,12 @@ def apply_ride_dispatch_action(
                 return 409, {"ok": False, "error": "This ride has no scheduled pickup awaiting the driver."}
             if datetime.now(deadline.tzinfo) < deadline:
                 return 409, {"ok": False, "error": "You can report a driver no-show at the scheduled pickup time if the trip hasn't started, or 10 minutes after pickup time if it has."}
-        if action == "DRIVER_NO_SHOW" and current_status != "ARRIVED":
-            return 409, {"ok": False, "error": "Mark yourself arrived before reporting a rider no-show."}
+        if action == "DRIVER_NO_SHOW":
+            rider_deadline = rider_no_show_deadline(notification, current_status, current_phase)
+            if rider_deadline is None:
+                return 409, {"ok": False, "error": "Mark yourself arrived before reporting a rider no-show."}
+            if datetime.now(rider_deadline.tzinfo) < rider_deadline:
+                return 409, {"ok": False, "error": "Wait 10 minutes after marking arrived before reporting a rider no-show."}
         next_status = (
             "DECLINED" if action == "DECLINE" else
             "ACCEPTED" if action == "ACCEPT" else
@@ -49113,6 +49134,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     payload["itineraryDropoff"] = stop_ranks[key, 0]
                 payload["dispatchStatus"] = dispatch_status
                 payload["dispatchPhase"] = str(row_value(row, "dispatch_phase") or "PICKUP").upper()
+                rider_deadline = rider_no_show_deadline(row, dispatch_status, payload["dispatchPhase"])
+                if rider_deadline:
+                    payload["riderNoShowAt"] = rider_deadline.isoformat()
+                    payload["canReportRiderNoShow"] = datetime.now(rider_deadline.tzinfo) >= rider_deadline
                 payload["dispatchStopOrder"] = int(row_value(row, "dispatch_stop_order") or 0)
                 payload["dispatchDropoffOrder"] = int(row_value(row, "dispatch_dropoff_order") or 0)
                 payload["dispatchNearestRadius"] = int(row_value(row, "dispatch_nearest_radius") or 0)
