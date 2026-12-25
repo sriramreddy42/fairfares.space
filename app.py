@@ -23400,7 +23400,10 @@ def rider_no_show_deadline(notification, status, phase):
     """Give the driver ten minutes at pickup before a rider no-show report."""
     if phase != "PICKUP" or status != "ARRIVED":
         return None
-    raw = row_value(notification, "responded_at")
+    # Activity rows expose the dispatch timestamp with a prefixed alias to
+    # avoid colliding with the rider post's responded_at. Accept both shapes
+    # because action responses return the raw notification row.
+    raw = row_value(notification, "responded_at") or row_value(notification, "dispatch_responded_at")
     if not raw:
         return None
     try:

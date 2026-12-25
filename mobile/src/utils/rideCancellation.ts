@@ -32,7 +32,11 @@ export function riderNoShowEligible(ride: RidePost, now = Date.now()) {
   if (ride.activityRole !== "DRIVER_NOTIFICATION" || (ride.dispatchPhase || "PICKUP").toUpperCase() !== "PICKUP" || status !== "ARRIVED") return false;
   if (ride.canReportRiderNoShow === true) return true;
   const deadline = Date.parse(ride.riderNoShowAt || "");
-  return Number.isFinite(deadline) && deadline <= now;
+  if (Number.isFinite(deadline)) return deadline <= now;
+  // Older/API action responses may omit riderNoShowAt, but still include the
+  // authoritative timestamp recorded when the driver tapped “I've arrived”.
+  const arrivedAt = Date.parse(ride.dispatchRespondedAt || "");
+  return Number.isFinite(arrivedAt) && arrivedAt + 10 * 60 * 1000 <= now;
 }
 
 export function canCancelPickup(ride: RidePost) {
