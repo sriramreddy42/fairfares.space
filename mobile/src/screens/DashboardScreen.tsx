@@ -625,7 +625,14 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
       }
       const updated = await respondToRideDispatch(ride.id, action, action === "RIDER_NO_SHOW" ? { reason: "Driver did not arrive" } : {});
       setRides((current) => {
-        const next = current.map((item) => item.id === ride.id ? { ...item, ...updated } : item);
+        // Always render the server's authoritative result. A stale Activity
+        // snapshot can omit the card that was just acted on (for example when
+        // another device accepted it); mapping only existing rows made that
+        // successful ride appear to vanish silently. Reinsert it when needed.
+        const existing = current.some((item) => item.id === ride.id);
+        const next = existing
+          ? current.map((item) => item.id === ride.id ? { ...item, ...updated } : item)
+          : [...current, { ...ride, ...updated }];
         const snapshot = activitySnapshots.get(userId);
         if (snapshot) activitySnapshots.set(userId, { ...snapshot, rides: next, updatedAt: Date.now() });
         return next;
