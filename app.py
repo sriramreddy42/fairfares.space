@@ -20193,11 +20193,13 @@ def notify_driver_arrival_check(dispatch_id: int, driver_latitude: float, driver
 def notify_rider_no_show_prompts() -> None:
     """Prompt riders once when the driver no-show reporting window opens."""
     due: list[tuple[int, str, str, str]] = []
+    auto_report: list[tuple[int, str]] = []
     now = datetime.now(FAIRFARES_TZ)
     with db() as con:
         rows = con.execute(
             """
             SELECT d.id AS dispatch_id, d.status, d.driver_ride_post_id,
+                   d.rider_no_show_prompt_notified_at,
                    request.*,
                    request.public_id AS request_public_id,
                    request.user_id AS rider_user_id
@@ -20210,9 +20212,24 @@ def notify_rider_no_show_prompts() -> None:
             """
         ).fetchall()
         for row in rows:
+            status = str(row_value(row, "status") or "").upper()
+            prompt_at = row_value(row, "rider_no_show_prompt_notified_at")
+            if prompt_at and status in {"ACCEPTED", "EN_ROUTE"}:
+                try:
+                    prompt_time = datetime.fromisoformat(str(prompt_at).replace("Z", "+00:00").replace(" ", "T"))
+                    if prompt_time.tzinfo is None:
+                        prompt_time = prompt_time.replace(tzinfo=UTC)
+                    if now.astimezone(UTC) >= prompt_time.astimezone(UTC) + timedelta(minutes=5):
+                        auto_report.append((
+                            int(row_value(row, "rider_user_id") or 0),
+                            clean_text_value(row_value(row, "request_public_id"), 40),
+                        ))
+                        continue
+                except ValueError:
+                    pass
             deadline = driver_no_show_deadline(
                 con, row, int(row_value(row, "driver_ride_post_id") or 0),
-                str(row_value(row, "status") or ""), "PICKUP",
+                status, "PICKUP",
             )
             if not deadline or now < deadline:
                 continue
@@ -20246,6 +20263,18 @@ def notify_rider_no_show_prompts() -> None:
                 "target": "activity",
             },
         )
+    for rider_user_id, ride_id in auto_report:
+        if not rider_user_id or not ride_id:
+            continue
+        try:
+            apply_ride_dispatch_action(
+                rider_user_id,
+                ride_id,
+                "RIDER_NO_SHOW",
+                cancellation_reason="No response after the five-minute missed-pickup prompt",
+            )
+        except Exception as exc:
+            print(f"Automatic rider no-show fallback failed for {ride_id}: {exc}")
 
 
 def accommodation_location_point(query: str, search_metro: str = "", allow_refresh: bool = True) -> dict[str, object]:
