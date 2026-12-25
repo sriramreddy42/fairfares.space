@@ -4104,6 +4104,18 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       setDriverTripActionBusy(false);
     }
   };
+  const confirmMissingDriver = (ride: RidePost) => {
+    const te = language === "te";
+    Alert.alert(
+      te ? "డ్రైవర్ రాలేదా?" : "Driver didn’t arrive?",
+      te ? "పికప్ దగ్గర మీరు వేచి ఉన్నా డ్రైవర్ రాకపోతేనే రిపోర్ట్ చేయండి. ఈ రైడ్ ముగుస్తుంది. ఇది డ్రైవర్ రికార్డులో నమోదవుతుంది."
+        : "Only report if you waited at the pickup point and the driver didn’t arrive. This ends your ride and records a missed pickup against the driver.",
+      [
+        { text: te ? "ఇంకాస్త వేచి చూస్తాను" : "Keep waiting", style: "cancel" },
+        { text: te ? "రిపోర్ట్ చేయండి" : "Report no-show", style: "destructive", onPress: () => void reportMissingDriver(ride) },
+      ],
+    );
+  };
   const cancelActiveAskRide = () => {
     if (!activeAskRide || activeAskRide.isExpired || !canCancelPickup(activeAskRide)) return;
     Alert.alert("Cancel ride?", cancellationWarning(activeAskRide), [
@@ -4300,11 +4312,17 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
             destinationLabel={showPlannedRoute ? (agreedDestination ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")) : activeAskRideIsDriver ? tr("Route destination", "గమ్యం") : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")} waypoints={activeRidePickupWaypoints} tight interactive={false} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,.72)", "rgba(0,0,0,.20)", "rgba(0,0,0,0)"]} style={styles.activeRideAskMapTopFade} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,.18)", "rgba(0,0,0,.78)"]} style={styles.activeRideAskMapBottomFade} />
-          <View pointerEvents="none" style={styles.activeRideMapHeader}>
-            <View style={styles.activeRideAskMapStatus}>
-              <Text style={styles.activeRideAskMapStatusText} numberOfLines={2}>{activeRideMapStatus}</Text>
-              {startHint ? <Text style={styles.riderMapStartHint}>{startHint}</Text> : null}
-            </View>
+          <View pointerEvents="box-none" style={styles.activeRideMapHeader}>
+            {rideNoShowEligible(activeAskRide) ? (
+              <TouchableOpacity style={styles.activeRideAskMapStatus} onPress={() => confirmMissingDriver(activeAskRide)} accessibilityRole="button" accessibilityLabel={tr("Driver didn’t arrive", "డ్రైవర్ రాలేదు")}>
+                <Text style={styles.activeRideAskMapStatusText} numberOfLines={2}>{activeRideMapStatus}</Text>
+              </TouchableOpacity>
+            ) : (
+              <View pointerEvents="none" style={styles.activeRideAskMapStatus}>
+                <Text style={styles.activeRideAskMapStatusText} numberOfLines={2}>{activeRideMapStatus}</Text>
+                {startHint ? <Text style={styles.riderMapStartHint}>{startHint}</Text> : null}
+              </View>
+            )}
             <View style={styles.activeRideAskMapOpen}>
               <Text style={styles.activeRideAskOpenMaps} numberOfLines={1} adjustsFontSizeToFit>{tr("Open route map ↗", "మ్యాప్ తెరవండి ↗")}</Text>
             </View>
