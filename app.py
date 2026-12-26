@@ -20206,7 +20206,7 @@ def notify_driver_arrival_fallbacks() -> None:
     with db() as con:
         rows = con.execute(
             """
-            SELECT id, driver_lat, driver_lng
+            SELECT id, driver_lat, driver_lng, driver_location_updated_at
             FROM ride_dispatch_notifications
             WHERE status = 'EN_ROUTE'
               AND COALESCE(journey_phase, 'PICKUP') = 'DROPOFF'
@@ -20214,6 +20214,15 @@ def notify_driver_arrival_fallbacks() -> None:
             """
         ).fetchall()
     for row in rows:
+        updated_raw = row_value(row, "driver_location_updated_at")
+        try:
+            updated_at = datetime.fromisoformat(str(updated_raw).replace("Z", "+00:00").replace(" ", "T"))
+            if updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=UTC)
+            if datetime.now(UTC) - updated_at.astimezone(UTC) > timedelta(minutes=2):
+                continue
+        except (TypeError, ValueError, OverflowError):
+            continue
         latitude = float_from_value(row_value(row, "driver_lat"))
         longitude = float_from_value(row_value(row, "driver_lng"))
         if valid_ride_coordinate_pair(latitude, longitude):
