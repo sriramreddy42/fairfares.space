@@ -23408,7 +23408,10 @@ def driver_no_show_deadline(con, request_row, offer_id, status, phase, notificat
     eta_raw = row_value(eta_source, "pickup_eta_at")
     location_raw = row_value(eta_source, "driver_location_updated_at")
     fresh_eta = False
-    if eta_raw and location_raw:
+    # An ACCEPTED driver has not started the trip. A location fix captured
+    # before EN_ROUTE is only a pre-trip position and must not move the
+    # rider's no-show clock forward or backward.
+    if status != "ACCEPTED" and eta_raw and location_raw:
         try:
             eta = datetime.fromisoformat(str(eta_raw).replace("Z", "+00:00").replace(" ", "T"))
             updated = datetime.fromisoformat(str(location_raw).replace("Z", "+00:00").replace(" ", "T"))
@@ -24743,7 +24746,7 @@ def apply_ride_dispatch_action(
                 return 409, {"ok": False, "error": "This date has changed."}
         # The pickup deadline cannot end an onboard passenger's journey.
         if (current_phase == "PICKUP" and current_status != "IN_PROGRESS" and ride_post_expired(request_row)
-                and action not in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW"}
+                and action not in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW", "CANCELLED", "RIDER_CANCELLED"}
                 and not continuing_pickup(con, notification["driver_ride_post_id"], current_status)):
             return 409, {"ok": False, "error": "This ride date has passed."}
         if current_phase != "PICKUP" and action in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW", "START_RIDE"}:

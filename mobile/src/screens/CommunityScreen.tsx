@@ -4117,7 +4117,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     );
   };
   const cancelActiveAskRide = () => {
-    if (!activeAskRide || activeAskRide.isExpired || !canCancelPickup(activeAskRide)) return;
+    if (!activeAskRide || !canCancelPickup(activeAskRide)) return;
     Alert.alert("Cancel ride?", cancellationWarning(activeAskRide), [
       { text: "Keep ride", style: "cancel" },
       {

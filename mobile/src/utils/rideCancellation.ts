@@ -41,14 +41,17 @@ export function riderNoShowEligible(ride: RidePost, now = Date.now()) {
 
 export function canCancelPickup(ride: RidePost) {
   const status = (ride.dispatchStatus || ride.status || "").toUpperCase();
-  return !ride.tripCompleted && (ride.dispatchPhase || "PICKUP").toUpperCase() === "PICKUP"
-    && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(status)
-    && !(status === "ACCEPTED" && (ride.isExpired || rideHasPassedPickup(ride)));
+  // A late cancellation is still allowed before the rider boards. The
+  // confirmation copy records the late timing and its profile impact; the
+  // server remains the final authority and blocks cancellation once onboard.
+  return !ride.tripCompleted
+    && (ride.dispatchPhase || "PICKUP").toUpperCase() === "PICKUP"
+    && ["ACCEPTED", "EN_ROUTE", "ARRIVED"].includes(status);
 }
 
 export function cancellationWarning(ride: RidePost, now = Date.now()) {
   // Use the pickup city's UTC offset even if the phone is in another zone.
-  const pickup = Date.parse(ride.pickupAt || "");
+  const pickup = ridePickupTimestamp(ride);
   const remaining = pickup - now;
   const timing = remaining <= 0
     ? "The scheduled pickup time has passed."
@@ -56,6 +59,10 @@ export function cancellationWarning(ride: RidePost, now = Date.now()) {
       ? "Pickup is less than an hour away."
       : "Please cancel at least one hour before pickup whenever possible.";
   const person = ride.activityRole === "DRIVER_NOTIFICATION" ? ride.ownerName || "Your rider" : ride.acceptedDriverName || "Your driver";
+  const impact = remaining <= 0
+    ? "Late cancellation may count against your account. Repeated cancellations can add a “Frequently cancels” label or lead to account restrictions."
+    : "Repeated cancellations can add a “Frequently cancels” label to your profile.";
   return [`${ride.origin} → ${ride.destination}`, timing,
-    `${person} will be notified. Repeated cancellations can add a “Frequently cancels” label to your profile.`].join("\n\n");
+    impact,
+    `${person} will be notified.`].join("\n\n");
 }
