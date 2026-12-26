@@ -408,6 +408,8 @@ export type RidePost = {
   driverNoShowAt?: string;
   canReportRiderNoShow?: boolean;
   riderNoShowAt?: string;
+  /** Latest route-based ETA for this rider's fixed pickup. */
+  pickupEtaAt?: string | null;
   startDate: string;
   endDate: string;
   daysOfWeek: string[];

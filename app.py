@@ -9226,6 +9226,11 @@ def init_db() -> None:
         ensure_column(con, "ride_dispatch_notifications", "driver_lat", "driver_lat REAL")
         ensure_column(con, "ride_dispatch_notifications", "driver_lng", "driver_lng REAL")
         ensure_column(con, "ride_dispatch_notifications", "driver_location_updated_at", "driver_location_updated_at TEXT")
+        # Latest route-based arrival estimate for this rider's fixed pickup.
+        # It is persisted per dispatch so a later pickup gets its own
+        # no-show window instead of inheriting the first rider's clock.
+        ensure_column(con, "ride_dispatch_notifications", "pickup_eta_at", "pickup_eta_at TEXT")
+        ensure_column(con, "ride_dispatch_notifications", "pickup_eta_calculated_at", "pickup_eta_calculated_at TEXT")
         # These timestamps make proximity alerts durable and idempotent. A
         # rider should hear about each milestone once, not on every GPS ping.
         ensure_column(con, "ride_dispatch_notifications", "driver_eta_10_notified_at", "driver_eta_10_notified_at TEXT")
@@ -20199,6 +20204,7 @@ def notify_rider_no_show_prompts() -> None:
         rows = con.execute(
             """
             SELECT d.id AS dispatch_id, d.status, d.driver_ride_post_id,
+                   d.pickup_eta_at, d.driver_location_updated_at,
                    d.rider_no_show_prompt_notified_at,
                    request.*,
                    request.public_id AS request_public_id,
@@ -23380,7 +23386,7 @@ def ride_post_expired(
     return bool(trip_date and trip_date < current.date())
 
 
-def driver_no_show_deadline(con, request_row, offer_id, status, phase):
+def driver_no_show_deadline(con, request_row, offer_id, status, phase, notification=None):
     """Allow a rider to report a missing driver ten minutes after pickup.
 
     Keep the same grace period whether the driver has started sharing or is
@@ -23393,7 +23399,121 @@ def driver_no_show_deadline(con, request_row, offer_id, status, phase):
     pickup = ride_post_pickup_at(request_row)
     if pickup is None:
         return None
+    # A live ETA is calculated independently for every dispatch.  Never use
+    # an old estimate: if the driver stopped sharing, fall back to the
+    # request's scheduled pickup rather than moving the deadline indefinitely.
+    # Activity keeps the rider post and dispatch notification as separate
+    # rows, while the scheduler query combines them. Accept either shape.
+    eta_source = notification or request_row
+    eta_raw = row_value(eta_source, "pickup_eta_at")
+    location_raw = row_value(eta_source, "driver_location_updated_at")
+    fresh_eta = False
+    if eta_raw and location_raw:
+        try:
+            eta = datetime.fromisoformat(str(eta_raw).replace("Z", "+00:00").replace(" ", "T"))
+            updated = datetime.fromisoformat(str(location_raw).replace("Z", "+00:00").replace(" ", "T"))
+            if eta.tzinfo is None:
+                eta = eta.replace(tzinfo=UTC)
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=UTC)
+            # GPS is considered live for five minutes.  The next location
+            # update refreshes this rider's ETA and deadline.
+            if datetime.now(UTC) - updated.astimezone(UTC) <= timedelta(minutes=5):
+                pickup = max(pickup, eta.astimezone(pickup.tzinfo))
+                fresh_eta = True
+        except (TypeError, ValueError, OverflowError):
+            pass
+    if not fresh_eta:
+        # Never let a later rider be marked no-show while an earlier pickup
+        # is still unresolved and we have no current route estimate. Once the
+        # earlier stop is resolved, replan_active_ride_stops renumbers the
+        # next rider and the normal scheduled-time fallback is safe again.
+        stop_order = int(row_value(eta_source, "stop_order") or 0)
+        if stop_order > 1:
+            prior = con.execute(
+                """
+                SELECT 1 FROM ride_dispatch_notifications
+                WHERE driver_ride_post_id = ? AND stop_order > 0 AND stop_order < ?
+                  AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+                  AND COALESCE(journey_phase, 'PICKUP') = 'PICKUP'
+                LIMIT 1
+                """,
+                (offer_id, stop_order),
+            ).fetchone()
+            if prior:
+                return None
     return pickup + timedelta(minutes=10)
+
+
+def refresh_pickup_eta_plan(driver_user_id: int, offer_id: int, latitude: float, longitude: float, captured_at: str, *, force: bool = False) -> None:
+    """Persist independent pickup ETAs for every active rider on an offer.
+
+    The route starts at the driver's latest GPS point and follows the
+    persisted stop order.  It deliberately runs outside the tracking
+    transaction so a slow route provider cannot block location writes.
+    """
+    if not valid_ride_coordinate_pair(latitude, longitude) or not offer_id:
+        return
+    with db() as con:
+        rows = con.execute(
+            """
+            SELECT d.id AS dispatch_id, d.status, d.stop_order,
+                   d.pickup_eta_calculated_at,
+                   r.origin_lat, r.origin_lng
+            FROM ride_dispatch_notifications d
+            JOIN ride_posts r ON r.id = d.request_ride_post_id
+            WHERE d.driver_user_id = ? AND d.driver_ride_post_id = ?
+              AND d.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+              AND COALESCE(d.journey_phase, 'PICKUP') = 'PICKUP'
+              AND r.origin_lat != 0 AND r.origin_lng != 0
+            ORDER BY CASE WHEN d.stop_order > 0 THEN 0 ELSE 1 END,
+                     d.stop_order, d.id
+            """,
+            (driver_user_id, offer_id),
+        ).fetchall()
+    if not rows:
+        return
+    try:
+        base = datetime.fromisoformat(str(captured_at).replace("Z", "+00:00").replace(" ", "T"))
+    except (TypeError, ValueError):
+        base = datetime.now(UTC)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=UTC)
+    # GPS can arrive every 15 seconds. Reuse the latest route plan for a short
+    # window so live sharing does not turn every fix into a paid routing call.
+    calculated = [row_value(row, "pickup_eta_calculated_at") for row in rows if row_value(row, "pickup_eta_calculated_at")]
+    if calculated and not force:
+        try:
+            latest = max(datetime.fromisoformat(str(value).replace("Z", "+00:00").replace(" ", "T")) for value in calculated)
+            if latest.tzinfo is None:
+                latest = latest.replace(tzinfo=UTC)
+            if base.astimezone(UTC) - latest.astimezone(UTC) < timedelta(seconds=30):
+                return
+        except (TypeError, ValueError, OverflowError):
+            pass
+    start = {"lat": float(latitude), "lng": float(longitude)}
+    cumulative = 0
+    updates: list[tuple[str | None, int]] = []
+    for row in rows:
+        status = str(row_value(row, "status") or "").upper()
+        if status == "ARRIVED":
+            updates.append((base.strftime("%Y-%m-%d %H:%M:%S"), int(row_value(row, "dispatch_id") or 0)))
+            start = {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}
+            continue
+        destination = {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}
+        route = road_route_totals([start, destination])
+        if route:
+            cumulative += max(0, int(route[1] or 0))
+            eta_at = base + timedelta(minutes=cumulative)
+            updates.append((eta_at.strftime("%Y-%m-%d %H:%M:%S"), int(row_value(row, "dispatch_id") or 0)))
+        start = destination
+    if not updates:
+        return
+    with db() as con:
+        con.executemany(
+            "UPDATE ride_dispatch_notifications SET pickup_eta_at = ?, pickup_eta_calculated_at = ? WHERE id = ?",
+            [(eta, base.strftime("%Y-%m-%d %H:%M:%S"), dispatch_id) for eta, dispatch_id in updates],
+        )
 
 
 def rider_no_show_deadline(notification, status, phase):
@@ -24629,11 +24749,11 @@ def apply_ride_dispatch_action(
         if current_phase != "PICKUP" and action in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW", "START_RIDE"}:
             return 409, {"ok": False, "error": "This rider has already boarded."}
         if action == "RIDER_NO_SHOW":
-            deadline = driver_no_show_deadline(con, request_row, notification["driver_ride_post_id"], current_status, current_phase)
+            deadline = driver_no_show_deadline(con, request_row, notification["driver_ride_post_id"], current_status, current_phase, notification)
             if deadline is None:
                 return 409, {"ok": False, "error": "This ride has no scheduled pickup awaiting the driver."}
             if datetime.now(deadline.tzinfo) < deadline:
-                return 409, {"ok": False, "error": "You can report a driver no-show at the scheduled pickup time if the trip hasn't started, or 10 minutes after pickup time if it has."}
+                return 409, {"ok": False, "error": "You can report a driver no-show 10 minutes after the driver's expected arrival at your pickup."}
         if action == "DRIVER_NO_SHOW":
             rider_deadline = rider_no_show_deadline(notification, current_status, current_phase)
             if rider_deadline is None:
@@ -24886,6 +25006,18 @@ def apply_ride_dispatch_action(
         driver_lng = float(row_value(updated, "dispatch_driver_lng") or 0) if updated else 0.0
         request_origin_lat = float(row_value(request_row, "origin_lat") or 0)
         request_origin_lng = float(row_value(request_row, "origin_lng") or 0)
+    # A no-show removes this stop immediately. Recalculate the remaining
+    # riders from the driver's last known position instead of leaving them
+    # waiting on an ETA that still includes the missed pickup.
+    if action in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW"} and valid_ride_coordinate_pair(driver_lat, driver_lng):
+        refresh_pickup_eta_plan(
+            driver_user_id,
+            int(row_value(notification, "driver_ride_post_id") or 0),
+            driver_lat,
+            driver_lng,
+            datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+            force=True,
+        )
     status_titles = {
         "ACCEPTED": "Carpool request accepted",
         "DECLINED": "Carpool request declined",
@@ -49177,7 +49309,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         if payload.get("isExpired") and str(payload["dispatchStatus"]).upper() in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
                             payload["isExpired"] = False
                         payload["dispatchPhase"] = str(row_value(accepted, "journey_phase") or "PICKUP").upper()
-                        deadline = driver_no_show_deadline(con, row, accepted["driver_ride_post_id"], payload["dispatchStatus"], payload["dispatchPhase"])
+                        deadline = driver_no_show_deadline(con, row, accepted["driver_ride_post_id"], payload["dispatchStatus"], payload["dispatchPhase"], accepted)
+                        payload["pickupEtaAt"] = row_value(accepted, "pickup_eta_at")
                         if deadline:
                             payload["driverNoShowAt"] = deadline.isoformat()
                             payload["canReportDriverNoShow"] = datetime.now(deadline.tzinfo) >= deadline
@@ -49283,6 +49416,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 payload["dispatchStatus"] = dispatch_status
                 payload["dispatchPhase"] = str(row_value(row, "dispatch_phase") or "PICKUP").upper()
                 rider_deadline = rider_no_show_deadline(row, dispatch_status, payload["dispatchPhase"])
+                payload["pickupEtaAt"] = row_value(row, "pickup_eta_at")
                 if rider_deadline:
                     payload["riderNoShowAt"] = rider_deadline.isoformat()
                     payload["canReportRiderNoShow"] = datetime.now(rider_deadline.tzinfo) >= rider_deadline
@@ -49796,6 +49930,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             if journey_phase != "DROPOFF":
                 notify_ride_driver_proximity(dispatch_id, latitude, longitude)
             notify_driver_arrival_check(dispatch_id, latitude, longitude)
+        offer_id = int(row_value(dispatch, "driver_ride_post_id") or 0)
+        # Calculate each rider's arrival independently from the latest GPS fix.
+        # This is intentionally after the tracking transaction.
+        refresh_pickup_eta_plan(user_id, offer_id, latitude, longitude, captured_at)
         self.send_json({"ok": True, "location": {"latitude": latitude, "longitude": longitude, "status": status}})
 
     def api_mobile_ride_pickup_sequence(self, parsed: urllib.parse.ParseResult) -> None:
