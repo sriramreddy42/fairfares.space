@@ -2427,7 +2427,16 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
         // A personal Chitthi thread may retain the public id of an older
         // listing. If that listing is no longer active, still surface the
         // member's current offer instead of hiding Book ride entirely.
-        const linkedRide = id ? await getRideListing(id) : null;
+        let linkedRide: RidePost | null = null;
+        if (id) {
+          try {
+            linkedRide = await getRideListing(id);
+          } catch {
+            // A stale ride id must not prevent the current active offer from
+            // appearing in this direct conversation.
+            linkedRide = null;
+          }
+        }
         const ride = matchingOffer || linkedRide || offers[0] || null;
         if (disposed) return;
         const linkedRideResolved = Boolean(ride && id && ride.id === id);

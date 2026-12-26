@@ -105,8 +105,8 @@ android {
         manifestPlaceholders.googleMapsAndroidKey = mapsKey ?: ""
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 61
-        versionName "0.1.25"
+        versionCode 62
+        versionName "0.1.26"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
