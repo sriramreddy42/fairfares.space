@@ -4492,7 +4492,7 @@ export function HousingScreen({
                           accessibilityLabel={`View ride from ${offer.origin} to ${offer.destination}`}
                         >
                           <View style={styles.rideOfferTimeBlock}>
-                            <Text numberOfLines={1} adjustsFontSizeToFit style={styles.rideOfferTime}>{offer.pickupTime || t("flexibleTime")}</Text>
+                            <Text numberOfLines={1} style={styles.rideOfferTime}>{offer.pickupTime || t("flexibleTime")}</Text>
                             <Text numberOfLines={1} adjustsFontSizeToFit style={styles.rideOfferDate}>{offer.pickupDate
                               ? new Date(offer.pickupDate + "T00:00:00").toLocaleDateString(language === "te" ? "te-IN" : "en-US", { month: "short", day: "numeric" })
                               : ""}</Text>
@@ -6959,7 +6959,9 @@ const styles = StyleSheet.create({
   rideChoiceRowActive: { borderColor: "#4285df", backgroundColor: "#272d36" },
   rideChoiceRowExpired: { borderColor: "rgba(244,83,128,0.46)", backgroundColor: "#30252a" },
   rideOfferTimeline: { flexDirection: "row", alignItems: "stretch", minHeight: 70 },
-  rideOfferTimeBlock: { width: 78, justifyContent: "space-between", paddingVertical: 1 },
+  // Keep the provider's actual departure time readable even when the search
+  // itself uses the default Flexible time filter.
+  rideOfferTimeBlock: { width: 92, justifyContent: "space-between", paddingVertical: 1 },
   rideOfferTime: { color: "#f5f7fb", fontSize: 20, lineHeight: 24, fontWeight: "900", fontVariant: ["tabular-nums"] },
   rideOfferDate: { color: "#aeb8c8", fontSize: 11, fontWeight: "700" },
   rideOfferRail: { width: 27, alignItems: "center", justifyContent: "space-between", paddingVertical: 4 },
