@@ -3758,7 +3758,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   // the operational trip card takes over and guides the driver/rider through
   // pickup and drop-off.
   const listingTime = listing?.ride.pickupTime || tr("Time pending", "సమయం ఇంకా నిర్ణయించలేదు");
-  const scheduledRidePreview = useMemo(() => {
+  const scheduledRidePreviews = useMemo(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     return activeRideActivity
@@ -3768,17 +3768,13 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         const departure = new Date(`${ride.pickupDate}T00:00:00`);
         return Number.isFinite(departure.getTime()) && departure.getTime() > today.getTime();
       })
-      .sort((first, second) => rideDepartureTime(first) - rideDepartureTime(second))[0] || null;
+      .sort((first, second) => rideDepartureTime(first) - rideDepartureTime(second));
   }, [activeRideActivity]);
-  const scheduledRideSummary = useMemo(() => {
-    if (!scheduledRidePreview) return "";
-    const departure = new Date(`${scheduledRidePreview.pickupDate}T00:00:00`);
+  const scheduledRideSummary = (ride: RidePost) => {
+    const departure = new Date(`${ride.pickupDate}T00:00:00`);
     const date = departure.toLocaleDateString(language === "te" ? "te-IN" : "en-US", { month: "short", day: "numeric" });
     return tr(`You have a ride on ${date}`, `${date}న మీ ప్రయాణం ఉంది`);
-  }, [scheduledRidePreview, language]);
-  const scheduledRideRoute = scheduledRidePreview
-    ? `${shortRideLocation(scheduledRidePreview.origin)} → ${shortRideLocation(scheduledRidePreview.destination)}`
-    : "";
+  };
   const activeRideStatus = String(activeAskRide?.dispatchStatus || activeAskRide?.status || "").toUpperCase();
   const liveTrip = Boolean(activeAskRide && ["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(activeRideStatus));
   const activeRidePhase = String(activeAskRide?.dispatchPhase || "PICKUP").toUpperCase();
@@ -4534,16 +4530,16 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
             <Text style={styles.listedRideRequests}>{tr(`${listing.requests.length} pending ${listing.requests.length === 1 ? "request" : "requests"}`, `పెండింగ్ అభ్యర్థనలు: ${listing.requests.length}`)} ›</Text>
           </TouchableOpacity> : null}
         </> : null}
-        {scheduledRidePreview ? <>
+        {scheduledRidePreviews.map((ride) => <React.Fragment key={`scheduled-ride-${ride.id}`}>
           <View style={styles.peopleDiscoveryDivider} />
-          <TouchableOpacity accessibilityRole="button" style={styles.listedRideSchedule} onPress={() => onOpenRides("activity", scheduledRidePreview.id)}>
+          <TouchableOpacity accessibilityRole="button" style={styles.listedRideSchedule} onPress={() => onOpenRides("activity", ride.id)}>
             <View style={styles.peopleDiscoveryCopy}>
-              <Text style={styles.listedRideRequests}>{scheduledRideSummary}</Text>
-              <Text style={styles.listedRideTime}>{scheduledRideRoute}</Text>
+              <Text style={styles.listedRideRequests}>{scheduledRideSummary(ride)}</Text>
+              <Text style={styles.listedRideTime}>{`${shortRideLocation(ride.origin)} → ${shortRideLocation(ride.destination)}`}</Text>
             </View>
             <Text style={styles.peopleDiscoveryActionArrow}>›</Text>
           </TouchableOpacity>
-        </> : null}
+        </React.Fragment>)}
         <View style={styles.peopleDiscoveryDivider} />
         <TouchableOpacity accessibilityRole="button" style={styles.peopleDiscoveryAction} onPress={() => onOpenRides("ride")}>
           <Text style={styles.peopleDiscoveryActionIcon}>⌾</Text>
