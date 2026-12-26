@@ -140,6 +140,20 @@ function compactDate(date: string, time = "") {
   return time ? `${label} · ${time}` : label;
 }
 
+function riderPickupTime(ride: RidePost) {
+  if (ride.pickupEtaAt) {
+    // The API historically returned pickup_eta_at as a UTC timestamp without
+    // an offset. Explicitly mark that shape as UTC; otherwise JavaScript
+    // interprets it in the phone's local timezone (wrong for India/US trips).
+    const raw = String(ride.pickupEtaAt).trim();
+    const eta = new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : `${raw.replace(" ", "T")}Z`);
+    if (!Number.isNaN(eta.getTime())) {
+      return eta.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    }
+  }
+  return ride.pickupTime || "Time pending";
+}
+
 function money(value: number | string | undefined, symbol = "$") {
   const amount = Number(value || 0);
   if (!amount) return "";
@@ -1019,7 +1033,7 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
             <TouchableOpacity accessibilityRole="button" style={styles.primarySmallPill} onPress={() => handleRideChat(ride)}><Text style={styles.primarySmallPillText}>{t("message")}</Text></TouchableOpacity>
             {canCall ? <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void callRide(ride.id, ride.ownerUserId, language === "te")}><Text style={styles.secondaryPillText}>{t("tripCall")}</Text></TouchableOpacity> : null}
             <TouchableOpacity accessibilityRole="button" style={styles.detailsOutlinePill} onPress={() => void openRideRoute(ride)}><Text style={styles.secondaryPillText}>{t("tripRoute")}</Text></TouchableOpacity>
-            {driver && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? (
+            {driver && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" && riderNoShowEligible(ride) ? (
               <TouchableOpacity accessibilityRole="button" style={styles.declinePill} disabled={Boolean(rideActionBusyId)} onPress={() => {
                 if (riderNoShowEligible(ride)) void handleRequestDecision(ride, "DRIVER_NO_SHOW");
                 else Alert.alert("Not yet", "You can report a rider no-show 10 minutes after marking arrived.");
@@ -1093,6 +1107,20 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
                   <Text style={styles.upcomingDate}>{compactDate(ride.pickupDate || ride.startDate, ride.pickupTime)}</Text>
                   <Text style={styles.requestRouteTitle}>{routeLabel(ride)}</Text>
                   <Text style={styles.carpoolMiniMeta}>{ride.seats || 1} {ride.seats === 1 ? "seat" : "seats"} · {ride.contributionPerSeat ? money(ride.contributionPerSeat, ride.currencySymbol || "") : "Direct agreement"}</Text>
+                  {confirmed.length > 0 ? (
+                    <View style={styles.listingSchedule}>
+                      <Text style={styles.listingScheduleTitle}>{te ? "రైడర్ పికప్ సమయాలు" : "Rider pickup times"}</Text>
+                      {confirmed
+                        .slice()
+                        .sort((a, b) => (a.dispatchStopOrder ?? Number.MAX_SAFE_INTEGER) - (b.dispatchStopOrder ?? Number.MAX_SAFE_INTEGER))
+                        .map((rider, index) => (
+                          <View key={`listing-pickup-${rider.id}`} style={styles.listingScheduleRow}>
+                            <Text style={styles.listingScheduleName} numberOfLines={1}>{rider.ownerName || `${te ? "రైడర్" : "Rider"} ${index + 1}`}</Text>
+                            <Text style={styles.listingScheduleTime}>{riderPickupTime(rider)}</Text>
+                          </View>
+                        ))}
+                    </View>
+                  ) : null}
                   {!confirmed.length && !allPending.length ? <Text style={styles.carpoolMiniMeta}>{t("noConfirmedRiders")}</Text> : null}
                 </>
               ) : null}
@@ -1429,6 +1457,11 @@ const styles = StyleSheet.create({
   iconMetricText: { color: theme.colors.text, fontWeight: "500", fontSize: 11 },
   listingRouteCircle: { width: 44, height: 44, borderRadius: 22, backgroundColor: "#30218c", alignItems: "center", justifyContent: "center", marginTop: 18 },
   listingBadge: { alignSelf: "flex-start", color: "#ddd6fe", backgroundColor: "rgba(109,70,230,0.5)", borderRadius: theme.radius.pill, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden", fontWeight: "500", fontSize: 10 },
+  listingSchedule: { marginTop: 7, paddingTop: 7, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.line, gap: 4 },
+  listingScheduleTitle: { color: theme.colors.soft, fontSize: 10, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.6 },
+  listingScheduleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
+  listingScheduleName: { color: theme.colors.muted, fontSize: 11, flex: 1 },
+  listingScheduleTime: { color: theme.colors.green, fontSize: 11, fontWeight: "700" },
   carpoolMiniMeta: { color: theme.colors.muted, fontSize: 11, lineHeight: 15, fontWeight: "400" },
   primarySmallPill: { minHeight: 34, backgroundColor: theme.colors.blue, borderRadius: theme.radius.pill, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", gap: 5 },
   primarySmallPillText: { color: "#fff", fontWeight: "500", fontSize: 12 },

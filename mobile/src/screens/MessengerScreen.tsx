@@ -2404,18 +2404,27 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
             offer: full || offer.bookingClosed ? undefined : offer });
           return;
         }
-        if (activeConversation?.rideType !== "CARPOOL_OFFER") return;
-        const accepted = rows.find(row => row.acceptedDriverRideId === id &&
-          ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(row.dispatchStatus || ""));
-        const pending = rows.find(row => !row.isExpired && row.pendingOfferIds?.includes(id));
-        const request = accepted || pending;
-        if (request) {
-          setRidePanel({ key: panelKey, schedule: ridePanelSchedule(request, te),
-            state: accepted ? "accepted" : "pending",
-            label: accepted ? (te ? "ఆమోదించారు" : "Accepted") : (te ? "అభ్యర్థన పంపాం" : "Request sent") });
-          return;
+        if (activeConversation?.rideType === "CARPOOL_OFFER") {
+          const accepted = rows.find(row => row.acceptedDriverRideId === id &&
+            ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(row.dispatchStatus || ""));
+          const pending = rows.find(row => !row.isExpired && row.pendingOfferIds?.includes(id));
+          const request = accepted || pending;
+          if (request) {
+            setRidePanel({ key: panelKey, schedule: ridePanelSchedule(request, te),
+              state: accepted ? "accepted" : "pending",
+              label: accepted ? (te ? "ఆమోదించారు" : "Accepted") : (te ? "అభ్యర్థన పంపాం" : "Request sent") });
+            return;
+          }
         }
-        const ride = await getRideListing(id);
+
+        // A direct conversation can be opened from an older ride request after
+        // its request row has been resolved. In that case the request lookup
+        // above is empty, but the member may still have an active listing that
+        // should be bookable from Chitthi. Do not let the ride-linked branch
+        // silently hide that offer.
+        const offers = await getMemberActiveRideOffers(partnerId);
+        const matchingOffer = offers.find(offer => offer.id === id);
+        const ride = matchingOffer || await getRideListing(id);
         if (disposed) return;
         if (!ride || ride.id !== id || ride.type !== "CARPOOL_OFFER" ||
             Number(ride.ownerUserId) !== partnerId || ride.isExpired || ride.status !== "ACTIVE") {
@@ -3485,11 +3494,11 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
     await awaitChatIdentityRecovery(userId);
     const identity = deviceIdentity || await getOrCreateDeviceIdentity(userId);
     setDeviceIdentity(identity);
-    try {
-      await ensureDeviceRegistration(identity);
-    } catch (error) {
-      if (!isRetryableChatNetworkError(error)) throw error;
-    }
+    // A thread cannot be rendered reliably until this device is registered.
+    // Previously retryable registration failures were swallowed here, allowing
+    // the first open to fetch encrypted rows with no recipient envelopes. That
+    // produced a blank chat until the user opened it a second time.
+    await ensureDeviceRegistration(identity);
     return identity;
   }
 
@@ -4705,7 +4714,6 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
       ? Promise.resolve(deviceIdentity)
       : getOrCreateDeviceIdentity(operationUserId);
     const identityRegistrationPromise = ensureChatDeviceIdentity();
-    void identityRegistrationPromise.catch(() => undefined);
     // Group history must be authorized by the current membership boundary
     // before anything is rendered. Never flash a stale pre-join disk cache.
     if (isGroupConversation(conversation)) {
@@ -4750,7 +4758,10 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
       // empty/unreadable thread; a second tap works only because registration
       // has completed by then. Make the first open deterministic while the
       // loading shell is visible.
-      await identityRegistrationPromise.catch(() => undefined);
+      // Do not fetch encrypted rows until this device key registration has
+      // completed. Otherwise the first open can return undecryptable rows and
+      // leave the thread blank while a second tap appears to fix it.
+      await identityRegistrationPromise;
       const payload = await getChatMessages(conversation.id, 0, 20, identity.deviceId);
       if (messengerUserIdRef.current !== operationUserId || activeConversationIdRef.current !== conversation.id) return;
       const hydratedPayloadConversation = hydrateLegacyGroupConversation(payload.conversation, communities);

@@ -42,6 +42,8 @@ type TripRow = {
   dispatchStatus?: string;
   dispatchPhase?: string;
   tripCompleted?: boolean;
+  origin?: string;
+  destination?: string;
 };
 
 export function liveTripStage<T extends TripRow>(rows: T[], te = false) {
@@ -58,11 +60,11 @@ export function liveTripStage<T extends TripRow>(rows: T[], te = false) {
   if (te) {
     const stage = active.dispatchStatus === "IN_PROGRESS" ? "రైడ్ నడుస్తోంది"
       : active.dispatchStatus === "ARRIVED" ? (dropoff ? "గమ్యానికి చేరుకున్నారు" : "పికప్ దగ్గరికి వచ్చేశారు")
-      : dropoff ? "గమ్యానికి వెళ్తున్నారు" : active.activityRole === "MINE" ? "డ్రైవర్ మీ దగ్గరికి వస్తున్నారు" : "పికప్‌కి వెళ్తున్నారు";
+      : tripHeading(active.activityRole !== "MINE", dropoff, dropoff ? active.destination : active.origin, true);
     return { active, stage };
   }
   const stage = active.dispatchStatus === "IN_PROGRESS" ? "Ride in progress"
     : active.dispatchStatus === "ARRIVED" ? (dropoff ? "Arrived at destination" : "Arrived at pickup")
-    : tripHeading(active.activityRole !== "MINE", dropoff);
+    : tripHeading(active.activityRole !== "MINE", dropoff, dropoff ? active.destination : active.origin, te);
   return { active, stage };
 }

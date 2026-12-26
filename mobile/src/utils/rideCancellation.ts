@@ -19,6 +19,10 @@ export function rideHasPassedPickup(ride: RidePost, now = Date.now()) {
 export function rideNoShowEligible(ride: RidePost, now = Date.now()) {
   const status = (ride.dispatchStatus || ride.status || "").toUpperCase();
   if (ride.activityRole !== "MINE" || ride.role !== "RIDER" || (ride.dispatchPhase || "PICKUP").toUpperCase() !== "PICKUP") return false;
+  // A later rider must wait for the earlier pickup to resolve. This client
+  // guard mirrors the server stop-order check and prevents an old scheduled
+  // pickup clock from surfacing the same no-show action during rider 1's leg.
+  if (Number(ride.stopsBefore || 0) > 0) return false;
   if (!(status === "ACCEPTED" || status === "EN_ROUTE" || status === "ARRIVED" || status === "EXPIRED")) return false;
   const serverDeadline = Date.parse(ride.driverNoShowAt || "");
   if (ride.canReportDriverNoShow === true) return true;
