@@ -24837,7 +24837,12 @@ def apply_ride_dispatch_action(
         valid_transitions = {
             "PENDING": {"ACCEPTED", "DECLINED", "CANCELLED"},
             "ACCEPTED": {"EN_ROUTE", "CANCELLED", "NO_SHOW"},
-            "EN_ROUTE": {"ARRIVED", "CANCELLED", "NO_SHOW"},
+            # Pickup arrival is an explicit handoff. Drop-off can be completed
+            # directly from EN_ROUTE; there is no PIN or separate arrival
+            # decision for a rider who is already onboard.
+            "EN_ROUTE": ({"COMPLETED", "CANCELLED", "NO_SHOW"}
+                          if current_phase == "DROPOFF"
+                          else {"ARRIVED", "CANCELLED", "NO_SHOW"}),
             "ARRIVED": ({"COMPLETED", "NO_SHOW", "CANCELLED"} if current_phase == "DROPOFF" else {"IN_PROGRESS", "NO_SHOW", "CANCELLED"}),
             # IN_PROGRESS means a rider is onboard. It is not a completed
             # ride until their agreed destination has been reached.

@@ -1907,6 +1907,14 @@ export function HousingScreen({
       originLat: null,
       originLng: null,
       rideType: "CARPOOL_OFFER",
+      // A driver must explicitly choose the pickup schedule. Search requests
+      // may use today/flexible defaults, but a new listing must never publish
+      // an accidental date or time.
+      pickupDate: "",
+      pickupTime: "",
+      startDate: "",
+      returnDate: "",
+      returnTime: "",
       seats: "4",
       luggage: "1 small bag",
       maxDetourMinutes: "15",
@@ -2948,7 +2956,10 @@ export function HousingScreen({
               ) : null}
               {visibleRequestRows.length ? (
                 visibleRequestRows.map((ride) => {
-                  const status = String(ride.isExpired ? "EXPIRED" : ride.dispatchStatus || (ride.activityRole === "DRIVER_NOTIFICATION" ? "PENDING" : "LISTED")).toUpperCase();
+                  // A resolved dispatch outcome must win over the listing's
+                  // search-expiry flag. Otherwise a completed/cancelled/no-
+                  // show trip can be mislabeled as merely "Expired" in Past.
+                  const status = String(ride.dispatchStatus || (ride.isExpired ? "EXPIRED" : (ride.activityRole === "DRIVER_NOTIFICATION" ? "PENDING" : "LISTED"))).toUpperCase();
                   const isIncoming = ride.activityRole === "DRIVER_NOTIFICATION";
                   const isRiderTrip = ride.activityRole === "MINE" && ride.role === "RIDER";
                   const driverLocation = isRiderTrip ? driverLocationByRideId[ride.id] : undefined;
@@ -2979,14 +2990,19 @@ export function HousingScreen({
                     </View>;
                   }
                   const canAdvance = isIncoming && (["ACCEPTED", "EN_ROUTE"].includes(status) || (status === "ARRIVED" && ride.dispatchPhase === "DROPOFF"));
-                  const nextAction: RideDispatchAction | null = status === "ACCEPTED" ? "EN_ROUTE" : status === "EN_ROUTE" ? "ARRIVED" : status === "ARRIVED" ? "COMPLETED" : null;
-                  const nextLabel = status === "ACCEPTED" ? "Start trip" : status === "EN_ROUTE" ? "I've arrived" : status === "ARRIVED" ? "Complete drop-off" : "";
+                  const nextAction: RideDispatchAction | null = status === "ACCEPTED" ? "EN_ROUTE" : status === "EN_ROUTE" ? (ride.dispatchPhase === "DROPOFF" ? "COMPLETED" : "ARRIVED") : status === "ARRIVED" ? "COMPLETED" : null;
+                  const nextLabel = status === "ACCEPTED" ? "Start trip" : status === "EN_ROUTE" ? (ride.dispatchPhase === "DROPOFF" ? "Complete drop-off" : "I've arrived") : status === "ARRIVED" ? "Complete drop-off" : "";
+                  const statusLabel = status === "NO_SHOW"
+                    ? (isIncoming
+                      ? /rider did not arrive|rider no.show/i.test(ride.dispatchCancellationReason || "") ? "Rider didn’t arrive" : "You missed this ride"
+                      : "Driver didn’t arrive")
+                    : status === "CANCELLED" ? "Cancelled" : status.replace("_", " ");
                   return (
                     <View key={ride.id} style={styles.rideOwnerRequestCard}>
                       <View style={styles.rideOwnerRequestTop}>
                         <Text style={styles.rideOwnerRequestTitle} numberOfLines={2}>{ride.title || ride.typeLabel}</Text>
                         <Text style={[styles.rideOwnerRequestBadge, ride.isExpired && styles.rideOwnerRequestBadgeExpired]}>
-                          {ride.isExpired ? "Expired" : isIncoming || isRiderTrip ? status.replace("_", " ") : "Listed"}
+                          {ride.isExpired ? "Expired" : isIncoming || isRiderTrip ? statusLabel : "Listed"}
                         </Text>
                       </View>
                       <Text style={styles.rideOwnerRequestRoute}>{ride.origin} → {ride.destination}</Text>
@@ -3051,7 +3067,7 @@ export function HousingScreen({
                             <Text style={styles.rideOwnerActionText}>{nextLabel}</Text>
                           </TouchableOpacity>
                         ) : null}
-                        {isIncoming && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? (
+                        {isIncoming && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" && riderNoShowEligible(ride) ? (
                           <>
                             <TouchableOpacity style={styles.rideOwnerAcceptButton} onPress={() => { setPickupPinEntry(""); setPickupPinRide(ride); }} disabled={rideActivityBusy}>
                               <Text style={styles.rideOwnerActionText}>Enter pickup PIN</Text>
