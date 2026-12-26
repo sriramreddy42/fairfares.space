@@ -2424,9 +2424,14 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
         // silently hide that offer.
         const offers = await getMemberActiveRideOffers(partnerId);
         const matchingOffer = offers.find(offer => offer.id === id);
-        const ride = matchingOffer || await getRideListing(id);
+        // A personal Chitthi thread may retain the public id of an older
+        // listing. If that listing is no longer active, still surface the
+        // member's current offer instead of hiding Book ride entirely.
+        const linkedRide = id ? await getRideListing(id) : null;
+        const ride = matchingOffer || linkedRide || offers[0] || null;
         if (disposed) return;
-        if (!ride || ride.id !== id || ride.type !== "CARPOOL_OFFER" ||
+        const linkedRideResolved = Boolean(ride && id && ride.id === id);
+        if (!ride || (id && !linkedRideResolved && !offers.includes(ride)) || ride.type !== "CARPOOL_OFFER" ||
             Number(ride.ownerUserId) !== partnerId || ride.isExpired || ride.status !== "ACTIVE") {
           setRidePanel(null);
           return;
