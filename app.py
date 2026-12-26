@@ -20195,6 +20195,31 @@ def notify_driver_arrival_check(dispatch_id: int, driver_latitude: float, driver
     )
 
 
+def notify_driver_arrival_fallbacks() -> None:
+    """Recheck active drop-offs even when a GPS request missed the prompt.
+
+    Location updates normally call ``notify_driver_arrival_check`` directly.
+    This 15-second worker pass is a durable safety net for a dropped request
+    or a background wake-up: it uses the latest stored driver position, while
+    the arrival function remains idempotent and requires a real road ETA.
+    """
+    with db() as con:
+        rows = con.execute(
+            """
+            SELECT id, driver_lat, driver_lng
+            FROM ride_dispatch_notifications
+            WHERE status = 'EN_ROUTE'
+              AND COALESCE(journey_phase, 'PICKUP') = 'DROPOFF'
+              AND driver_lat IS NOT NULL AND driver_lng IS NOT NULL
+            """
+        ).fetchall()
+    for row in rows:
+        latitude = float_from_value(row_value(row, "driver_lat"))
+        longitude = float_from_value(row_value(row, "driver_lng"))
+        if valid_ride_coordinate_pair(latitude, longitude):
+            notify_driver_arrival_check(int(row_value(row, "id") or 0), latitude, longitude)
+
+
 def notify_rider_no_show_prompts() -> None:
     """Prompt riders once when the driver no-show reporting window opens."""
     due: list[tuple[int, str, str, str]] = []
@@ -30321,6 +30346,7 @@ def start_mobile_push_scheduler() -> None:
             try:
                 process_mobile_push_outbox(250)
                 check_expo_push_receipts(500)
+                notify_driver_arrival_fallbacks()
                 notify_rider_no_show_prompts()
             except Exception as exc:
                 print(f"Mobile push worker failed: {exc}")
