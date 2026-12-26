@@ -314,6 +314,25 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         search.assert_called_once_with("The Pinery, CO", "Ent Credit Union Parker CO", use_city_bias=True)
         self.assertEqual((resolved[0]["lat"], resolved[0]["lng"]), (39.5181, -104.7614))
 
+    def test_numbered_apartment_address_uses_geoapify_exact_fallback(self):
+        geo_point = {
+            "label": "300 E 17th Ave, Denver, CO",
+            "lat": 39.7436,
+            "lng": -104.9814,
+        }
+        with patch.object(app, "ride_point", return_value={}), patch.object(
+            app, "ride_known_popular_cities", return_value=[]
+        ), patch.object(app, "geoapify_place_autocomplete", return_value=[geo_point]) as geo, patch.object(
+            app, "google_ride_place_text_search", side_effect=AssertionError("Geoapify should resolve residential addresses first")
+        ):
+            resolved = app.ride_place_suggestions(
+                "Denver, CO", "300 East 17th Apartments", resolve_exact=True
+            )
+        geo.assert_called_once_with(
+            "Denver, CO", "300 East 17th Apartments, Denver, CO", limit=3
+        )
+        self.assertEqual((resolved[0]["lat"], resolved[0]["lng"]), (39.7436, -104.9814))
+
     @patch.object(app, "send_mobile_push_for_users")
     def test_first_time_driver_can_list_without_profile_or_insurance(self, _mock_push):
         token = "first-time-driver-token"

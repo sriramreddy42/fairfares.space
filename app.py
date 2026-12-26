@@ -22063,6 +22063,18 @@ def ride_query_should_geocode_directly(query: str, city: str = "") -> bool:
         return True
     if re.search(r"\b(st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|ct|court|way)\b", clean_query, flags=re.IGNORECASE):
         return True
+    # Residential addresses are often entered as a street number plus a
+    # directional/street name and a building type, e.g. "300 East 17th
+    # Apartments".  They do not always contain a suffix such as "Street";
+    # still send them through exact geocoding instead of treating them as a
+    # broad place-name search.
+    if re.search(
+        r"^\d+\s+(?:(?:north|south|east|west|n|s|e|w)\s+)?[a-z0-9][a-z0-9'’-]*(?:\s+[a-z0-9][a-z0-9'’-]*){0,6}\s+"
+        r"(?:apartments?|apartment|residential|complex|society|tower|building|block|suite|unit)\b",
+        clean_query,
+        flags=re.IGNORECASE,
+    ):
+        return True
     if re.search(r"\b(airport|airfield)\b", clean_query, flags=re.IGNORECASE):
         return True
     # A member often enters a destination as a business name plus its city,
@@ -22762,6 +22774,17 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
             point = verified_housing_place(scope_city, query) or cached_geo_location_point(query, city=scope_city)
         if not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")) and (known_cities := ride_known_popular_cities(query, city, limit=1, exact=True)):
             point = known_cities[0]
+        # Geoapify autocomplete is the primary low-cost resolver for typed
+        # addresses.  Exact submission previously skipped it and went straight
+        # to the paid Places fallback, which left numbered apartment addresses
+        # unresolved when Google was unavailable or returned no result.
+        if not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")) and ride_query_should_geocode_directly(query, city):
+            geo_query = query
+            if city and city.casefold() not in query.casefold():
+                geo_query = f"{query}, {city}"
+            geo_matches = geoapify_place_autocomplete(city, geo_query, limit=3)
+            if geo_matches:
+                point = geo_matches[0]
         # One paid lookup, and only after the member taps Find rides/List ride.
         if not local_only and not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")):
             point = google_ride_place_text_search(city, query, use_city_bias=use_city_bias)
