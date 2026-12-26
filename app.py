@@ -23365,6 +23365,25 @@ def ride_post_timezone(row: sqlite3.Row | dict[str, object]) -> ZoneInfo:
     return FAIRFARES_TZ
 
 
+def pickup_points_match(first: object, second: object, tolerance_miles: float = 0.05) -> bool:
+    """Treat GPS jitter around one pickup as the same physical stop.
+
+    Geocoders can return slightly different coordinates for the same named
+    building or station. Those riders should share one arrival time rather
+    than being given a second road leg through the same pickup.
+    """
+    try:
+        first_lat = float(row_value(first, "origin_lat"))
+        first_lng = float(row_value(first, "origin_lng"))
+        second_lat = float(row_value(second, "origin_lat"))
+        second_lng = float(row_value(second, "origin_lng"))
+    except (TypeError, ValueError):
+        return False
+    if not valid_ride_coordinate_pair(first_lat, first_lng) or not valid_ride_coordinate_pair(second_lat, second_lng):
+        return False
+    return distance_miles_between(first_lat, first_lng, second_lat, second_lng) <= tolerance_miles
+
+
 def ride_post_expired(
     row: sqlite3.Row | dict[str, object],
     now: datetime | None = None,
@@ -23437,7 +23456,7 @@ def driver_no_show_deadline(con, request_row, offer_id, status, phase, notificat
                 """
                 SELECT 1 FROM ride_dispatch_notifications
                 WHERE driver_ride_post_id = ? AND stop_order > 0 AND stop_order < ?
-                  AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+                  AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
                   AND COALESCE(journey_phase, 'PICKUP') = 'PICKUP'
                 LIMIT 1
                 """,
@@ -23504,9 +23523,17 @@ def refresh_pickup_eta_plan(driver_user_id: int, offer_id: int, latitude: float,
             start = {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}
             continue
         destination = {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}
-        route = road_route_totals([start, destination])
+        # Riders at one physical pickup share the same arrival time. Small
+        # geocoding differences must not create a second road leg.
+        same_pickup = distance_miles_between(
+            start["lat"], start["lng"], destination["lat"], destination["lng"]
+        ) <= 0.05
+        route = None if same_pickup else road_route_totals([start, destination])
         if route:
             cumulative += max(0, int(route[1] or 0))
+            eta_at = base + timedelta(minutes=cumulative)
+            updates.append((eta_at.strftime("%Y-%m-%d %H:%M:%S"), int(row_value(row, "dispatch_id") or 0)))
+        elif same_pickup:
             eta_at = base + timedelta(minutes=cumulative)
             updates.append((eta_at.strftime("%Y-%m-%d %H:%M:%S"), int(row_value(row, "dispatch_id") or 0)))
         start = destination
@@ -24584,7 +24611,10 @@ def replan_active_ride_stops(
             candidate = point(row, "PICKUP")
             return (
                 distance_miles_between(start[0], start[1], candidate[0], candidate[1]) if candidate and valid_ride_coordinate_pair(*start) else float("inf"),
-                str(row_value(row, "ride_public_id") or ""),
+                # If coordinates are unavailable, preserve dispatch/acceptance
+                # order instead of sorting opaque public IDs. This keeps rider
+                # 1/2/3 sequencing deterministic for no-show windows.
+                str(int(row_value(row, "dispatch_id") or 0)).zfill(12),
             )
         chosen = min(waiting_pickups, key=pickup_key)
         ordered_pickups.append(chosen)
@@ -24601,7 +24631,7 @@ def replan_active_ride_stops(
             candidate = point(row, "DROPOFF")
             return (
                 distance_miles_between(start[0], start[1], candidate[0], candidate[1]) if candidate and valid_ride_coordinate_pair(*start) else float("inf"),
-                str(row_value(row, "ride_public_id") or ""),
+                str(int(row_value(row, "dispatch_id") or 0)).zfill(12),
             )
         chosen = min(future_dropoffs, key=dropoff_key)
         ordered_dropoffs.append(chosen)
@@ -49179,6 +49209,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                        notifications.dropoff_distance_miles AS dispatch_dropoff_distance_miles,
                        notifications.route_deviation_miles AS dispatch_route_deviation_miles,
                        notifications.route_deviation_minutes AS dispatch_route_deviation_minutes,
+                       notifications.pickup_eta_at,
+                       notifications.pickup_eta_calculated_at,
                        notifications.notified_at AS dispatch_notified_at,
                        notifications.responded_at AS dispatch_responded_at,
                        notifications.cancellation_reason AS dispatch_cancellation_reason,
@@ -49420,6 +49452,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 payload["dispatchPhase"] = str(row_value(row, "dispatch_phase") or "PICKUP").upper()
                 rider_deadline = rider_no_show_deadline(row, dispatch_status, payload["dispatchPhase"])
                 payload["pickupEtaAt"] = row_value(row, "pickup_eta_at")
+                # Do not present the rider's requested time as the driver's
+                # calculated pickup time. Until a fresh driver GPS ETA exists,
+                # the schedule is genuinely unknown (especially for multiple
+                # riders sharing one pickup point).
+                if not payload["pickupEtaAt"] and dispatch_status in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"}:
+                    payload["pickupTime"] = "Time pending"
                 if rider_deadline:
                     payload["riderNoShowAt"] = rider_deadline.isoformat()
                     payload["canReportRiderNoShow"] = datetime.now(rider_deadline.tzinfo) >= rider_deadline
@@ -50010,12 +50048,15 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 str(row_value(row, "ride_public_id") or ""),
             ))
             for row in waiting:
-                route = road_route_totals([
-                    start,
-                    {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))},
-                ])
+                destination = {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}
+                same_pickup = distance_miles_between(
+                    start["lat"], start["lng"], destination["lat"], destination["lng"]
+                ) <= 0.05
+                route = None if same_pickup else road_route_totals([start, destination])
+                if same_pickup:
+                    route = (0, 0)
                 ordered.append((row, route[0] if route else None, route[1] if route else None))
-                start = {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}
+                start = destination
             waiting = []
         # Never reshuffle a rider the driver has already started toward or has
         # reached. That makes the displayed order dependable for everyone.
@@ -50031,7 +50072,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         while waiting:
             choices: list[tuple[sqlite3.Row, float | None, int | None]] = []
             for row in waiting:
-                route = road_route_totals([start, {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}])
+                destination = {"lat": float(row_value(row, "origin_lat")), "lng": float(row_value(row, "origin_lng"))}
+                same_pickup = distance_miles_between(
+                    start["lat"], start["lng"], destination["lat"], destination["lng"]
+                ) <= 0.05
+                route = (0, 0) if same_pickup else road_route_totals([start, destination])
                 choices.append((row, route[0] if route else None, route[1] if route else None))
             choices.sort(key=lambda item: (item[2] is None, item[2] if item[2] is not None else 10**9, str(row_value(item[0], "ride_public_id") or "")))
             chosen = choices[0]
