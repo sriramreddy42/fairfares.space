@@ -992,6 +992,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   } | null>(null);
   const [activeRideRouteCoordinates, setActiveRideRouteCoordinates] = useState<Array<{ latitude: number; longitude: number }>>([]);
   const activeRideRouteIdentityRef = useRef("");
+  const activeRideRouteFetchRef = useRef<{ identity: string; point: { latitude: number; longitude: number } } | null>(null);
   const activeRideJourneyRef = useRef<ScrollView>(null);
   const [activeRideJourneyFocusIndex, setActiveRideJourneyFocusIndex] = useState(0);
   const [driverPinEntry, setDriverPinEntry] = useState("");
@@ -3995,10 +3996,18 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     const routeIdentity = `${routeRideId}:${routePhase}:${routeTarget.latitude}:${routeTarget.longitude}`;
     if (activeRideRouteIdentityRef.current !== routeIdentity) {
       activeRideRouteIdentityRef.current = routeIdentity;
+      activeRideRouteFetchRef.current = null;
       setActiveRideRouteCoordinates([]);
     }
+    const lastFetch = activeRideRouteFetchRef.current;
+    const movedMiles = lastFetch ? rideMapDistanceMiles(lastFetch.point, routeDriverPoint) : Infinity;
+    const routeNeedsRefresh = !lastFetch
+      || lastFetch.identity !== routeIdentity
+      || movedMiles >= 0.1;
+    if (!routeNeedsRefresh) return undefined;
     let cancelled = false;
     const refresh = async () => {
+      activeRideRouteFetchRef.current = { identity: routeIdentity, point: routeDriverPoint };
       try {
         const result = await getActiveRideRoute({
           rideId: routeRideId,
@@ -4015,8 +4024,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       }
     };
     void refresh();
-    const timer = setInterval(() => void refresh(), 15_000);
-    return () => { cancelled = true; clearInterval(timer); };
+    return () => { cancelled = true; };
   }, [activeAskRide?.id, routeRideId, routePhase, activeRideCanRenderMap, routeActive, routeDriverPoint?.latitude, routeDriverPoint?.longitude, routeTarget?.latitude, routeTarget?.longitude]);
   const activeRidePickupWaypoints = useMemo(() => {
     if (!activeAskRideIsDriver) return [];
