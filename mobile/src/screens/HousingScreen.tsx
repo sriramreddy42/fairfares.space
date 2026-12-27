@@ -778,6 +778,12 @@ export function HousingScreen({
   const [rideDriverVerificationBusy, setRideDriverVerificationBusy] = useState(false);
   const [repeatSelection, setRepeatSelection] = useState<{offer: string; ids: string[]} | null>(null);
   const [rideRows, setRideRows] = useState<RidePost[]>([]);
+  const [rideSearchMapPoints, setRideSearchMapPoints] = useState<{
+    originLat: number | null;
+    originLng: number | null;
+    destinationLat: number | null;
+    destinationLng: number | null;
+  } | null>(null);
   const [rideActivityRows, setRideActivityRows] = useState<RidePost[]>([]);
   // Keep a short-lived local tombstone after deleting a route. An older
   // activity response may still be in flight; it must not flash the route
@@ -2390,6 +2396,16 @@ export function HousingScreen({
         return;
       }
       const searchRideType: RideType = "CARPOOL_OFFER";
+      // Freeze the rider's requested route for the result map. The form can
+      // continue receiving autocomplete updates while the search response is
+      // in flight; the map must not briefly render those stale/intermediate
+      // coordinates.
+      setRideSearchMapPoints({
+        originLat: nextRideForm.originLat ?? null,
+        originLng: nextRideForm.originLng ?? null,
+        destinationLat: nextRideForm.destinationLat ?? null,
+        destinationLng: nextRideForm.destinationLng ?? null,
+      });
       const rides = await getRides(nextRideForm.city, nextRideForm.origin, nextRideForm.destination, searchRideType, {
         originLat: nextRideForm.originLat,
         originLng: nextRideForm.originLng,
@@ -3936,10 +3952,10 @@ export function HousingScreen({
     const selectedDriverOffer = driverOffers.find((ride) => `offer:${ride.id}` === selectedRideChoice) || null;
     const mapRouteOrigin = selectedDriverOffer?.origin || rideForm.origin;
     const mapRouteDestination = selectedDriverOffer?.destination || rideForm.destination;
-    const mapOriginLat = selectedDriverOffer?.originLat ?? rideForm.originLat;
-    const mapOriginLng = selectedDriverOffer?.originLng ?? rideForm.originLng;
-    const mapDestinationLat = selectedDriverOffer?.destinationLat ?? rideForm.destinationLat;
-    const mapDestinationLng = selectedDriverOffer?.destinationLng ?? rideForm.destinationLng;
+    const mapOriginLat = selectedDriverOffer?.originLat ?? rideSearchMapPoints?.originLat ?? rideForm.originLat;
+    const mapOriginLng = selectedDriverOffer?.originLng ?? rideSearchMapPoints?.originLng ?? rideForm.originLng;
+    const mapDestinationLat = selectedDriverOffer?.destinationLat ?? rideSearchMapPoints?.destinationLat ?? rideForm.destinationLat;
+    const mapDestinationLng = selectedDriverOffer?.destinationLng ?? rideSearchMapPoints?.destinationLng ?? rideForm.destinationLng;
     const validRideMapPoint = (latitude: unknown, longitude: unknown) =>
       typeof latitude === "number"
       && Number.isFinite(latitude)
