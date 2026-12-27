@@ -991,6 +991,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     source?: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE";
   } | null>(null);
   const [activeRideRouteCoordinates, setActiveRideRouteCoordinates] = useState<Array<{ latitude: number; longitude: number }>>([]);
+  const activeRideRouteIdentityRef = useRef("");
   const activeRideJourneyRef = useRef<ScrollView>(null);
   const [activeRideJourneyFocusIndex, setActiveRideJourneyFocusIndex] = useState(0);
   const [driverPinEntry, setDriverPinEntry] = useState("");
@@ -3988,7 +3989,13 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   useEffect(() => {
     if (!activeAskRide || !routeRideId || !routeActive || !routeDriverPoint || !routeTarget || !activeRideCanRenderMap) {
       setActiveRideRouteCoordinates([]);
+      activeRideRouteIdentityRef.current = "";
       return undefined;
+    }
+    const routeIdentity = `${routeRideId}:${routePhase}:${routeTarget.latitude}:${routeTarget.longitude}`;
+    if (activeRideRouteIdentityRef.current !== routeIdentity) {
+      activeRideRouteIdentityRef.current = routeIdentity;
+      setActiveRideRouteCoordinates([]);
     }
     let cancelled = false;
     const refresh = async () => {
@@ -4000,8 +4007,12 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
           driverLatitude: routeDriverPoint.latitude,
           driverLongitude: routeDriverPoint.longitude,
         });
-        if (!cancelled && result.ok) setActiveRideRouteCoordinates(result.coordinates || []);
-      } catch { if (!cancelled) setActiveRideRouteCoordinates([]); }
+        if (!cancelled && result.ok && result.coordinates?.length) setActiveRideRouteCoordinates(result.coordinates);
+      } catch {
+        // Keep the last successful road geometry during transient route,
+        // provider, or driver-location failures. Clearing it here makes the
+        // map visibly jump back to a misleading straight-line fallback.
+      }
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 15_000);
