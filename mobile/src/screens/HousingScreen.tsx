@@ -464,6 +464,16 @@ function flexibleRideSchedule(date = todayIsoDate()) {
   return { pickupDate: date, startDate: date, pickupTime: "", departureFlexMinutes: "1440" };
 }
 
+function isSpecificRideLocationText(value: string) {
+  return /\d/.test(value)
+    || /\b(?:airport|apartments?|apt|station|terminal|building|ave(?:nue)?|street|st\.?|road|rd\.?|boulevard|blvd\.?|colony)\b/i.test(value);
+}
+
+function isBroadRidePlaceLabel(value: string) {
+  const firstPart = value.split(",")[0].trim();
+  return firstPart.split(/\s+/).length <= 2 && !isSpecificRideLocationText(value);
+}
+
 function formatDateLabel(dateText: string) {
   const date = new Date(`${dateText}T00:00:00`);
   if (Number.isNaN(date.getTime())) return dateText || "Choose date";
@@ -1939,13 +1949,24 @@ export function HousingScreen({
 
   function chooseLocalRidePlace(place: RidePlaceSuggestion) {
     const selectedField = rideFocusedField;
+    const typedValue = rideForm[selectedField].trim();
     if (selectedField === "origin") cancelPickupDetection();
     const hasCoordinates = hasRideCoordinates(place.lat, place.lng);
     if (!hasCoordinates) return;
+    // Never replace a precise typed address with a broad city autocomplete
+    // result. The exact resolver will obtain coordinates when the member taps
+    // Find rides/List ride.
+    if (isSpecificRideLocationText(typedValue) && isBroadRidePlaceLabel(place.label)) return;
     if (place.source === "previous-selection" && !rideSelections.find(selectedField, rideForm[selectedField], selectionContext)) {
       setExtraPlace(null);
       return;
     }
+    // Keep a specific address the member typed as the visible/submitted label.
+    // The selected provider coordinates are still retained for routing. This
+    // prevents a broad provider label (for example, "Lochbuie, CO") from
+    // replacing an entered street address before the backend sees it.
+    const preserveTypedAddress = isSpecificRideLocationText(typedValue);
+    const displayValue = preserveTypedAddress ? typedValue : place.label;
     const stop = personalStop(place, rideForm[selectedField]);
     if (stop && stop.lat != null && stop.lng != null && place.source !== "personal") personal.change(stop, "use");
     if (place.source === "google-place-search" && hasCoordinates) {
@@ -1955,8 +1976,8 @@ export function HousingScreen({
     } else if (place.source !== "previous-selection") {
       rideSelections.forget(selectedField);
     }
-    selectedRideSuggestionRef.current = place.label;
-    selectedRideLabelsRef.current[selectedField] = place.label;
+    selectedRideSuggestionRef.current = displayValue;
+    selectedRideLabelsRef.current[selectedField] = displayValue;
     rideSuggestionSelectionGuardRef.current = {
       field: selectedField,
       previous: rideForm[selectedField],
@@ -1965,12 +1986,12 @@ export function HousingScreen({
     setRideLocalSuggestions([]);
     setRideForm((current) => ({
       ...current,
-      [selectedField]: place.label,
+      [selectedField]: displayValue,
       privatePoints: privateStop(place)
         ? (current.privatePoints ?? 0) | (selectedField === "origin" ? 1 : 2)
         : (current.privatePoints ?? 0) & (selectedField === "origin" ? 2 : 1),
       ...(selectedField === "origin"
-        ? { city: place.label, originLat: hasCoordinates ? place.lat : null, originLng: hasCoordinates ? place.lng : null }
+        ? { city: preserveTypedAddress ? current.city : place.label, originLat: hasCoordinates ? place.lat : null, originLng: hasCoordinates ? place.lng : null }
         : { destinationLat: hasCoordinates ? place.lat : null, destinationLng: hasCoordinates ? place.lng : null })
     }));
     if (selectedField === "origin") {
@@ -2228,11 +2249,23 @@ export function HousingScreen({
     }
     let effectiveDestination = submittedDestination;
     const listingRide = requestedRideType === "CARPOOL_OFFER";
+    const preserveSpecificLocationText = (typed: string, resolved?: string) => {
+      if (!resolved || !isSpecificRideLocationText(typed)) return resolved || typed;
+      const broad = isBroadRidePlaceLabel(resolved);
+      return broad ? typed.trim() : resolved;
+    };
     const destinationAlreadyPicked = Boolean(
       selectedDestination && hasRideCoordinates(selectedDestination.lat, selectedDestination.lng)
     ) || Boolean(
       formSnapshot.destination.trim() && hasRideCoordinates(formSnapshot.destinationLat, formSnapshot.destinationLng)
     );
+    // A broad autocomplete selection must not lock in a city-center point for
+    // a specific address. Re-resolve numbered streets, airports and apartment
+    // names at submit time so route matching uses their actual coordinates.
+    const destinationNeedsExactResolution = isSpecificRideLocationText(effectiveDestination)
+      && selectedRideLabelsRef.current.destination !== effectiveDestination;
+    const originNeedsExactResolution = isSpecificRideLocationText(effectiveOrigin)
+      && selectedRideLabelsRef.current.origin !== effectiveOrigin;
     if (!listingRide) {
       setSavedUnmatchedRideId("");
       setRideRequestStatus("");
@@ -2250,11 +2283,15 @@ export function HousingScreen({
       });
       return usePlace ? matches[0] : undefined;
     }
+    // Keep the member's precise text for the route summary when a resolver
+    // returns only a broad city label (for example, "Denver") for a specific
+    // address such as an airport or apartment. Coordinates still come from
+    // the selected result; the visible route must not silently lose detail.
     setRidePlanBusy(true);
     try {
       let originPoint: RidePlaceSuggestion | undefined;
       const originAlreadyPicked = Boolean(
-        formSnapshot.origin.trim() && hasRideCoordinates(formSnapshot.originLat, formSnapshot.originLng)
+        formSnapshot.origin.trim() && hasRideCoordinates(formSnapshot.originLat, formSnapshot.originLng) && !originNeedsExactResolution
       );
       if (!originAlreadyPicked) {
         // Resolve manually typed origins without the device/current-city bias.
@@ -2264,12 +2301,14 @@ export function HousingScreen({
           const originMatches = await getRidePlaceSuggestions(formSnapshot.city, effectiveOrigin, false, false, true);
           originPoint = await resolvePlace(effectiveOrigin, originMatches, "Confirm pickup");
           if (!originPoint) return;
-          if (originPoint?.label && selectedRideLabelsRef.current.origin !== effectiveOrigin) effectiveOrigin = originPoint.label;
+          if (originPoint?.label && selectedRideLabelsRef.current.origin !== effectiveOrigin) {
+            effectiveOrigin = preserveSpecificLocationText(effectiveOrigin, originPoint.label);
+          }
         }
       }
       const routeCity = effectiveOrigin;
       let destinationPoint: RidePlaceSuggestion | undefined = selectedDestination;
-      if (!destinationAlreadyPicked) {
+      if (!destinationAlreadyPicked || destinationNeedsExactResolution) {
         const broadDestination = looksLikeBroadRideCityQuery(effectiveDestination);
         const destinationMatches = await getRidePlaceSuggestions(
           broadDestination ? "" : routeCity,
@@ -2281,7 +2320,7 @@ export function HousingScreen({
         destinationPoint = await resolvePlace(effectiveDestination, destinationMatches, "Confirm destination");
         if (!destinationPoint) return;
         if (destinationPoint?.label && selectedRideLabelsRef.current.destination !== effectiveDestination) {
-          effectiveDestination = destinationPoint.label;
+          effectiveDestination = preserveSpecificLocationText(effectiveDestination, destinationPoint.label);
         }
       }
       selectedRideSuggestionRef.current = effectiveDestination;
@@ -4503,8 +4542,8 @@ export function HousingScreen({
                             <View style={styles.rideOfferRailDot} />
                           </View>
                           <View style={styles.rideOfferRouteCopy}>
-                            <Text style={styles.rideOfferPlace} numberOfLines={1}>{offer.origin.split(",")[0] || offer.origin}</Text>
-                            <Text style={styles.rideOfferPlace} numberOfLines={1}>{offer.destination.split(",")[0] || offer.destination}</Text>
+                            <Text style={styles.rideOfferPlace} numberOfLines={2}>{offer.origin}</Text>
+                            <Text style={styles.rideOfferPlace} numberOfLines={2}>{offer.destination}</Text>
                           </View>
                           <View style={styles.rideOfferFare}>
                             <Text style={[styles.rideOfferFareValue, expired && styles.rideChoicePriceExpired]}>{offer.contributionPerSeat ? `${offer.currencySymbol || ""}${Number(offer.contributionPerSeat).toFixed(0)}` : "Open"}</Text>
