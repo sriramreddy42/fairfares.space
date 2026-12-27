@@ -22275,6 +22275,22 @@ def ride_display_label(raw_label: str, resolved_point: dict[str, object], city: 
         return fallback
     if fallback and resolved and city_root and resolved.lower() == city_root and fallback.lower() != city_root:
         return fallback
+    # Geocoders sometimes resolve a specific typed address to only its
+    # enclosing municipality (for example, "123 Main St, Denver, CO" to
+    # "Lochbuie, CO"). Keep the member's specific text as the display label;
+    # the resolved coordinates are still used for map matching and routing.
+    broad_city_result = bool(
+        resolved
+        and len(resolved.split(",")) <= 3
+        and not re.search(r"\d|\b(?:airport|station|university|hotel|mall|apartments?)\b", resolved, re.IGNORECASE)
+    )
+    typed_specific_address = bool(
+        fallback
+        and (re.search(r"\b\d{1,6}\b", fallback) or "," in fallback)
+        and ride_query_should_geocode_directly(fallback, city)
+    )
+    if typed_specific_address and broad_city_result:
+        return fallback
     return resolved or fallback or city_label or "Location open"
 
 
