@@ -3820,6 +3820,10 @@ export function HousingScreen({
 
   function updateRideForm<K extends keyof RideInput>(key: K, value: RideInput[K]) {
     if (key === "origin") {
+      // A pending GPS lookup must not overwrite an address the member has
+      // started typing or selected from the place results.
+      pickupRevision.current += 1;
+      pickupEditorInFlight.current = null;
       cancelPickupDetection();
       selectedRideLabelsRef.current.origin = "";
     }
