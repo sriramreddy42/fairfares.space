@@ -2250,9 +2250,10 @@ export function HousingScreen({
     let effectiveDestination = submittedDestination;
     const listingRide = requestedRideType === "CARPOOL_OFFER";
     const preserveSpecificLocationText = (typed: string, resolved?: string) => {
-      if (!resolved || !isSpecificRideLocationText(typed)) return resolved || typed;
-      const broad = isBroadRidePlaceLabel(resolved);
-      return broad ? typed.trim() : resolved;
+      // The resolved suggestion supplies coordinates only. Keep the exact
+      // text currently shown to the member as the route label, including city
+      // names and manually entered addresses.
+      return typed.trim() || resolved || "";
     };
     const destinationAlreadyPicked = Boolean(
       selectedDestination && hasRideCoordinates(selectedDestination.lat, selectedDestination.lng)

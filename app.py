@@ -300,6 +300,8 @@ _RIDE_LIVE_ROUTE_CACHE: dict[tuple, tuple[float, float, float, dict[str, object]
 _RIDE_LIVE_ROUTE_CACHE_LOCK = threading.Lock()
 _RIDE_ROUTE_PROVIDER_CACHE: OrderedDict[tuple[tuple[float, float], ...], tuple[float, tuple[float, int, str] | None]] = OrderedDict()
 _RIDE_ROUTE_PROVIDER_CACHE_LOCK = threading.Lock()
+_RIDE_ROUTE_GEOMETRY_CACHE: OrderedDict[tuple[str, str, tuple[float, float], tuple[float, float]], tuple[float, list[dict[str, float]]]] = OrderedDict()
+_RIDE_ROUTE_GEOMETRY_CACHE_LOCK = threading.Lock()
 _RIDE_REVERSE_GEOCODE_CACHE: OrderedDict[tuple[int, int], tuple[float, str]] = OrderedDict()
 _RIDE_REVERSE_GEOCODE_CACHE_LOCK = threading.Lock()
 _APPLICATION_SECRET_LOCK = threading.Lock()
@@ -319,6 +321,8 @@ RIDE_LIVE_ROUTE_CACHE_SECONDS = positive_int_env("FAIRFARES_RIDE_LIVE_ROUTE_CACH
 # live driver tracking well below the free-tier routing request allowance.
 RIDE_ROUTE_PROVIDER_CACHE_SECONDS = positive_int_env("FAIRFARES_ROUTE_CACHE_SECONDS", 5 * 60)
 RIDE_ROUTE_PROVIDER_CACHE_MAX_ENTRIES = positive_int_env("FAIRFARES_ROUTE_CACHE_MAX_ENTRIES", 2_000)
+RIDE_ROUTE_GEOMETRY_CACHE_SECONDS = positive_int_env("FAIRFARES_ROUTE_GEOMETRY_CACHE_SECONDS", 45)
+RIDE_ROUTE_GEOMETRY_CACHE_MAX_ENTRIES = positive_int_env("FAIRFARES_ROUTE_GEOMETRY_CACHE_MAX_ENTRIES", 2_000)
 RIDE_REVERSE_GEOCODE_CACHE_SECONDS = positive_int_env("FAIRFARES_RIDE_REVERSE_GEOCODE_CACHE_SECONDS", 24 * 60 * 60)
 RIDE_REVERSE_GEOCODE_CACHE_MAX_ENTRIES = positive_int_env("FAIRFARES_RIDE_REVERSE_GEOCODE_CACHE_MAX_ENTRIES", 10_000)
 SESSION_CLEANUP_INTERVAL_SECONDS = positive_int_env("FAIRFARES_SESSION_CLEANUP_SECONDS", 10 * 60)
@@ -19589,6 +19593,50 @@ def geoapify_route_response(points: list[dict[str, float]]) -> tuple[tuple[float
     return (meters / 1609.344, int(math.ceil(seconds / 60.0)) if seconds > 0 else 0), "ok"
 
 
+def geoapify_route_geometry(points: list[dict[str, float]]) -> list[dict[str, float]] | None:
+    """Return Geoapify's road geometry as mobile-map latitude/longitude points."""
+    api_key = geoapify_routing_key()
+    clean_points = clean_route_points(points)
+    if not api_key or len(clean_points) < 2:
+        return None
+    params = {"waypoints": "|".join(f"{p['lat']},{p['lng']}" for p in clean_points), "mode": "drive", "apiKey": api_key}
+    try:
+        payload = google_api_get(f"https://api.geoapify.com/v1/routing?{urllib.parse.urlencode(params)}")
+        geometry = (payload.get("features") or [{}])[0].get("geometry") or {}
+        coordinates = geometry.get("coordinates")
+        if geometry.get("type") == "MultiLineString":
+            coordinates = [point for segment in coordinates or [] for point in segment]
+        result = [{"latitude": float(point[1]), "longitude": float(point[0])} for point in coordinates or []
+                  if isinstance(point, (list, tuple)) and len(point) >= 2]
+        return result if len(result) >= 2 else None
+    except Exception:
+        return None
+
+
+def cached_ride_route_geometry(ride_id: str, phase: str, points: list[dict[str, float]]) -> list[dict[str, float]] | None:
+    clean_points = clean_route_points(points)
+    if len(clean_points) < 2:
+        return None
+    key = (ride_id, phase, (round(clean_points[0]["lat"], 5), round(clean_points[0]["lng"], 5)),
+           (round(clean_points[-1]["lat"], 5), round(clean_points[-1]["lng"], 5)))
+    now = time.monotonic()
+    with _RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
+        cached = _RIDE_ROUTE_GEOMETRY_CACHE.get(key)
+        if cached and cached[0] > now:
+            _RIDE_ROUTE_GEOMETRY_CACHE.move_to_end(key)
+            return cached[1]
+        if cached:
+            _RIDE_ROUTE_GEOMETRY_CACHE.pop(key, None)
+    geometry = geoapify_route_geometry(clean_points)
+    if geometry:
+        with _RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
+            _RIDE_ROUTE_GEOMETRY_CACHE[key] = (now + RIDE_ROUTE_GEOMETRY_CACHE_SECONDS, geometry)
+            _RIDE_ROUTE_GEOMETRY_CACHE.move_to_end(key)
+            while len(_RIDE_ROUTE_GEOMETRY_CACHE) > RIDE_ROUTE_GEOMETRY_CACHE_MAX_ENTRIES:
+                _RIDE_ROUTE_GEOMETRY_CACHE.popitem(last=False)
+    return geometry
+
+
 def geoapify_route_totals(points: list[dict[str, float]]) -> tuple[float, int] | None:
     totals, _status = geoapify_route_response(points)
     return totals
@@ -34165,6 +34213,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "/api/mobile/rides/share": self.manage_trip_share,
             "/api/trip-status": self.read_trip_share,
             "/api/mobile/rides/driver-location": self.api_mobile_update_ride_driver_location,
+            "/api/mobile/ride-route": self.api_mobile_ride_route,
             "/api/mobile/rides/rating": self.api_mobile_ride_rating,
             "/api/mobile/user-rating": self.api_mobile_user_rating,
             "/api/mobile/rides/driver-profile": self.api_mobile_save_ride_driver_profile,
@@ -49968,6 +50017,62 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         )
         self.send_json({"ok": True, "score": score, "summary": summary})
 
+    def api_mobile_ride_route(self) -> None:
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "login_required": True, "error": "Login is required to view a ride route."}, 401)
+            return
+        payload = self.read_json_body()
+        ride_id = clean_text_value(payload.get("rideId") or payload.get("ride_id"), 40)
+        phase = clean_text_value(payload.get("phase"), 20).upper()
+        target = payload.get("targetStop") if isinstance(payload.get("targetStop"), dict) else {}
+        try:
+            driver_lat, driver_lng = float(payload.get("driverLatitude")), float(payload.get("driverLongitude"))
+            target_lat, target_lng = float(target.get("latitude")), float(target.get("longitude"))
+        except (TypeError, ValueError):
+            self.send_json({"ok": False, "error": "Current driver coordinates and a target stop are required."}, 400)
+            return
+        if not (-90 <= driver_lat <= 90 and -180 <= driver_lng <= 180 and -90 <= target_lat <= 90 and -180 <= target_lng <= 180):
+            self.send_json({"ok": False, "error": "Invalid route coordinates."}, 400)
+            return
+        with db() as con:
+            row = con.execute("""SELECT r.*, d.driver_user_id, d.status, d.journey_phase, d.driver_ride_post_id,
+                d.request_ride_post_id
+                FROM ride_posts r JOIN ride_dispatch_notifications d ON d.request_ride_post_id = r.id
+                WHERE r.public_id = ? AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS') LIMIT 1""", (ride_id,)).fetchone()
+            if not row:
+                self.send_json({"ok": False, "error": "Active ride not found."}, 404)
+                return
+            user_id = int(row_value(user, "id") or 0)
+            if user_id not in {int(row_value(row, "user_id") or 0), int(row_value(row, "driver_user_id") or 0)}:
+                self.send_json({"ok": False, "error": "You are not a participant in this ride."}, 403)
+                return
+            server_phase = str(row_value(row, "journey_phase") or "PICKUP").upper()
+            if phase not in {"PICKUP", "ONBOARD", "DROPOFF"}:
+                self.send_json({"ok": False, "error": "A valid ride phase is required."}, 400)
+                return
+            if phase != server_phase:
+                self.send_json({"ok": False, "error": "The ride phase has changed. Refresh and try again."}, 409)
+                return
+            if not live_dispatch_current(con, row):
+                self.send_json({"ok": False, "error": "This ride is no longer active."}, 409)
+                return
+            # The endpoint accepts only the current participant's target. The
+            # caller never supplies another rider's destination to the client.
+            expected_lat = row_value(row, "destination_lat") if server_phase in {"ONBOARD", "DROPOFF"} else row_value(row, "origin_lat")
+            expected_lng = row_value(row, "destination_lng") if server_phase in {"ONBOARD", "DROPOFF"} else row_value(row, "origin_lng")
+            if abs(float(expected_lat or 0) - target_lat) > 0.01 or abs(float(expected_lng or 0) - target_lng) > 0.01:
+                self.send_json({"ok": False, "error": "That stop is not the active stop for this ride."}, 403)
+                return
+        geometry = cached_ride_route_geometry(
+            ride_id, server_phase,
+            [{"lat": driver_lat, "lng": driver_lng}, {"lat": target_lat, "lng": target_lng}],
+        )
+        if not geometry:
+            self.send_json({"ok": False, "error": "Road route is temporarily unavailable."}, 503)
+            return
+        self.send_json({"ok": True, "coordinates": geometry, "phase": server_phase})
+
     def api_mobile_update_ride_driver_location(self) -> None:
         user = self.current_user(tracking=True)
         if not user:
@@ -51497,8 +51602,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if not valid_ride_coordinate_pair(destination_point.get("lat"), destination_point.get("lng")):
             self.send_json({"ok": False, "error": "We couldn't locate your destination. Choose a suggestion or enter a fuller address."}, 400)
             return
-        origin_label = ride_display_label(origin, origin_point, city)
-        destination_label = ride_display_label(destination, destination_point, city)
+        # Keep exactly what the member entered or selected as the visible
+        # route. Geocoding is only for coordinates and routing; it must never
+        # replace a route label with an enclosing city name.
+        origin_label = clean_text_value(origin, 180) or ride_display_label(origin, origin_point, city)
+        destination_label = clean_text_value(destination, 180) or ride_display_label(destination, destination_point, city)
         public_id = ride_public_id()
         title = clean_text_value(payload.get("title"), 160)
         if not title:

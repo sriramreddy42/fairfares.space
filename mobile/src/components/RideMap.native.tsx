@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from "react";
-import { Platform, StyleSheet } from "react-native";
+import { Platform, StyleSheet, Text, View } from "react-native";
 import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from "react-native-maps";
 
 export type RideMapPoint = {
@@ -7,7 +7,9 @@ export type RideMapPoint = {
   longitude: number;
 };
 
-export function EmbeddedRideMap({ origin, destination, originLabel = "Pickup", destinationLabel = "Destination", waypoints = [], preview = false, tight = false, interactive = true }: { origin: RideMapPoint; destination: RideMapPoint; originLabel?: string; destinationLabel?: string; waypoints?: Array<RideMapPoint & { label?: string }>; preview?: boolean; tight?: boolean; interactive?: boolean }) {
+type RideMapMarkerKind = "pin" | "driver" | "you";
+
+export function EmbeddedRideMap({ origin, destination, routeCoordinates, originLabel = "Pickup", destinationLabel = "Destination", originMarker = "pin", destinationMarker = "pin", waypoints = [], preview = false, tight = false, interactive = true }: { origin: RideMapPoint; destination: RideMapPoint; routeCoordinates?: RideMapPoint[]; originLabel?: string; destinationLabel?: string; originMarker?: RideMapMarkerKind; destinationMarker?: RideMapMarkerKind; waypoints?: Array<RideMapPoint & { label?: string }>; preview?: boolean; tight?: boolean; interactive?: boolean }) {
   const mapRef = useRef<MapView>(null);
   const framedRef = useRef<"preview" | "route" | null>(null);
   const singleStop = !waypoints.length && origin.latitude === destination.latitude && origin.longitude === destination.longitude;
@@ -49,10 +51,26 @@ export function EmbeddedRideMap({ origin, destination, originLabel = "Pickup", d
       rotateEnabled={interactive}
       pitchEnabled={interactive}
     >
-      {!singleStop && <Marker coordinate={origin} title={originLabel} pinColor="#14c98b" />}
+      {!singleStop && <RideMarker coordinate={origin} title={originLabel} kind={originMarker} color="#14c98b" />}
       {waypoints.map((waypoint, index) => <Marker key={`${waypoint.latitude}:${waypoint.longitude}:${index}`} coordinate={waypoint} title={waypoint.label || `Pickup ${index + 1}`} pinColor="#b184ff" />)}
-      <Marker coordinate={destination} title={destinationLabel} pinColor="#4d7cff" />
-      {!singleStop && <Polyline coordinates={[origin, ...waypoints, destination]} strokeColor="#4d7cff" strokeWidth={5} lineDashPattern={[12, 8]} />}
+      <RideMarker coordinate={destination} title={destinationLabel} kind={destinationMarker} color="#4d7cff" />
+      {!singleStop && <Polyline coordinates={routeCoordinates?.length ? routeCoordinates : [origin, ...waypoints, destination]} strokeColor="#4d7cff" strokeWidth={5} lineDashPattern={routeCoordinates?.length ? undefined : [12, 8]} />}
     </MapView>
   );
 }
+
+function RideMarker({ coordinate, title, kind, color }: { coordinate: RideMapPoint; title: string; kind: RideMapMarkerKind; color: string }) {
+  if (kind === "pin") return <Marker coordinate={coordinate} title={title} pinColor={color} />;
+  return (
+    <Marker coordinate={coordinate} title={title}>
+      <View style={[styles.roleMarker, { backgroundColor: color }]}>
+        <Text style={styles.roleMarkerGlyph}>{kind === "driver" ? "🚗" : "👤"}</Text>
+      </View>
+    </Marker>
+  );
+}
+
+const styles = StyleSheet.create({
+  roleMarker: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: "#ffffff", shadowColor: "#001b12", shadowOpacity: 0.3, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 5 },
+  roleMarkerGlyph: { fontSize: 21, textAlign: "center" },
+});

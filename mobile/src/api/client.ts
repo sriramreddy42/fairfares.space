@@ -1252,6 +1252,13 @@ export async function getRideDriverLocation(rideId: string) {
   return result;
 }
 
+export async function getActiveRideRoute(input: { rideId: string; phase: string; targetStop: { latitude: number; longitude: number }; driverLatitude: number; driverLongitude: number }) {
+  return request<{ ok: boolean; phase: string; coordinates: Array<{ latitude: number; longitude: number }> }>("/api/mobile/ride-route", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
 export type RidePickupSequenceItem = {
   rideId: string;
   order: number;

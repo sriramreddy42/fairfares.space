@@ -47,6 +47,35 @@ def fake_ride_point(query: str, city: str = "", **_kwargs):
 
 
 class RideCarpoolMatchingTest(unittest.TestCase):
+    @patch.object(app, "geoapify_route_geometry", return_value=[{"latitude": 1, "longitude": 2}, {"latitude": 3, "longitude": 4}])
+    def test_ride_route_geometry_cache_is_scoped_to_ride(self, provider):
+        with app._RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
+            app._RIDE_ROUTE_GEOMETRY_CACHE.clear()
+        points = [{"lat": 39.7, "lng": -104.9}, {"lat": 39.8, "lng": -105.0}]
+        self.assertIsNotNone(app.cached_ride_route_geometry("ride-a", "PICKUP", points))
+        self.assertIsNotNone(app.cached_ride_route_geometry("ride-a", "PICKUP", points))
+        self.assertIsNotNone(app.cached_ride_route_geometry("ride-b", "PICKUP", points))
+        self.assertEqual(provider.call_count, 2)
+
+    @patch.object(app, "geoapify_route_geometry", return_value=[{"latitude": 39.7, "longitude": -104.9}, {"latitude": 39.8, "longitude": -105.0}])
+    def test_active_ride_route_allows_only_matched_participants_and_hides_other_targets(self, route):
+        with app.db() as con:
+            con.execute("INSERT INTO sessions(token,user_id) VALUES ('route-rider',?),('route-driver',?),('route-outsider',?)", (self.rider_id, self.driver_id, self.insert_user(con, "Outsider", "route-outsider@example.com")))
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Boulder, CO", vehicle_make_model="Toyota")
+            request = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Aurora, CO")
+            con.execute("INSERT INTO ride_dispatch_notifications (request_ride_post_id,driver_ride_post_id,driver_user_id,status,journey_phase) VALUES (?,?,?,'EN_ROUTE','PICKUP')", (request["id"], offer["id"], self.driver_id))
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        try:
+            payload = {"rideId": request["public_id"], "phase": "PICKUP", "targetStop": {"latitude": 39.6133, "longitude": -105.0166}, "driverLatitude": 39.7, "driverLongitude": -104.9}
+            self.assertEqual(self.request_json(server, "POST", "/api/mobile/ride-route", "route-rider", payload)[0], 200)
+            self.assertEqual(self.request_json(server, "POST", "/api/mobile/ride-route", "route-outsider", payload)[0], 403)
+            private_payload = {**payload, "targetStop": {"latitude": 39.7294, "longitude": -104.8319}}
+            self.assertEqual(self.request_json(server, "POST", "/api/mobile/ride-route", "route-rider", private_payload)[0], 403)
+            route.assert_called_once()
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=3)
+
     @patch.object(app, "road_route_totals", side_effect=[(2, 5, "ROAD"), (20, 35, "ROAD")])
     def test_live_eta_follows_next_stop(self, route):
         with patch.object(app, "_RIDE_LIVE_ROUTE_CACHE", {}):
