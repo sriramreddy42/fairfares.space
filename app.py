@@ -24832,7 +24832,13 @@ def apply_ride_dispatch_action(
                     or current_phase != "PICKUP"):
                 return 409, {"ok": False, "error": "This date has changed."}
         # The pickup deadline cannot end an onboard passenger's journey.
-        if (current_phase == "PICKUP" and current_status != "IN_PROGRESS" and ride_post_expired(request_row)
+        # Search expiry applies only to an undispatched request. Once a driver
+        # has accepted the trip, the accepted dispatch remains actionable until
+        # it is completed, cancelled, or resolved through the no-show flow.
+        # Blocking a late driver's EN_ROUTE/ARRIVED transition here caused the
+        # accepted trip to become an apparent "expired" ride instead of
+        # reaching the explicit no-show workflow.
+        if (current_phase == "PICKUP" and current_status == "PENDING" and ride_post_expired(request_row)
                 and action not in {"RIDER_NO_SHOW", "DRIVER_NO_SHOW", "CANCELLED", "RIDER_CANCELLED"}
                 and not continuing_pickup(con, notification["driver_ride_post_id"], current_status)):
             return 409, {"ok": False, "error": "This ride date has passed."}
