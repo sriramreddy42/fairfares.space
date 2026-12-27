@@ -1536,7 +1536,8 @@ export function HousingScreen({
     if (recent) {
       setExtraPlace({ ...recent, label: query, main: query, secondary: "", distanceMiles: null, source: "previous-selection" });
     }
-    setRideLocalSuggestions([]);
+    // Keep the previous results visible while the next provider request is
+    // in flight; clearing them here made a slow response look like no match.
     setRideLocalSuggestionsBusy(true);
     const timer = setTimeout(() => {
       const cityBias = rideForm.city || data?.location.city || discoveryLocation || "";
@@ -1545,7 +1546,9 @@ export function HousingScreen({
       void ridePlaceSearch(cityBias, query, Boolean(cityBias))
         .then(({ suggestions, moreAvailable, popularStop }) => {
           if (cancelled) return;
-          const places = suggestions.filter(place => place.source !== "google" && hasRideCoordinates(place.lat, place.lng));
+          // Geoapify is preferred by the backend, but a valid fallback result
+          // from another configured provider is still a usable address.
+          const places = suggestions.filter(place => hasRideCoordinates(place.lat, place.lng));
           setRideLocalSuggestions(places);
           if (!recent && popularStop && hasRideCoordinates(popularStop.lat, popularStop.lng) && !places.some(p => p.lat === popularStop.lat && p.lng === popularStop.lng)) {
             setExtraPlace(popularStop);
@@ -1568,7 +1571,7 @@ export function HousingScreen({
         })
         .catch(() => { if (!cancelled) setRideLocalSuggestions([]); })
         .finally(() => { if (!cancelled) setRideLocalSuggestionsBusy(false); });
-    }, 500);
+    }, 300);
     return () => { cancelled = true; extraSearch.current = null; clearTimeout(timer); };
   }, [rideSelections, selectionContext, data?.location.city, discoveryLocation, rideFocusedField, rideForm.city, rideForm.destination, rideForm.origin, ridePlannerOpen, ridePlannerStage]);
 
