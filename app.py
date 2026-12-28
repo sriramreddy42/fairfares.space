@@ -49329,12 +49329,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         # active dispatches, may send pushes, and can auto-report stale rides.
         # Running it here caused concurrent mobile clients to queue behind
         # SQLite and made Activity take 8-15 seconds during a busy trip.
-        # Reconcile time-sensitive dispatches before using the short activity
-        # cache. Listing expiry never closes an accepted trip.
-        with db() as con:
-            expired_dispatches = expire_stale_ride_dispatches(con)
-        if expired_dispatches:
-            invalidate_mobile_search_cache("rides")
+        # Expiration/reconciliation is owned by the push worker. Never run it
+        # on an interactive Activity read: it scans active dispatches and can
+        # take the SQLite write lock while several mobile clients are opening
+        # the tab at once. The read below already filters stale actionable
+        # records, and the worker will persist the final expiration state.
         with db() as con:
             own_rows = con.execute(
                 """
