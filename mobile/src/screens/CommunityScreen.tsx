@@ -995,6 +995,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   } | null>(null);
   const [activeRideRouteCoordinates, setActiveRideRouteCoordinates] = useState<Array<{ latitude: number; longitude: number }>>([]);
   const activeRideRouteIdentityRef = useRef("");
+  const activeRideRouteResumeRef = useRef(0);
   const activeRideJourneyRef = useRef<ScrollView>(null);
   const [activeRideJourneyFocusIndex, setActiveRideJourneyFocusIndex] = useState(0);
   const [driverPinEntry, setDriverPinEntry] = useState("");
@@ -3993,6 +3994,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       return undefined;
     }
     const routeIdentity = `${routeRideId}:${routePhase}:${routeTarget.latitude}:${routeTarget.longitude}`;
+    if (activeRideRouteResumeRef.current !== locationRefreshKey) {
+      activeRideRouteResumeRef.current = locationRefreshKey;
+      activeRideRouteIdentityRef.current = "";
+    }
     if (activeRideRouteIdentityRef.current === routeIdentity) return undefined;
     activeRideRouteIdentityRef.current = routeIdentity;
     setActiveRideRouteCoordinates([]);
@@ -4015,7 +4020,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     };
     void refresh();
     return () => { cancelled = true; };
-  }, [activeAskRide?.id, routeRideId, routePhase, activeRideCanRenderMap, routeActive, routeTarget?.latitude, routeTarget?.longitude]);
+  }, [activeAskRide?.id, routeRideId, routePhase, activeRideCanRenderMap, routeActive, routeTarget?.latitude, routeTarget?.longitude, locationRefreshKey]);
   const activeRidePickupWaypoints = useMemo(() => {
     // The active map ends at the current operational stop. Do not also pass
     // that same stop as a waypoint; doing so made one rider appear as two
