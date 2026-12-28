@@ -19,7 +19,7 @@ const LIGHT_RIDE_MAP_STYLE = [
   { featureType: "water", elementType: "geometry", stylers: [{ color: "#dcecf5" }] },
 ];
 
-export function EmbeddedRideMap({ origin, destination, routeCoordinates, originLabel = "Pickup", destinationLabel = "Destination", originMarker = "pin", destinationMarker = "pin", waypoints = [], preview = false, tight = false, interactive = true }: { origin: RideMapPoint; destination: RideMapPoint; routeCoordinates?: RideMapPoint[]; originLabel?: string; destinationLabel?: string; originMarker?: RideMapMarkerKind; destinationMarker?: RideMapMarkerKind; waypoints?: Array<RideMapPoint & { label?: string }>; preview?: boolean; tight?: boolean; interactive?: boolean }) {
+export function EmbeddedRideMap({ origin, destination, routeCoordinates, originLabel = "Pickup", destinationLabel = "Destination", originMarker = "pin", destinationMarker = "pin", waypoints = [], preview = false, tight = false, interactive = true, headingUp = false }: { origin: RideMapPoint; destination: RideMapPoint; routeCoordinates?: RideMapPoint[]; originLabel?: string; destinationLabel?: string; originMarker?: RideMapMarkerKind; destinationMarker?: RideMapMarkerKind; waypoints?: Array<RideMapPoint & { label?: string }>; preview?: boolean; tight?: boolean; interactive?: boolean; headingUp?: boolean }) {
   const mapRef = useRef<MapView>(null);
   const framedRef = useRef<"preview" | "route" | null>(null);
   const singleStop = !waypoints.length && origin.latitude === destination.latitude && origin.longitude === destination.longitude;
@@ -44,6 +44,11 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preview, singleStop, routeCoordinates?.length]);
 
+  useEffect(() => {
+    if (!headingUp || !mapRef.current || !routeCoordinates?.length) return;
+    mapRef.current.animateCamera({ heading: routeHeading(routeCoordinates, origin, destination) }, { duration: 350 });
+  }, [headingUp, origin.latitude, origin.longitude, destination.latitude, destination.longitude, routeCoordinates]);
+
   return (
     <MapView
       ref={mapRef}
@@ -62,7 +67,7 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
       toolbarEnabled={false}
       scrollEnabled={interactive}
       zoomEnabled={interactive}
-      rotateEnabled={interactive}
+      rotateEnabled={interactive || headingUp}
       pitchEnabled={interactive}
     >
       {!singleStop && <RideMarker coordinate={origin} title={originLabel} kind={originMarker} color="#14c98b" heading={routeHeading(routeCoordinates, origin, destination)} />}
