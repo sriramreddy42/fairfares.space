@@ -49318,11 +49318,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if isinstance(cached_response, dict):
             self.send_json(cached_response, headers={"X-FairFares-Cache": "HIT"})
             return
-        # Run the no-show reconciler before using the short activity cache.
-        # The push worker normally does this every 15 seconds, but Activity
-        # must also repair a stalled/old accepted dispatch when a member opens
-        # the screen, so it cannot remain "Confirmed" forever.
-        notify_rider_no_show_prompts()
+        # No-show prompts are reconciled by the push worker. Do not run that
+        # workflow synchronously on an interactive Activity read: it scans
+        # active dispatches, may send pushes, and can auto-report stale rides.
+        # Running it here caused concurrent mobile clients to queue behind
+        # SQLite and made Activity take 8-15 seconds during a busy trip.
         # Reconcile time-sensitive dispatches before using the short activity
         # cache. Listing expiry never closes an accepted trip.
         with db() as con:
