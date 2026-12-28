@@ -4014,10 +4014,12 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     return () => { cancelled = true; };
   }, [activeAskRide?.id, routeRideId, routePhase, activeRideCanRenderMap, routeActive, routeTarget?.latitude, routeTarget?.longitude]);
   const activeRidePickupWaypoints = useMemo(() => {
-    if (!activeAskRideIsDriver) return [];
-    const stops = activeRideRemainingStops.slice(0, -1);
-    return stops.map(({ latitude, longitude, label, navigationLabel }) => ({ latitude, longitude, label, navigationLabel }));
-  }, [activeAskRideIsDriver, activeRideRemainingStops]);
+    // The active map ends at the current operational stop. Do not also pass
+    // that same stop as a waypoint; doing so made one rider appear as two
+    // identical pickup stops in external Maps. Future stops are handled by
+    // the explicit next-pickup navigation action.
+    return [] as Array<{ latitude: number; longitude: number; label?: string; navigationLabel?: string }>;
+  }, []);
   const activeRideEtaLabel = activeDriverLocationFresh && activeRideMapDriverLocation?.etaMinutes != null && activeRideMapDriverLocation.source !== "STRAIGHT_LINE"
     ? tr(`${activeRideMapDriverLocation.etaMinutes} min`, `${activeRideMapDriverLocation.etaMinutes} నిమి.`) : "";
   const stopName = (activeRideIsDropoff ? activeAskRide?.destination : activeAskRide?.origin) || "";
