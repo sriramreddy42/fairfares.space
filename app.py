@@ -52098,6 +52098,38 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.send_html(markup.encode("utf-8"), status)
 
     def api_mobile_community(self, parsed: urllib.parse.ParseResult) -> None:
+        user = self.current_user()
+        guest = None if user else self.current_community_guest()
+        viewer_id = int(row_value(user, "id") or row_value(guest, "user_id") or 0)
+        cache_key = ("community", viewer_id, clean_text_value(parsed.query, 800))
+        cached_response = cached_mobile_value(cache_key)
+        if isinstance(cached_response, dict):
+            self.send_json(cached_response, headers={"X-FairFares-Cache": "HIT"})
+            return
+
+        # Capture the normal handler's single JSON response so the short cache
+        # never changes authorization or payload construction. Private feeds
+        # are isolated by viewer_id in the key above.
+        original_send_json = self.send_json
+        captured: dict[str, object] = {}
+
+        def capture_response(payload, status=200, headers=None):
+            captured["payload"] = payload
+            captured["status"] = status
+            captured["headers"] = headers
+
+        self.send_json = capture_response
+        try:
+            self._api_mobile_community_uncached(parsed)
+        finally:
+            self.send_json = original_send_json
+        payload = captured.get("payload")
+        status = int(captured.get("status") or 200)
+        if status == 200 and isinstance(payload, dict):
+            cache_mobile_value(cache_key, payload)
+        original_send_json(payload if payload is not None else {"ok": False, "error": "Community feed unavailable."}, status, captured.get("headers"))
+
+    def _api_mobile_community_uncached(self, parsed: urllib.parse.ParseResult) -> None:
         # New and changed Housing listings schedule their derived Ask card
         # after their write commits. Never start historical repair/projection
         # work from this latency-sensitive feed read.
