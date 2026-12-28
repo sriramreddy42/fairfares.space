@@ -4211,11 +4211,13 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
 
     try {
       const sharing = permission.background && await startActiveRideLocationSharing(rideId);
-      if (!sharing || !sharing.backgroundAvailable) {
-        Alert.alert("Foreground tracking only", "Keep FairFares open to share location. Background tracking is unavailable on this device.");
-      }
+      // Background permission is an app-setup concern, not a ride-start
+      // error. If iOS has not granted Always access yet, keep the foreground
+      // watcher running without interrupting the driver on every trip.
+      void sharing;
     } catch {
-      Alert.alert("Foreground tracking only", "Keep FairFares open to share your location.");
+      // Foreground sharing continues below even when the optional background
+      // task is unavailable or permission was previously declined.
     }
 
     void Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
