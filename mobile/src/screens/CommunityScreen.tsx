@@ -3823,11 +3823,8 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       .map((pickup) => ({
         latitude: pickup.pickupLatitude,
         longitude: pickup.pickupLongitude,
-        label: `${tr("Pickup", "పికప్")} ${pickup.order}`,
-        // This is the agreed address entered by the rider. Keep it with the
-        // coordinate so external Maps can say where the stop is rather than
-        // rendering every waypoint as a generic "Dropped pin".
-        navigationLabel: pickup.pickupLabel,
+        label: `${tr("Rider", "రైడర్")} ${pickup.order} ${tr("pickup", "పికప్")}`,
+        navigationLabel: `${tr("Rider", "రైడర్")} ${pickup.order} ${tr("pickup", "పికప్")}`,
         rideId: pickup.rideId,
       }));
     // The pickup sequence is loaded independently. Keep the active rider on
@@ -3836,8 +3833,8 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       pickups.unshift({
         latitude: activeRidePickup.latitude,
         longitude: activeRidePickup.longitude,
-        label: tr("Pickup 1", "పికప్ 1"),
-        navigationLabel: activeAskRide?.origin || "Pickup 1",
+        label: `${tr("Rider", "రైడర్")} 1 ${tr("pickup", "పికప్")}`,
+        navigationLabel: `${tr("Rider", "రైడర్")} 1 ${tr("pickup", "పికప్")}`,
         rideId: activeAskRide?.id || "",
       });
     }
@@ -3863,7 +3860,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
           latitude: point.latitude,
           longitude: point.longitude,
           label: "",
-          navigationLabel: ride.destination || "Destination",
+          navigationLabel: `${tr("Rider", "రైడర్")} ${ride.dispatchDropoffOrder || 1} ${tr("drop-off", "డ్రాప్-ఆఫ్")}`,
           rideId: ride.id,
           phase: String(ride.dispatchPhase || "PICKUP").toUpperCase(),
           order: Number(ride.dispatchDropoffOrder || 0),
@@ -3876,13 +3873,13 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     const orderedDropoffs: Array<{ latitude: number; longitude: number; label: string; navigationLabel: string; rideId: string }> = [];
     const candidates = rawDropoffs.filter((stop) => stop.rideId !== locked?.rideId);
     if (locked) {
-      orderedDropoffs.push({ ...locked, label: `${tr("Destination", "గమ్యం")} ${Math.max(1, locked.order || 1)}` });
+      orderedDropoffs.push({ ...locked, label: `${tr("Rider", "రైడర్")} ${Math.max(1, locked.order || 1)} ${tr("drop-off", "డ్రాప్-ఆఫ్")}` });
     }
     // The server owns the route plan. Never re-sort destinations in the app:
     // otherwise the driver's navigation and rider ETA cards can disagree.
     candidates
       .sort((left, right) => (left.order || 999999) - (right.order || 999999) || left.rideId.localeCompare(right.rideId))
-      .forEach((next) => orderedDropoffs.push({ ...next, label: `${tr("Destination", "గమ్యం")} ${Math.max(1, next.order || orderedDropoffs.length + 1)}` }));
+      .forEach((next) => orderedDropoffs.push({ ...next, label: `${tr("Rider", "రైഡర్")} ${Math.max(1, next.order || orderedDropoffs.length + 1)} ${tr("drop-off", "డ്രాప్-ఆఫ్")}` }));
     const byRide = new Map(driverRides.map(ride => [ride.id, ride]));
     return [...pickups, ...orderedDropoffs].map((stop, index) => ({
       position: (index >= pickups.length ? byRide.get(stop.rideId)?.itineraryDropoff
@@ -4402,7 +4399,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
           <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${showPlannedRoute}:${activeAskRide.dispatchPhase}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={mapStart!} destination={mapEnd!} preview={!hasActiveRideDriverLocation}
             routeCoordinates={activeRideRouteCoordinates}
             originLabel={showPlannedRoute || !routeOrigin ? tr("Pickup", "పికప్") : mapOriginLabel}
-            destinationLabel={showPlannedRoute ? (agreedDestination ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")) : activeAskRideIsDriver ? tr("Route destination", "గమ్యం") : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")} originMarker="driver" destinationMarker={activeAskRideIsDriver ? "pin" : "you"} waypoints={activeRidePickupWaypoints} tight interactive={false} />
+            destinationLabel={showPlannedRoute ? (agreedDestination ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")) : activeAskRideIsDriver ? (activeRideRemainingStops[0]?.label || tr("Route destination", "గమ్యం")) : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")} originMarker="driver" destinationMarker={activeAskRideIsDriver ? "pin" : "you"} waypoints={activeRidePickupWaypoints} tight interactive={false} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,.72)", "rgba(0,0,0,.20)", "rgba(0,0,0,0)"]} style={styles.activeRideAskMapTopFade} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,.18)", "rgba(0,0,0,.78)"]} style={styles.activeRideAskMapBottomFade} />
           <View pointerEvents="box-none" style={styles.activeRideMapHeader}>
