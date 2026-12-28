@@ -92,7 +92,20 @@ function RideMarker({ coordinate, title, kind, color, heading }: { coordinate: R
 }
 
 function routeHeading(route: RideMapPoint[] | undefined, origin: RideMapPoint, destination: RideMapPoint): number {
-  const next = route && route.length > 1 ? route[1] : destination;
+  let next = destination;
+  if (route && route.length > 1) {
+    let nearestIndex = 0;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    route.forEach((point, index) => {
+      const distance = (point.latitude - origin.latitude) ** 2 + (point.longitude - origin.longitude) ** 2;
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearestIndex = index;
+      }
+    });
+    next = route[Math.min(nearestIndex + 1, route.length - 1)];
+    if (next.latitude === origin.latitude && next.longitude === origin.longitude && nearestIndex > 0) next = route[nearestIndex - 1];
+  }
   const lat1 = origin.latitude * Math.PI / 180;
   const lat2 = next.latitude * Math.PI / 180;
   const deltaLng = (next.longitude - origin.longitude) * Math.PI / 180;
