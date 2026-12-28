@@ -787,16 +787,18 @@ export async function getAppVersionPolicy(platform: "ios" | "android") {
 }
 
 export async function getBootstrap(city = "") {
-  try {
-    return await request<BootstrapPayload>(`/api/mobile/bootstrap?city=${encodeURIComponent(city)}`);
-  } catch (error) {
-    const status = Number((error as Error & { fairFaresHttpStatus?: number }).fairFaresHttpStatus || 0);
-    // Authentication rejections must still reach App so it can clear a stale
-    // token. Network outages and upstream 5xx responses should not block the
-    // public guest experience with a modal alert.
-    if (status === 401 || status === 403) throw error;
-    return fallbackBootstrap(city);
-  }
+  return dedupeMobileRead(`bootstrap:${city}`, async () => {
+    try {
+      return await request<BootstrapPayload>(`/api/mobile/bootstrap?city=${encodeURIComponent(city)}`);
+    } catch (error) {
+      const status = Number((error as Error & { fairFaresHttpStatus?: number }).fairFaresHttpStatus || 0);
+      // Authentication rejections must still reach App so it can clear a stale
+      // token. Network outages and upstream 5xx responses should not block the
+      // public guest experience with a modal alert.
+      if (status === 401 || status === 403) throw error;
+      return fallbackBootstrap(city);
+    }
+  });
 }
 
 export async function recordCurrentCityObservation(city: string) {
@@ -824,7 +826,8 @@ export async function getHousing(
   const query = new URLSearchParams({ city, area, need, category, gender, budget, radius, limit: "50", offset: String(Math.max(0, offset)) });
   addFiniteParam(query, "lat", coordinates.lat);
   addFiniteParam(query, "lng", coordinates.lng);
-  const payload = await request<{ ok: boolean; posts: HousingPost[] }>(`/api/mobile/housing?${query}`);
+  const payload = await dedupeMobileRead(`housing:${query.toString()}`, () =>
+    request<{ ok: boolean; posts: HousingPost[] }>(`/api/mobile/housing?${query}`));
   // Defense in depth for ambiguous US city names. The server applies the same
   // rule, but a stale edge/app response must never combine a Denver, NE search
   // origin with an explicitly Denver, CO listing and then label it "4 mi away."
@@ -1601,6 +1604,17 @@ export type CommunityFeedSection = {
 };
 
 const communityFeedRequests = new Map<string, Promise<{ ok: boolean; posts: CommunityPost[]; sections?: { local: CommunityFeedSection; national: CommunityFeedSection }; pagination: { hasMore: boolean } }>>();
+const mobileReadRequests = new Map<string, Promise<unknown>>();
+
+async function dedupeMobileRead<T>(key: string, factory: () => Promise<T>): Promise<T> {
+  const existing = mobileReadRequests.get(key);
+  if (existing) return existing as Promise<T>;
+  const pending = factory().finally(() => {
+    if (mobileReadRequests.get(key) === pending) mobileReadRequests.delete(key);
+  });
+  mobileReadRequests.set(key, pending);
+  return pending;
+}
 
 export async function getCommunityFeed(filters: CommunityFeedFilters = {}) {
   const params = new URLSearchParams();
