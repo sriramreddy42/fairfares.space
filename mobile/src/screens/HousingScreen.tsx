@@ -1698,12 +1698,16 @@ export function HousingScreen({
         pickup = { label: area, detail: display, coords, resolvedAt: Date.now() };
         lastPickupAddress.current = pickup;
       }
+      // Keep the semantic source visible. The reverse-geocoded area is only
+      // context for search/matching; it must not replace “Current location”
+      // in the saved route label.
       const area = pickup.label;
+      const visibleOrigin = "Current location";
       setCurrentRideLocation(pickup);
-      selectedRideLabelsRef.current.origin = area;
-      selectedRideSuggestionRef.current = area;
+      selectedRideLabelsRef.current.origin = visibleOrigin;
+      selectedRideSuggestionRef.current = visibleOrigin;
       setRideForm(current => ({
-        ...current, city: area, origin: area, originLat: latitude, originLng: longitude,
+        ...current, city: area, origin: visibleOrigin, originLat: latitude, originLng: longitude,
         privatePoints: (current.privatePoints ?? 0) | 1
       }));
     } catch {
