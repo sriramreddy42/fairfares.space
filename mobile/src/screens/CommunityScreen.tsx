@@ -49,6 +49,8 @@ import { selectActiveRideRoute } from "../utils/rideRoute";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLanguage } from "../i18n";
 
+const BACKGROUND_LOCATION_SETUP_PROMPT_KEY = "fairfares.background-location-setup-prompt.v1";
+
 type Props = {
   blockStoreReview?: boolean;
   user: FairFaresUser | null;
@@ -4192,6 +4194,20 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       },
     ]);
   };
+  const explainBackgroundLocationSetupOnce = async () => {
+    const alreadyExplained = await AsyncStorage.getItem(BACKGROUND_LOCATION_SETUP_PROMPT_KEY).catch(() => null);
+    if (alreadyExplained) return;
+    await AsyncStorage.setItem(BACKGROUND_LOCATION_SETUP_PROMPT_KEY, "shown").catch(() => undefined);
+    Alert.alert(
+      "Allow Always Location",
+      "For reliable live trip sharing when your phone is locked or you switch apps, set FairFares location to Always in Settings. Foreground sharing will continue for this ride.",
+      [
+        { text: "Not now", style: "cancel" },
+        { text: "Open Settings", onPress: () => void Linking.openSettings().catch(() => undefined) },
+      ],
+    );
+  };
+
   const beginActiveRideLocationSharing = async (rideId: string) => {
     const permission = await requestActiveTripLocationPermission();
     if (!permission.foreground) return;
@@ -4210,14 +4226,16 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     }
 
     try {
-      const sharing = permission.background && await startActiveRideLocationSharing(rideId);
-      // Background permission is an app-setup concern, not a ride-start
-      // error. If iOS has not granted Always access yet, keep the foreground
-      // watcher running without interrupting the driver on every trip.
-      void sharing;
+      const sharing = permission.background
+        ? await startActiveRideLocationSharing(rideId)
+        : { backgroundAvailable: false };
+      if (!sharing.backgroundAvailable) {
+        void explainBackgroundLocationSetupOnce();
+      }
     } catch {
-      // Foreground sharing continues below even when the optional background
-      // task is unavailable or permission was previously declined.
+      // Foreground sharing continues below; the one-time setup explanation
+      // tells the driver how to enable reliable sharing outside the app.
+      void explainBackgroundLocationSetupOnce();
     }
 
     void Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
