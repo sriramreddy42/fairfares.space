@@ -1031,9 +1031,11 @@ export async function ridePlaceSearch(city: string, query = "", useCityBias = tr
     params.set("localOnly", "1");
   }
   if (more) params.set("more", "1");
-  return request<{ ok: boolean; suggestions: RidePlaceSuggestion[]; moreAvailable?: boolean; popularStop?: RidePlaceSuggestion | null }>(
-    `/api/mobile/ride-places?${params.toString()}`, {}, { singleAttempt: more }
-  );
+  const queryString = params.toString();
+  return dedupeMobileRead(`ride-places:${queryString}`, () =>
+    request<{ ok: boolean; suggestions: RidePlaceSuggestion[]; moreAvailable?: boolean; popularStop?: RidePlaceSuggestion | null }>(
+      `/api/mobile/ride-places?${queryString}`, {}, { singleAttempt: more }
+    ));
 }
 
 export async function reverseGeocodeRideLocation(latitude: number, longitude: number) {
