@@ -50,6 +50,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLanguage } from "../i18n";
 
 const BACKGROUND_LOCATION_SETUP_PROMPT_KEY = "fairfares.background-location-setup-prompt.v1";
+const ACTIVE_RIDE_SNAPSHOT_KEY_PREFIX = "fairfares.active-ride-snapshot.v1";
 const BACKGROUND_LOCATION_SETUP_PROMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 type Props = {
@@ -1520,13 +1521,32 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       return () => { cancelled = true; };
     }
 
+    // Paint an active trip from the last successful read immediately after a
+    // cold start. The network read below remains authoritative and replaces
+    // this snapshot as soon as it completes.
+    const snapshotKey = `${ACTIVE_RIDE_SNAPSHOT_KEY_PREFIX}.${user.id}`;
+    void AsyncStorage.getItem(snapshotKey).then((stored) => {
+      if (cancelled || !stored) return;
+      try {
+        const snapshot = JSON.parse(stored) as { savedAt?: number; rides?: RidePost[] };
+        if (Date.now() - Number(snapshot.savedAt || 0) > 30 * 60 * 1000 || !Array.isArray(snapshot.rides)) return;
+        const activeSnapshot = snapshot.rides.filter(isCurrentCommunityRide);
+        if (activeSnapshot.length) setRideActivityRows(activeSnapshot);
+      } catch {
+        // Ignore a corrupt or outdated local snapshot.
+      }
+    }).catch(() => undefined);
+
     // The active-trip map is not a secondary notice: it is the driver's and
     // rider's live safety surface. Start this request immediately so the map
     // can paint with the feed instead of appearing after the old 2.5s notice
     // delay. Rental/housing reads remain deferred below.
     const rideRead = getRideActivity();
     void rideRead.then((rides) => {
-      if (!cancelled) setRideActivityRows(rides);
+      if (!cancelled) {
+        setRideActivityRows(rides);
+        void AsyncStorage.setItem(snapshotKey, JSON.stringify({ savedAt: Date.now(), rides: rides.filter(isCurrentCommunityRide) })).catch(() => undefined);
+      }
     }).catch(() => {
       // Keep the current trip visible while connectivity recovers.
     });
