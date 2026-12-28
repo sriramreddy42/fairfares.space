@@ -62,7 +62,7 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
       rotateEnabled={interactive}
       pitchEnabled={interactive}
     >
-      {!singleStop && <RideMarker coordinate={origin} title={originLabel} kind={originMarker} color="#14c98b" />}
+      {!singleStop && <RideMarker coordinate={origin} title={originLabel} kind={originMarker} color="#14c98b" heading={routeHeading(routeCoordinates, origin, destination)} />}
       {waypoints.map((waypoint, index) => <Marker key={`${waypoint.latitude}:${waypoint.longitude}:${index}`} coordinate={waypoint} title={waypoint.label || `Pickup ${index + 1}`} pinColor="#b184ff" />)}
       <RideMarker coordinate={destination} title={destinationLabel} kind={destinationMarker} color="#4d7cff" />
       {!singleStop && <Polyline coordinates={routeCoordinates?.length ? routeCoordinates : [origin, ...waypoints, destination]} strokeColor="#171717" strokeWidth={5} lineDashPattern={routeCoordinates?.length ? undefined : [12, 8]} />}
@@ -70,11 +70,11 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
   );
 }
 
-function RideMarker({ coordinate, title, kind, color }: { coordinate: RideMapPoint; title: string; kind: RideMapMarkerKind; color: string }) {
+function RideMarker({ coordinate, title, kind, color, heading }: { coordinate: RideMapPoint; title: string; kind: RideMapMarkerKind; color: string; heading?: number }) {
   if (kind === "pin") return <Marker coordinate={coordinate} title={title} pinColor={color} />;
   if (kind === "driver") {
     return (
-      <Marker coordinate={coordinate} title={title} anchor={{ x: 0.5, y: 0.5 }}>
+      <Marker coordinate={coordinate} title={title} anchor={{ x: 0.5, y: 0.5 }} rotation={heading || 0} flat>
         <Image source={require("../../assets/fairfares-driver-car.png")} style={styles.driverCarIcon} resizeMode="contain" />
       </Marker>
     );
@@ -86,6 +86,16 @@ function RideMarker({ coordinate, title, kind, color }: { coordinate: RideMapPoi
       </View>
     </Marker>
   );
+}
+
+function routeHeading(route: RideMapPoint[] | undefined, origin: RideMapPoint, destination: RideMapPoint): number {
+  const next = route && route.length > 1 ? route[1] : destination;
+  const lat1 = origin.latitude * Math.PI / 180;
+  const lat2 = next.latitude * Math.PI / 180;
+  const deltaLng = (next.longitude - origin.longitude) * Math.PI / 180;
+  const y = Math.sin(deltaLng) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(deltaLng);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
 }
 
 const styles = StyleSheet.create({
