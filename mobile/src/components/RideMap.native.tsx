@@ -29,17 +29,20 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
   const frameRoute = () => {
     if (singleStop || !mapRef.current || framedRef.current === "route" || (preview && framedRef.current)) return;
     framedRef.current = preview ? "preview" : "route";
-    mapRef.current.fitToCoordinates([origin, ...waypoints, destination], {
-      edgePadding: tight ? { top: 28, right: 28, bottom: 28, left: 28 } : { top: 84, right: 48, bottom: 72, left: 48 },
+    mapRef.current.fitToCoordinates([origin, ...(routeCoordinates || []), ...waypoints, destination], {
+      // The active-trip header and bottom stop metadata sit over the map.
+      // Reserve space for both so endpoint markers are not hidden underneath.
+      edgePadding: tight ? { top: 72, right: 28, bottom: 82, left: 28 } : { top: 112, right: 48, bottom: 104, left: 48 },
       animated: false
     });
   };
 
   useEffect(() => {
+    if (!preview) framedRef.current = null;
     const timer = setTimeout(frameRoute, 120);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preview, singleStop]);
+  }, [preview, singleStop, routeCoordinates?.length]);
 
   return (
     <MapView
