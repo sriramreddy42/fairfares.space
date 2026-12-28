@@ -1600,6 +1600,8 @@ export type CommunityFeedSection = {
   hasMore: boolean;
 };
 
+const communityFeedRequests = new Map<string, Promise<{ ok: boolean; posts: CommunityPost[]; sections?: { local: CommunityFeedSection; national: CommunityFeedSection }; pagination: { hasMore: boolean } }>>();
+
 export async function getCommunityFeed(filters: CommunityFeedFilters = {}) {
   const params = new URLSearchParams();
   if (filters.q) params.set("q", filters.q);
@@ -1614,8 +1616,18 @@ export async function getCommunityFeed(filters: CommunityFeedFilters = {}) {
   if (filters.includeLocal === false) params.set("includeLocal", "0");
   if (filters.includeNational === false) params.set("includeNational", "0");
   params.set("limit", String(Math.max(1, Math.min(50, filters.limit || 30))));
-  const payload = await request<{ ok: boolean; posts: CommunityPost[]; sections?: { local: CommunityFeedSection; national: CommunityFeedSection }; pagination: { hasMore: boolean } }>(`/api/mobile/community?${params}`, communityGuestToken ? { headers: { "X-FairFares-Guest-Token": communityGuestToken } } : undefined);
-  return payload;
+  const query = params.toString();
+  const key = `${communityGuestToken || "auth"}|${query}`;
+  const existing = communityFeedRequests.get(key);
+  if (existing) return existing;
+  const pending = request<{ ok: boolean; posts: CommunityPost[]; sections?: { local: CommunityFeedSection; national: CommunityFeedSection }; pagination: { hasMore: boolean } }>(
+    `/api/mobile/community?${query}`,
+    communityGuestToken ? { headers: { "X-FairFares-Guest-Token": communityGuestToken } } : undefined,
+  ).finally(() => {
+    if (communityFeedRequests.get(key) === pending) communityFeedRequests.delete(key);
+  });
+  communityFeedRequests.set(key, pending);
+  return pending;
 }
 
 export async function getCommunityPost(postId: string) {
