@@ -1574,6 +1574,10 @@ export function HousingScreen({
               })
               .catch(() => { if (!cancelled) setExtraState("error"); });
           };
+          // Provider expansion is automatic when the scoped results have no
+          // usable place; members should not have to understand a second
+          // search mode just to resolve a valid address.
+          if (!places.length) extraSearch.current();
         })
         .catch(() => { if (!cancelled) setRideLocalSuggestions([]); })
         .finally(() => { if (!cancelled) setRideLocalSuggestionsBusy(false); });
@@ -4219,11 +4223,6 @@ export function HousingScreen({
                       </View>
                     </TouchableOpacity>
                   ))}
-                  {extraState === "ready" ? (
-                    <TouchableOpacity accessibilityRole="button" style={styles.rideSuggestionRow} onPress={() => extraSearch.current?.()}>
-                      <Text style={[styles.rideSuggestionTitle, { color: theme.colors.brand }]}>{t("searchMorePlaces")}</Text>
-                    </TouchableOpacity>
-                  ) : null}
                   {visiblePlaces.some(place => place.source === "public-stop") ? (
                     <Text accessibilityRole="link" style={styles.rideSuggestionHelp}
                       onPress={() => void Linking.openURL("https://www.openstreetmap.org/copyright")}>
