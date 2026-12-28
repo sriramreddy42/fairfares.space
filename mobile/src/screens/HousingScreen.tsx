@@ -1581,7 +1581,7 @@ export function HousingScreen({
         })
         .catch(() => { if (!cancelled) setRideLocalSuggestions([]); })
         .finally(() => { if (!cancelled) setRideLocalSuggestionsBusy(false); });
-    }, 300);
+    }, 180);
     return () => { cancelled = true; extraSearch.current = null; clearTimeout(timer); };
   }, [rideSelections, selectionContext, data?.location.city, discoveryLocation, rideFocusedField, rideForm.city, rideForm.destination, rideForm.origin, ridePlannerOpen, ridePlannerStage]);
 
