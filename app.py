@@ -22816,6 +22816,22 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
         if exact_stop:
             return stops
 
+    # A complete street address should be resolved as one unit. Do this only
+    # after a house number plus a sufficiently long query is present, so the
+    # typeahead path does not spend provider requests on partial text.
+    full_address = bool(
+        not cities_only
+        and not local_only
+        and len(query) >= 12
+        and re.match(r"^\d{1,6}\s+", query)
+        and re.search(r"\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|ct|court|way|trail|terrace|place|parkway|pkwy|highway|hwy)\b", query, re.IGNORECASE)
+    )
+    if full_address and not resolve_exact:
+        geo_query = query if not city or city.casefold() in query.casefold() else f"{query}, {city}"
+        exact_matches = geoapify_place_autocomplete(city, geo_query, limit=max(1, min(limit, 8)))
+        if exact_matches:
+            return exact_matches
+
     def with_stops(rows):
         if not stops:
             return rows
