@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Alert, AppState, Keyboard, Linking, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { getRideActivity } from "../api/client";
+import { getRideActivitySummary } from "../api/client";
 import type { RidePost } from "../types";
 import { recentRiderTrip } from "./completedRide";
 import { completedTripCount, eligibleForReview, hasLiveTrip } from "./storeReviewPolicy";
@@ -56,7 +56,7 @@ export function useStoreReview(id: number, rows: RidePost[], blocked: boolean) {
         // Resolve lazily so older installations without this native module can still start.
         const store = require("expo-store-review") as typeof import("expo-store-review");
         if (!await store.isAvailableAsync() || !safe()) return;
-        const current = await getRideActivity({ force: true });
+        const current = (await getRideActivitySummary(50, 0)).rides;
         if (!safe() || hasLiveTrip(current) || recentRiderTrip(current, id) ||
             !eligibleForReview(completedTripCount(current, id), actions, last, Date.now())) return;
         // The OS does not report whether a dialog appeared or a rating was submitted.

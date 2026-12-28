@@ -5,7 +5,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { ActivityIndicator, Alert, AppState, Image, ImageSourcePropType, Linking, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, useColorScheme, View } from "react-native";
-import { createSupportTicket, getHousingActivity, getMobileNotificationPreferences, getMobileNotificationTestStatus, getRentalBookings, getRideActivity, MobileNotificationPreferences, requestAccountDeletion as submitAccountDeletionRequest, sendMobileNotificationTest, updateDiceBearAvatar, updateMobileNotificationPreferences, updateMobileProfile } from "../api/client";
+import { createSupportTicket, getHousingActivity, getMobileNotificationPreferences, getMobileNotificationTestStatus, getRentalBookings, getRideActivitySummary, MobileNotificationPreferences, requestAccountDeletion as submitAccountDeletionRequest, sendMobileNotificationTest, updateDiceBearAvatar, updateMobileNotificationPreferences, updateMobileProfile } from "../api/client";
 import { UserAvatar } from "../components/UserAvatar";
 import { AvatarMotion } from "../components/AvatarMotion";
 import { appAssets } from "../assets";
@@ -122,7 +122,7 @@ export function ProfileScreen({
   const saving = Boolean(savingMode);
   const [profileDirty, setProfileDirty] = useState(false);
   const draftUserIdRef = useRef<number | null>(null);
-  const carpool = useAccountHistory(user?.id, getRideActivity);
+  const carpool = useAccountHistory(user?.id, () => getRideActivitySummary(20, 0).then((result) => result.rides));
   const housing = useAccountHistory(user?.id, getHousingActivity);
   const rentals = useAccountHistory(user?.id, getRentalBookings);
   const rideActivity = carpool.rows;

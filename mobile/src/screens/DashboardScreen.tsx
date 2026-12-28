@@ -12,7 +12,7 @@ import { canCancelPickup, cancellationWarning, riderNoShowEligible } from "../ut
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as Location from "expo-location";
 import { ActivityIndicator, AppState, Alert, Linking, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
-import { completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivity, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
+import { completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivitySummary, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
 import { UserAvatar } from "../components/UserAvatar";
 import { EmbeddedRideMap } from "../components/RideMap";
 import { isLightAppearance, theme } from "../theme";
@@ -388,7 +388,7 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
       }
       setLoading(!cached);
       setRefreshError("");
-      const rideRead = getRideActivity();
+      const rideRead = getRideActivitySummary(20, 0).then((result) => result.rides);
       const bookingRead = getRentalBookings();
       const housingRead = getHousingActivity();
       // These sections are independent. Do not keep the entire Activity page
@@ -468,7 +468,7 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
     try {
       const result = await decideRepeatRides(group, ids, action);
       setCancelDatesFor("");
-      setRides(await getRideActivity({force:true}));
+      setRides((await getRideActivitySummary(20, 0)).rides);
       if (result.failed.length) {
         const dates = rides.filter(r => result.failed.includes(r.id)).map(r => r.pickupDate);
         Alert.alert(te ? "కొన్ని తేదీలు మారలేదు" : "Some dates could not be updated", dates.join(", "));
@@ -524,7 +524,7 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
       if (reading || AppState.currentState !== "active") return;
       reading = true;
       try {
-        const rows = await getRideActivity({ force: true });
+        const rows = (await getRideActivitySummary(20, 0)).rides;
         if (cancelled) return;
         setRides(rows);
         const snapshot = activitySnapshots.get(userId);

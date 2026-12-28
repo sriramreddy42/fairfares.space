@@ -22,7 +22,7 @@ import {
   ensureCommunityGuestSession,
   getAccommodationLocationOptions, getChatCommunities, getChatLinkPreview, getCommunityFeed, getCommunityPost, joinChatCommunity,
   findChatPeopleByContactHashes, getPeopleContactPool, getPeopleConnections, getPeopleMapAffiliationOptions, getPeopleMapCityPool, getPeopleMapOverview, getPeopleSuggestions, getReferralLeadSuggestions, hidePeopleSuggestion, PeopleMapCityPool, PeopleSuggestion, recordCurrentCityObservation, searchPeople, PeopleSearchResult,
-  getHousing, getHousingActivity, getHousingListing, getRentalBookings, getRideActivity, getRideDriverLocation, getActiveRideRoute, getRides, getCommunityUserProfile,
+  getHousing, getHousingActivity, getHousingListing, getRentalBookings, getRideActivitySummary, getRideDriverLocation, getActiveRideRoute, getRides, getCommunityUserProfile,
   createCommunityVideoPost, reactToCommunityContent, reportCommunityContent, resumePendingCommunityVideoUploads, saveCommunityPost,
   updateCommunityAnswer, updateCommunityPost, updateCommunityPostStatus, updateMobileProfile, uploadCommunityVideo, respondToRideDispatch, updateRideDriverLocation, getRidePickupSequence,
 } from "../api/client";
@@ -1540,7 +1540,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     // rider's live safety surface. Start this request immediately so the map
     // can paint with the feed instead of appearing after the old 2.5s notice
     // delay. Rental/housing reads remain deferred below.
-    const rideRead = getRideActivity();
+    const rideRead = getRideActivitySummary(20, 0).then((result) => result.rides);
     void rideRead.then((rides) => {
       if (!cancelled) {
         setRideActivityRows(rides);
@@ -1751,7 +1751,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       if (reading || AppState.currentState !== "active") return;
       reading = true;
       try {
-        const rows = await getRideActivity({ force: true });
+        const rows = (await getRideActivitySummary(20, 0)).rides;
         if (!cancelled) setRideActivityRows(rows);
       } catch {
         // A failed read is not a cancellation.
@@ -4285,7 +4285,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         // The arrival push can reach the driver before the Activity refresh
         // does. Re-read the dispatch so this action is never sent with an
         // older ACCEPTED/EN_ROUTE snapshot.
-        const refreshed = await getRideActivity({ force: true });
+        const refreshed = (await getRideActivitySummary(20, 0)).rides;
         const latest = refreshed.find((ride) => ride.id === activeAskRide.id);
         if (latest) {
           setRideActivityRows(refreshed);
@@ -4309,7 +4309,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         // no-show. Refresh immediately so the driver sees the next pickup
         // exactly as they do after a valid PIN handoff, without waiting for
         // the background activity poll.
-        const refreshedRides = await getRideActivity({ force: true });
+        const refreshedRides = (await getRideActivitySummary(20, 0)).rides;
         setRideActivityRows(refreshedRides);
         const nextActive = refreshedRides.find((ride) =>
           ride.activityRole === "DRIVER_NOTIFICATION"
@@ -4336,7 +4336,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         // START_RIDE may atomically promote the next confirmed passenger to
         // EN_ROUTE. Read through the invalidated activity cache now so pickup
         // 2 is visible immediately instead of waiting for a screen refresh.
-        const refreshedRides = await getRideActivity({ force: true });
+        const refreshedRides = (await getRideActivitySummary(20, 0)).rides;
         setRideActivityRows(refreshedRides);
         return refreshedRides;
       }
@@ -4348,7 +4348,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       // and refresh the rider's PIN instead of showing a false fatal error.
       if (action === "ARRIVED") {
         try {
-          const refreshedRides = await getRideActivity({ force: true });
+          const refreshedRides = (await getRideActivitySummary(20, 0)).rides;
           const arrived = refreshedRides.find((ride) =>
             ride.id === activeAskRide?.id
             && String(ride.dispatchStatus || ride.status || "").toUpperCase() === "ARRIVED"
@@ -4386,7 +4386,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     const completed = await updateDriverAskTrip("COMPLETED");
     if (!completed) return;
     try {
-      const refreshedRides = await getRideActivity({ force: true });
+      const refreshedRides = (await getRideActivitySummary(20, 0)).rides;
       setRideActivityRows(refreshedRides);
       const nextActive = refreshedRides.find((ride) => activeAskRide?.matchedRideId && ride.matchedRideId === activeAskRide.matchedRideId && ride.activityRole === "DRIVER_NOTIFICATION" && String(ride.dispatchStatus || ride.status || "").toUpperCase() === "EN_ROUTE");
       if (nextActive) {

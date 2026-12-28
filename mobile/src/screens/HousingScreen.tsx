@@ -13,7 +13,7 @@ import * as Location from "expo-location";
 import { BlurView } from "expo-blur";
 import { ActivityIndicator, Alert, AppState, Image, ImageBackground, ImageSourcePropType, KeyboardAvoidingView, LayoutAnimation, LayoutChangeEvent, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { absoluteAssetUrl, createMobileRide, deleteMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivity, getRideActivityDetail, getRideActivitySummary, getRideDriverLocation, getRideAvailability, getRides, getRidePlaceSuggestions, recentRideActivity, recordPublicStopSelection, ridePlaceSearch, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, reverseGeocodeRideLocation, RideDispatchAction, rideMapUrl, RidePlaceSuggestion, submitRideDriverManualVerification, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
+import { absoluteAssetUrl, createMobileRide, deleteMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivityDetail, getRideActivitySummary, getRideDriverLocation, getRideAvailability, getRides, getRidePlaceSuggestions, recentRideActivity, recordPublicStopSelection, ridePlaceSearch, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, reverseGeocodeRideLocation, RideDispatchAction, rideMapUrl, RidePlaceSuggestion, submitRideDriverManualVerification, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
 import { appAssets } from "../assets";
 import { HousingCard } from "../components/HousingCard";
 import { DateTimeField } from "../components/DateTimeField";
@@ -1490,7 +1490,8 @@ export function HousingScreen({
       onBottomTabsHiddenChange?.(true);
       // This route may have just been edited or deleted. Do not open an old
       // cached activity snapshot in the owner editor.
-      void getRideActivity({ force: true }).then((rows) => {
+      void getRideActivityDetail(rideOwnerEditId).then((detailRide) => {
+        const rows = [detailRide];
         if (rideEditorRequestRef.current !== requestId) return;
         const ride = rows.find((item) => item.id === rideOwnerEditId && item.activityRole === "MINE" && !item.isExpired);
         if (!ride) {
@@ -1806,7 +1807,7 @@ export function HousingScreen({
       const activity = rideOwnerFocusId && rideOwnerOpenTarget !== "requests"
         ? [await getRideActivityDetail(rideOwnerFocusId)]
         : rideOwnerFocusId
-          ? await getRideActivity({ force, limit: 20, offset: 0 })
+          ? (await getRideActivitySummary(20, 0)).rides
         : (await getRideActivitySummary(20, 0)).rides;
       if (read !== rideActivityRead.current) return;
       setRideLoadState("ready");
@@ -2181,7 +2182,7 @@ export function HousingScreen({
       && ride.destination.trim().toLowerCase() === input.destination.trim().toLowerCase()
       && ride.pickupDate === input.pickupDate
       && ride.pickupTime === input.pickupTime;
-    const activity = await getRideActivity().catch(() => [] as RidePost[]);
+    const activity = await getRideActivitySummary(50, 0).then((result) => result.rides).catch(() => [] as RidePost[]);
     const existing = activity.find(matchesTrip);
     if (existing) return existing;
     try {
@@ -2192,7 +2193,7 @@ export function HousingScreen({
       // A repeat search may race another save or meet the server's recent-post
       // guard. Confirm the existing request before claiming a failed save.
       if (error instanceof Error && error.message.toLowerCase().includes("already posted recently")) {
-        const latest = await getRideActivity().catch(() => [] as RidePost[]);
+        const latest = await getRideActivitySummary(50, 0).then((result) => result.rides).catch(() => [] as RidePost[]);
         const saved = latest.find(matchesTrip);
         if (saved) return saved;
       }
