@@ -54,8 +54,8 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
         longitudeDelta: Math.max(Math.abs(origin.longitude - destination.longitude) * 1.5, 0.08)
       }}
       onMapReady={frameRoute}
-      showsUserLocation
-      showsMyLocationButton={interactive}
+      showsUserLocation={false}
+      showsMyLocationButton={false}
       toolbarEnabled={false}
       scrollEnabled={interactive}
       zoomEnabled={interactive}
