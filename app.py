@@ -50718,24 +50718,29 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if not user:
             self.send_json({"ok": False, "error": "Login is required to view rental bookings."}, 401)
             return
+        user_id = int(row_value(user, "id") or 0)
+        cache_key = ("rentals", "bookings", user_id)
+        cached_response = cached_mobile_value(cache_key)
+        if isinstance(cached_response, dict):
+            self.send_json(cached_response, headers={"X-FairFares-Cache": "HIT"})
+            return
         bookings = get_mobile_rental_bookings_for_user(user)
         origin = self.public_origin()
-        user_id = int(row_value(user, "id") or 0)
         service_context = mobile_rental_service_context(user_id, bookings)
-        self.send_json(
-            {
-                "ok": True,
-                "bookings": [
-                    mobile_rental_service_booking_payload(
-                        booking,
-                        origin,
-                        user_id,
-                        service_context=service_context,
-                    )
-                    for booking in bookings
-                ],
-            }
-        )
+        response = {
+            "ok": True,
+            "bookings": [
+                mobile_rental_service_booking_payload(
+                    booking,
+                    origin,
+                    user_id,
+                    service_context=service_context,
+                )
+                for booking in bookings
+            ],
+        }
+        cache_mobile_value(cache_key, response)
+        self.send_json(response, headers={"X-FairFares-Cache": "MISS"})
 
     def api_mobile_book_rental(self) -> None:
         user = self.current_user()
