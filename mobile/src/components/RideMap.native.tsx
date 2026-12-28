@@ -47,7 +47,10 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
 
   useEffect(() => {
     if (!headingUp || !mapRef.current || !routeCoordinates?.length) return;
-    mapRef.current.animateCamera({ heading: routeHeading(routeCoordinates, origin, destination) }, { duration: 350 });
+    mapRef.current.animateCamera({
+      center: origin,
+      heading: routeHeading(routeCoordinates, origin, destination),
+    }, { duration: 350 });
   }, [headingUp, origin.latitude, origin.longitude, destination.latitude, destination.longitude, routeCoordinates]);
 
   useEffect(() => () => {
@@ -61,7 +64,10 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
       // heading after the map is ready so the driver view stays heading-up.
       if (headingTimerRef.current) clearTimeout(headingTimerRef.current);
       headingTimerRef.current = setTimeout(() => {
-        mapRef.current?.animateCamera({ heading: routeHeading(routeCoordinates, origin, destination) }, { duration: 350 });
+        mapRef.current?.animateCamera({
+          center: origin,
+          heading: routeHeading(routeCoordinates, origin, destination),
+        }, { duration: 350 });
       }, 80);
     }
   };
