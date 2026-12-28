@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import { Image, Platform, StyleSheet, Text, View } from "react-native";
 import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from "react-native-maps";
 
 export type RideMapPoint = {
@@ -72,10 +72,17 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
 
 function RideMarker({ coordinate, title, kind, color }: { coordinate: RideMapPoint; title: string; kind: RideMapMarkerKind; color: string }) {
   if (kind === "pin") return <Marker coordinate={coordinate} title={title} pinColor={color} />;
+  if (kind === "driver") {
+    return (
+      <Marker coordinate={coordinate} title={title} anchor={{ x: 0.5, y: 0.5 }}>
+        <Image source={require("../../assets/fairfares-driver-car.png")} style={styles.driverCarIcon} resizeMode="contain" />
+      </Marker>
+    );
+  }
   return (
     <Marker coordinate={coordinate} title={title}>
-      <View style={[styles.roleMarker, { backgroundColor: kind === "driver" ? "#111111" : "#ffffff", borderColor: kind === "driver" ? "#ffffff" : "#111111" }]}>
-        <Text style={[styles.roleMarkerGlyph, { color: kind === "driver" ? "#ffffff" : "#111111" }]}>{kind === "driver" ? "🚗" : "●"}</Text>
+      <View style={[styles.roleMarker, { backgroundColor: "#ffffff", borderColor: "#111111" }]}>
+        <Text style={[styles.roleMarkerGlyph, { color: "#111111" }]}>●</Text>
       </View>
     </Marker>
   );
@@ -84,4 +91,5 @@ function RideMarker({ coordinate, title, kind, color }: { coordinate: RideMapPoi
 const styles = StyleSheet.create({
   roleMarker: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: "#ffffff", shadowColor: "#001b12", shadowOpacity: 0.3, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 5 },
   roleMarkerGlyph: { fontSize: 21, textAlign: "center" },
+  driverCarIcon: { width: 34, height: 34 },
 });
