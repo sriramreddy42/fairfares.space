@@ -22792,7 +22792,11 @@ def ride_extra_place(city: str, query: str, account: int = 0) -> list[dict[str, 
         return []
     point = refresh_expired_stop(city, query)
     if point is None:
-        point = google_ride_place_text_search(city, query, use_city_bias=False)
+        # "Search more places" expands provider coverage, not geography.
+        # Keep the selected pickup city as a bias so unrelated global matches
+        # (for example a numeric query returning Denmark or Venezuela) do not
+        # outrank the address the member is trying to find.
+        point = google_ride_place_text_search(city, query, use_city_bias=True)
     label = str(point.get("label") or "").strip()
     if not label or not valid_ride_coordinate_pair(point.get("lat"), point.get("lng")):
         return []
@@ -22827,8 +22831,14 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
         and re.search(r"\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|ct|court|way|trail|terrace|place|parkway|pkwy|highway|hwy)\b", query, re.IGNORECASE)
     )
     if full_address and not resolve_exact:
-        geo_query = query if not city or city.casefold() in query.casefold() else f"{query}, {city}"
-        exact_matches = geoapify_place_autocomplete(city, geo_query, limit=max(1, min(limit, 8)))
+        # A numbered street address is already geographically specific. Do
+        # not append the device's current city, which can be unrelated to the
+        # address being searched (or turn an otherwise valid address into a
+        # no-result). Retry with city context only if the global exact lookup
+        # returns nothing.
+        exact_matches = geoapify_place_autocomplete(city, query, limit=max(1, min(limit, 8)))
+        if not exact_matches and city and city.casefold() not in query.casefold():
+            exact_matches = geoapify_place_autocomplete(city, f"{query}, {city}", limit=max(1, min(limit, 8)))
         if exact_matches:
             return exact_matches
 
