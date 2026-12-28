@@ -50,6 +50,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLanguage } from "../i18n";
 
 const BACKGROUND_LOCATION_SETUP_PROMPT_KEY = "fairfares.background-location-setup-prompt.v1";
+const BACKGROUND_LOCATION_SETUP_PROMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 type Props = {
   blockStoreReview?: boolean;
@@ -4194,10 +4195,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       },
     ]);
   };
-  const explainBackgroundLocationSetupOnce = async () => {
-    const alreadyExplained = await AsyncStorage.getItem(BACKGROUND_LOCATION_SETUP_PROMPT_KEY).catch(() => null);
-    if (alreadyExplained) return;
-    await AsyncStorage.setItem(BACKGROUND_LOCATION_SETUP_PROMPT_KEY, "shown").catch(() => undefined);
+  const explainBackgroundLocationSetupWithCooldown = async () => {
+    const lastPromptAt = Number(await AsyncStorage.getItem(BACKGROUND_LOCATION_SETUP_PROMPT_KEY).catch(() => "0"));
+    if (Number.isFinite(lastPromptAt) && Date.now() - lastPromptAt < BACKGROUND_LOCATION_SETUP_PROMPT_COOLDOWN_MS) return;
+    await AsyncStorage.setItem(BACKGROUND_LOCATION_SETUP_PROMPT_KEY, String(Date.now())).catch(() => undefined);
     Alert.alert(
       "Allow Always Location",
       "For reliable live trip sharing when your phone is locked or you switch apps, set FairFares location to Always in Settings. Foreground sharing will continue for this ride.",
@@ -4230,12 +4231,12 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         ? await startActiveRideLocationSharing(rideId)
         : { backgroundAvailable: false };
       if (!sharing.backgroundAvailable) {
-        void explainBackgroundLocationSetupOnce();
+        void explainBackgroundLocationSetupWithCooldown();
       }
     } catch {
       // Foreground sharing continues below; the one-time setup explanation
       // tells the driver how to enable reliable sharing outside the app.
-      void explainBackgroundLocationSetupOnce();
+      void explainBackgroundLocationSetupWithCooldown();
     }
 
     void Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
