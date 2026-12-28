@@ -1545,11 +1545,12 @@ export function HousingScreen({
     // Keep the previous results visible while the next provider request is
     // in flight; clearing them here made a slow response look like no match.
     setRideLocalSuggestionsBusy(true);
+    const searchController = new AbortController();
     const timer = setTimeout(() => {
       const cityBias = rideForm.city || data?.location.city || discoveryLocation || "";
       // FairFares' local catalogue is checked first; Geoapify fills gaps such
       // as a city that has not appeared in a FairFares post yet.
-      void ridePlaceSearch(cityBias, query, Boolean(cityBias))
+      void ridePlaceSearch(cityBias, query, Boolean(cityBias), false, false, false, searchController.signal)
         .then(({ suggestions, moreAvailable, popularStop }) => {
           if (cancelled) return;
           // Geoapify is preferred by the backend, but a valid fallback result
@@ -1564,7 +1565,7 @@ export function HousingScreen({
           extraSearch.current = () => {
             extraSearch.current = null;
             setExtraState("loading");
-            void ridePlaceSearch(cityBias, query, false, false, false, true)
+            void ridePlaceSearch(cityBias, query, false, false, false, true, searchController.signal)
               .then(({ suggestions: matches }) => {
                 if (cancelled) return;
                 const match = matches.find(item => item.source === "google-place-search" && hasRideCoordinates(item.lat, item.lng)
@@ -1572,17 +1573,21 @@ export function HousingScreen({
                 setExtraPlace(match ?? null);
                 setExtraState(match ? "found" : "empty");
               })
-              .catch(() => { if (!cancelled) setExtraState("error"); });
+            .catch((error) => {
+              if (!cancelled && !(error instanceof Error && error.name === "AbortError")) setExtraState("error");
+            });
           };
           // Provider expansion is automatic when the scoped results have no
           // usable place; members should not have to understand a second
           // search mode just to resolve a valid address.
           if (!places.length) extraSearch.current();
         })
-        .catch(() => { if (!cancelled) setRideLocalSuggestions([]); })
+        .catch((error) => {
+          if (!cancelled && !(error instanceof Error && error.name === "AbortError")) setRideLocalSuggestions([]);
+        })
         .finally(() => { if (!cancelled) setRideLocalSuggestionsBusy(false); });
     }, 180);
-    return () => { cancelled = true; extraSearch.current = null; clearTimeout(timer); };
+    return () => { cancelled = true; extraSearch.current = null; clearTimeout(timer); searchController.abort(); };
   }, [rideSelections, selectionContext, data?.location.city, discoveryLocation, rideFocusedField, rideForm.city, rideForm.destination, rideForm.origin, ridePlannerOpen, ridePlannerStage]);
 
   useEffect(() => {

@@ -1023,7 +1023,7 @@ export async function getRidePlaceSuggestions(city: string, query = "", useCityB
   return payload.suggestions || [];
 }
 
-export async function ridePlaceSearch(city: string, query = "", useCityBias = true, citiesOnly = false, resolveExact = false, more = false) {
+export async function ridePlaceSearch(city: string, query = "", useCityBias = true, citiesOnly = false, resolveExact = false, more = false, signal?: AbortSignal) {
   const params = new URLSearchParams({ city, q: query, limit: "12", cityBias: useCityBias ? "1" : "0" });
   if (citiesOnly) params.set("citiesOnly", "1");
   if (resolveExact) {
@@ -1032,10 +1032,12 @@ export async function ridePlaceSearch(city: string, query = "", useCityBias = tr
   }
   if (more) params.set("more", "1");
   const queryString = params.toString();
-  return dedupeMobileRead(`ride-places:${queryString}`, () =>
-    request<{ ok: boolean; suggestions: RidePlaceSuggestion[]; moreAvailable?: boolean; popularStop?: RidePlaceSuggestion | null }>(
-      `/api/mobile/ride-places?${queryString}`, {}, { singleAttempt: more }
-    ));
+  const load = () => request<{ ok: boolean; suggestions: RidePlaceSuggestion[]; moreAvailable?: boolean; popularStop?: RidePlaceSuggestion | null }>(
+    `/api/mobile/ride-places?${queryString}`, signal ? { signal } : {}, { singleAttempt: more }
+  );
+  // An aborted typeahead request must not cancel a newer request sharing the
+  // same query key, so only non-cancellable calls enter the shared map.
+  return signal ? load() : dedupeMobileRead(`ride-places:${queryString}`, load);
 }
 
 export async function reverseGeocodeRideLocation(latitude: number, longitude: number) {
