@@ -4292,6 +4292,26 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       }
       return updated;
     } catch (error) {
+      // Arrival can race with the activity poll or a second tap: the first
+      // request may already have committed ARRIVED while this request sees a
+      // stale local EN_ROUTE snapshot. Treat the committed state as success
+      // and refresh the rider's PIN instead of showing a false fatal error.
+      if (action === "ARRIVED") {
+        try {
+          const refreshedRides = await getRideActivity({ force: true });
+          const arrived = refreshedRides.find((ride) =>
+            ride.id === activeAskRide?.id
+            && String(ride.dispatchStatus || ride.status || "").toUpperCase() === "ARRIVED"
+          );
+          if (arrived) {
+            setRideActivityRows(refreshedRides);
+            return arrived;
+          }
+        } catch {
+          // Fall through to the original error when the authoritative refresh
+          // is also unavailable.
+        }
+      }
       Alert.alert("Trip update failed", error instanceof Error ? error.message : "Please try again.");
       return false;
     } finally {
