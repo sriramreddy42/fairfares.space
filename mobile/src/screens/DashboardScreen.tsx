@@ -19,7 +19,7 @@ import { isLightAppearance, theme } from "../theme";
 import { useResponsiveLayout } from "../utils/layout";
 import { shareHousingListing } from "../utils/listingShare";
 import { requestUserLocationPermission } from "../utils/locationPermission";
-import { driverWatchOptions, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { avatarInitials } from "../utils/text";
 import { formatRideDistance, formatRideRadius } from "../utils/rideDistance";
 import { BootstrapPayload, HousingActivityPost, RentalServiceBooking, RidePost } from "../types";
@@ -672,10 +672,10 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
             // The state transition already succeeded. The foreground watcher
             // continues while the app is open, so don't report the ride update
             // itself as failed just because the OS declined the background task.
-            Alert.alert("Ride started", "Your rider can see your location while FairFares is open. Background sharing could not start on this device.");
+          void explainBackgroundLocationSetup(updated.id);
           }
         } else {
-          Alert.alert("Location sharing is on", "Your rider can see your location while FairFares is open. Enable Always Allow in Settings to keep sharing when the app is in the background.");
+          void explainBackgroundLocationSetup(updated.id);
         }
       }
       if (action === "CANCELLED") {

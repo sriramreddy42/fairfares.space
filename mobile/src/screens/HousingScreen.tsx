@@ -30,7 +30,7 @@ import { mapDirectionsUrl, mapSearchUrl, nativeMapProviderName } from "../utils/
 import { shareCarpoolListing } from "../utils/listingShare";
 import { deviceAddressCityLabel, explicitUsState, locationCountryCodeFromLabel } from "../utils/locationRegion";
 import { requestUserLocationPermission } from "../utils/locationPermission";
-import { driverWatchOptions, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { pickCompressedImages, takeCompressedCameraImage } from "../utils/imageUpload";
 import { canReviewTrip } from "../utils/completedRide";
 import { useLanguage } from "../i18n";
@@ -2683,10 +2683,10 @@ export function HousingScreen({
           } catch {
             // The ride is already en route. Continue foreground sharing rather
             // than showing a false failure for the completed state transition.
-            Alert.alert("Ride started", "Your rider can see your location while FairFares is open. Background sharing could not start on this device.");
+            void explainBackgroundLocationSetup(updated.id);
           }
         } else {
-          Alert.alert("Location sharing is on", "Your rider can see your location while FairFares is open. Enable Always Allow in Settings to keep sharing in the background.");
+          void explainBackgroundLocationSetup(updated.id);
         }
       }
       if (action === "CANCELLED") await stopActiveRideLocationSharing(ride.id);

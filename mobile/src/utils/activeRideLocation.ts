@@ -2,10 +2,24 @@ import { requestUserLocationPermission } from "./locationPermission";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
 import type * as ExpoTaskManager from "expo-task-manager";
-import { Platform, AppState } from "react-native";
+import { Alert, Linking, Platform, AppState } from "react-native";
 import { getRideActivity, hydrateAuthToken, updateRideDriverLocation } from "../api/client";
 
 import { createDriverPublisher, driverLocationOptions } from "./driverFix";
+
+export async function explainBackgroundLocationSetup(rideId: string): Promise<void> {
+  const key = `fairfares.background-location-setup-prompt.v2.${rideId}`;
+  if (await AsyncStorage.getItem(key).catch(() => null)) return;
+  await AsyncStorage.setItem(key, String(Date.now())).catch(() => undefined);
+  Alert.alert(
+    "Allow Always Location",
+    "For reliable live trip sharing when your phone is locked or you switch apps, set FairFares location to Always in Settings. Foreground sharing will continue for this ride.",
+    [
+      { text: "Not now", style: "cancel" },
+      { text: "Open Settings", onPress: () => void Linking.openSettings().catch(() => undefined) },
+    ],
+  );
+}
 
 // Task Manager is a native dependency. A production build includes it, but an
 // already-installed development build may predate this addition. Loading it
