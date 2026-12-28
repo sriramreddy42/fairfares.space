@@ -1970,20 +1970,14 @@ export function HousingScreen({
     if (selectedField === "origin") cancelPickupDetection();
     const hasCoordinates = hasRideCoordinates(place.lat, place.lng);
     if (!hasCoordinates) return;
-    // Never replace a precise typed address with a broad city autocomplete
-    // result. The exact resolver will obtain coordinates when the member taps
-    // Find rides/List ride.
-    if (isSpecificRideLocationText(typedValue) && isBroadRidePlaceLabel(place.label)) return;
     if (place.source === "previous-selection" && !rideSelections.find(selectedField, rideForm[selectedField], selectionContext)) {
       setExtraPlace(null);
       return;
     }
-    // Keep a specific address the member typed as the visible/submitted label.
-    // The selected provider coordinates are still retained for routing. This
-    // prevents a broad provider label (for example, "Lochbuie, CO") from
-    // replacing an entered street address before the backend sees it.
-    const preserveTypedAddress = isSpecificRideLocationText(typedValue);
-    const displayValue = preserveTypedAddress ? typedValue : place.label;
+    // Once a member taps a result, the selected provider label becomes the
+    // visible/submitted label and its coordinates stay attached to the stop.
+    // Before selection, the input remains exactly what the member typed.
+    const displayValue = place.label;
     const stop = personalStop(place, rideForm[selectedField]);
     if (stop && stop.lat != null && stop.lng != null && place.source !== "personal") personal.change(stop, "use");
     if (place.source === "google-place-search" && hasCoordinates) {
@@ -2008,7 +2002,7 @@ export function HousingScreen({
         ? (current.privatePoints ?? 0) | (selectedField === "origin" ? 1 : 2)
         : (current.privatePoints ?? 0) & (selectedField === "origin" ? 2 : 1),
       ...(selectedField === "origin"
-        ? { city: preserveTypedAddress ? current.city : place.label, originLat: hasCoordinates ? place.lat : null, originLng: hasCoordinates ? place.lng : null }
+        ? { city: current.city, originLat: hasCoordinates ? place.lat : null, originLng: hasCoordinates ? place.lng : null }
         : { destinationLat: hasCoordinates ? place.lat : null, destinationLng: hasCoordinates ? place.lng : null })
     }));
     if (selectedField === "origin") {
