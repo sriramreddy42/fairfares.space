@@ -49,6 +49,17 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
     mapRef.current.animateCamera({ heading: routeHeading(routeCoordinates, origin, destination) }, { duration: 350 });
   }, [headingUp, origin.latitude, origin.longitude, destination.latitude, destination.longitude, routeCoordinates]);
 
+  const handleMapReady = () => {
+    frameRoute();
+    if (headingUp && routeCoordinates?.length) {
+      // fitToCoordinates can restore a north-up camera. Apply the navigation
+      // heading after the map is ready so the driver view stays heading-up.
+      setTimeout(() => {
+        mapRef.current?.animateCamera({ heading: routeHeading(routeCoordinates, origin, destination) }, { duration: 350 });
+      }, 80);
+    }
+  };
+
   return (
     <MapView
       ref={mapRef}
@@ -61,7 +72,7 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
         latitudeDelta: Math.max(Math.abs(origin.latitude - destination.latitude) * 1.5, 0.08),
         longitudeDelta: Math.max(Math.abs(origin.longitude - destination.longitude) * 1.5, 0.08)
       }}
-      onMapReady={frameRoute}
+      onMapReady={handleMapReady}
       showsUserLocation={false}
       showsMyLocationButton={false}
       toolbarEnabled={false}
