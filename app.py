@@ -314,6 +314,9 @@ SLOW_REQUEST_THRESHOLD_MS = positive_int_env("FAIRFARES_SLOW_REQUEST_MS", 5_000)
 REQUEST_EVENT_LOGS_ENABLED = os.environ.get("FAIRFARES_REQUEST_EVENT_LOGS", "0").strip().lower() in {"1", "true", "yes", "on"}
 MOBILE_SEARCH_CACHE_SECONDS = positive_int_env("FAIRFARES_SEARCH_CACHE_SECONDS", 30)
 MOBILE_SEARCH_CACHE_MAX_ENTRIES = positive_int_env("FAIRFARES_SEARCH_CACHE_MAX_ENTRIES", 5_000)
+MOBILE_BOOTSTRAP_CACHE_SECONDS = positive_int_env("FAIRFARES_BOOTSTRAP_CACHE_SECONDS", 120)
+MOBILE_COMMUNITY_CACHE_SECONDS = positive_int_env("FAIRFARES_COMMUNITY_CACHE_SECONDS", 60)
+MOBILE_ACTIVITY_CACHE_SECONDS = positive_int_env("FAIRFARES_ACTIVITY_CACHE_SECONDS", 10)
 GEO_LOCATION_CACHE_DAYS = positive_int_env("FAIRFARES_GEO_LOCATION_CACHE_DAYS", 90)
 POPULAR_CITY_CACHE_SECONDS = positive_int_env("FAIRFARES_POPULAR_CITY_CACHE_SECONDS", 6 * 60 * 60)
 RIDE_LIVE_ROUTE_CACHE_SECONDS = positive_int_env("FAIRFARES_RIDE_LIVE_ROUTE_CACHE_SECONDS", 45)
@@ -3457,10 +3460,11 @@ def cached_mobile_value(cache_key: tuple[object, ...]) -> object | None:
     return None
 
 
-def cache_mobile_value(cache_key: tuple[object, ...], value: object) -> None:
+def cache_mobile_value(cache_key: tuple[object, ...], value: object, ttl_seconds: int | None = None) -> None:
     """Store a short-lived user response; marketplace writes clear its prefix."""
     with _MOBILE_SEARCH_CACHE_LOCK:
-        _MOBILE_SEARCH_CACHE[cache_key] = (time.monotonic() + MOBILE_SEARCH_CACHE_SECONDS, value)
+        ttl = ttl_seconds if ttl_seconds is not None else MOBILE_SEARCH_CACHE_SECONDS
+        _MOBILE_SEARCH_CACHE[cache_key] = (time.monotonic() + max(1, ttl), value)
         if len(_MOBILE_SEARCH_CACHE) > MOBILE_SEARCH_CACHE_MAX_ENTRIES:
             now = time.monotonic()
             expired = [key for key, entry in _MOBILE_SEARCH_CACHE.items() if entry[0] <= now]
@@ -47842,7 +47846,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 "hasSubmittedMobileReview": has_submitted_mobile_review(user_id),
                 "testimonials": get_mobile_housing_testimonials(city=city, public_origin=self.public_origin()),
             }
-        cache_mobile_value(bootstrap_cache_key, response)
+        cache_mobile_value(bootstrap_cache_key, response, MOBILE_BOOTSTRAP_CACHE_SECONDS)
         self.send_json(response, headers={"X-FairFares-Cache": "MISS"})
 
     def require_mobile_admin(self) -> sqlite3.Row | None:
@@ -49673,7 +49677,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 item["isExpired"] = False
         rides.sort(key=lambda item: str(item.get("createdAt") or item.get("dispatchNotifiedAt") or ""), reverse=True)
         response = {"ok": True, "rides": rides[:100]}
-        cache_mobile_value(cache_key, response)
+        cache_mobile_value(cache_key, response, MOBILE_ACTIVITY_CACHE_SECONDS)
         self.send_json(response, headers={"X-FairFares-Cache": "MISS"})
 
     def api_mobile_ride_dispatch_action(self) -> None:
@@ -52136,7 +52140,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         payload = captured.get("payload")
         status = int(captured.get("status") or 200)
         if status == 200 and isinstance(payload, dict):
-            cache_mobile_value(cache_key, payload)
+            cache_mobile_value(cache_key, payload, MOBILE_COMMUNITY_CACHE_SECONDS)
         original_send_json(payload if payload is not None else {"ok": False, "error": "Community feed unavailable."}, status, captured.get("headers"))
 
     def _api_mobile_community_uncached(self, parsed: urllib.parse.ParseResult) -> None:
