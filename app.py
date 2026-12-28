@@ -20209,11 +20209,10 @@ def notify_driver_arrival_check(dispatch_id: int, driver_latitude: float, driver
         return
     trip = live_ride_route_summary(dispatch_id, driver_latitude, driver_longitude, rider_latitude, rider_longitude)
     eta_minutes = int(float_from_value(trip.get("etaMinutes")) or 0)
-    # live_ride_route_summary deliberately normalizes a near-zero routed ETA
-    # to one minute. Therefore ``<= 1`` is the dependable equivalent of the
-    # driver reaching the agreed pickup point, without pretending GPS itself
-    # can confirm an arrival.
-    if eta_minutes <= 0 or eta_minutes > 1:
+    # Give the driver useful preparation time. The reminder is deliberately
+    # one-shot and never changes the ride state; the driver still confirms
+    # arrival/completion manually at the stop.
+    if eta_minutes <= 0 or eta_minutes > 5:
         return
     with tracking_db() as con:
         claimed = con.execute(
@@ -20232,8 +20231,8 @@ def notify_driver_arrival_check(dispatch_id: int, driver_latitude: float, driver
     ride_public_id = clean_text_value(row_value(dispatch, "request_public_id"), 40)
     send_mobile_push_for_users(
         [driver_user_id],
-        "Are you at the destination?" if is_dropoff else "Are you at the pickup?",
-        "Open FairFares and confirm drop-off when you reach the agreed destination." if is_dropoff else "Open FairFares and tap “I've arrived” when you reach the agreed pickup point.",
+        "Approaching destination" if is_dropoff else "Approaching pickup",
+        "You are about five minutes from the agreed destination. Open FairFares and confirm drop-off when the rider exits." if is_dropoff else "You are about five minutes from the pickup. Open FairFares and tap “I've arrived” when you reach the agreed pickup point.",
         {
             "type": "CARPOOL_DRIVER_ARRIVAL_CHECK",
             "rideId": ride_public_id,
