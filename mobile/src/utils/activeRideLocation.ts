@@ -1,6 +1,7 @@
 import { requestUserLocationPermission } from "./locationPermission";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
+import * as Notifications from "expo-notifications";
 import type * as ExpoTaskManager from "expo-task-manager";
 import { Alert, Linking, Platform, AppState } from "react-native";
 import { getRideActivity, hydrateAuthToken, updateRideDriverLocation } from "../api/client";
@@ -104,7 +105,16 @@ export async function requestActiveTripLocationPermission(): Promise<{ foregroun
 
   // Android starts a visible location foreground service while the driver is
   // in the app. Only iOS needs a separate background permission request.
-  if (Platform.OS === "android") return { foreground: true, background: true };
+  if (Platform.OS === "android") {
+    // Android 13+ requires runtime notification permission. The foreground
+    // location service can otherwise run without a visible status notification
+    // or clear user-facing indication that live sharing is active.
+    const notificationPermission = await Notifications.getPermissionsAsync();
+    if (!notificationPermission.granted && notificationPermission.canAskAgain) {
+      await Notifications.requestPermissionsAsync();
+    }
+    return { foreground: true, background: true };
+  }
   let background = await Location.getBackgroundPermissionsAsync();
   if (!background.granted && background.canAskAgain) background = await Location.requestBackgroundPermissionsAsync();
   return { foreground: true, background: Boolean(background.granted) };
