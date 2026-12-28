@@ -47790,12 +47790,17 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         params = urllib.parse.parse_qs(parsed.query)
         city = (params.get("city", [""])[0] or "").strip()
         area = (params.get("area", [""])[0] or "").strip()
+        user_id = int(row_value(user, "id") or 0) if user else 0
+        bootstrap_cache_key = ("mobile-bootstrap", user_id, city.casefold(), area.casefold())
+        cached_bootstrap = cached_mobile_value(bootstrap_cache_key)
+        if isinstance(cached_bootstrap, dict):
+            self.send_json(cached_bootstrap, headers={"X-FairFares-Cache": "HIT"})
+            return
         metro_context = accommodation_metro_context(city if "Metro" in city else "", area or city) if (city or area) else {
             "selected_location": "",
             "suggested_location": "",
             "suggested_areas": [],
         }
-        user_id = int(row_value(user, "id") or 0) if user else 0
         # The mounted Chitthi screen fetches the paginated conversation list
         # immediately after bootstrap.  Bootstrap needs only the badge count;
         # loading the same list here was a duplicate, high-cost SQL query.
@@ -47805,8 +47810,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             mobile_housing_posts(city=city, area=area, limit=12),
             user_id,
         )
-        self.send_json(
-            {
+        response = {
                 "ok": True,
                 "user": mobile_user_payload(user),
                 "location": {
@@ -47832,7 +47836,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 "hasSubmittedMobileReview": has_submitted_mobile_review(user_id),
                 "testimonials": get_mobile_housing_testimonials(city=city, public_origin=self.public_origin()),
             }
-        )
+        cache_mobile_value(bootstrap_cache_key, response)
+        self.send_json(response, headers={"X-FairFares-Cache": "MISS"})
 
     def require_mobile_admin(self) -> sqlite3.Row | None:
         user = self.current_user()
