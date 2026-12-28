@@ -3942,7 +3942,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     ? (hasActiveRideDriverLocation ? activeRideLiveDriverPoint : activeRideDriverStart)
     : riderRoute?.origin;
   const mapOriginLabel = hasActiveRideDriverLocation
-    ? activeDriverLocationFresh ? tr("Driver", "డ్రైవర్") : tr("Last driver location", "డ్రైవర్ చివరి స్థానం")
+    ? activeDriverLocationFresh ? tr("Driver live location", "డ్రైవర్ ప్రత్యక్ష స్థానం") : tr("Last driver location", "డ్రైవర్ చివరి స్థానం")
     : riderRoute?.kind === "pickup" ? tr("Your pickup", "మీ పికప్") : tr("Driver start", "డ్రైవర్ ప్రారంభ స్థలం");
   const activeRideMapDestination = activeAskRideIsDriver
     ? activeRideRemainingStops[0] || activeRidePickup
