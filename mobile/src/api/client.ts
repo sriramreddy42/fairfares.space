@@ -449,6 +449,7 @@ type RequestOptions = {
   silentNetworkFailure?: boolean;
   silentServerFailure?: boolean;
   attempts?: number;
+  signal?: AbortSignal;
 };
 
 async function request<T>(path: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<T> {
@@ -503,7 +504,7 @@ async function request<T>(path: string, init: RequestInit = {}, options: Request
       const timeoutMs = isMediaUpload ? 120000 : EXPLICIT_API_URL ? REMOTE_API_REQUEST_TIMEOUT_MS : API_REQUEST_TIMEOUT_MS;
       const timeout = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const response = await fetch(`${baseUrl}${path}`, { ...init, headers, signal: controller.signal });
+        const response = await fetch(`${baseUrl}${path}`, { ...init, headers, signal: options.signal || controller.signal });
         const text = await response.text();
         // A busy proxy may return HTML or no body. Retry before JSON parsing.
         if (liveLocation && [502, 503, 504].includes(response.status) && attempt + 1 < attempts) {
@@ -599,6 +600,10 @@ async function request<T>(path: string, init: RequestInit = {}, options: Request
       } catch (error) {
         const status = (error as Error & { fairFaresHttpStatus?: number }).fairFaresHttpStatus;
         if (status) throw error;
+        // Caller cancellation (for example, a stale ride-place typeahead
+        // query) is intentional. Do not retry it or turn it into a timeout
+        // diagnostic while a newer request is already in flight.
+        if (options.signal?.aborted) throw error;
         // React Native reports our intentional timeout abort as only
         // "Aborted", which makes production diagnostics look like a user or
         // navigation cancellation. Record the actual timeout and duration.
@@ -1033,7 +1038,7 @@ export async function ridePlaceSearch(city: string, query = "", useCityBias = tr
   if (more) params.set("more", "1");
   const queryString = params.toString();
   const load = () => request<{ ok: boolean; suggestions: RidePlaceSuggestion[]; moreAvailable?: boolean; popularStop?: RidePlaceSuggestion | null }>(
-    `/api/mobile/ride-places?${queryString}`, signal ? { signal } : {}, { singleAttempt: more }
+    `/api/mobile/ride-places?${queryString}`, {}, { singleAttempt: more, signal }
   );
   // An aborted typeahead request must not cancel a newer request sharing the
   // same query key, so only non-cancellable calls enter the shared map.
