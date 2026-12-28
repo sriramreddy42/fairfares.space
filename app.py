@@ -15178,7 +15178,12 @@ def community_answer_payload(row: sqlite3.Row, accepted_answer_id: int = 0, view
             "ANGRY": int(row_value(row, "reaction_angry_count") or 0),
         },
         "viewerReaction": str(row_value(row, "viewer_reaction") or ""),
-        "accepted": int(row_value(row, "id") or 0) == accepted_answer_id,
+        # ``accepted_answer_id`` stores the answer's internal SQLite id;
+        # the payload also exposes the public id, so compare the same key.
+        "accepted": (
+            int(row_value(row, "id") or 0) == accepted_answer_id
+            or str(row_value(row, "public_id") or "") == str(accepted_answer_id)
+        ),
         "canEdit": bool(viewer_id and viewer_id == author_id),
         "createdAt": str(row_value(row, "created_at") or ""),
         "updatedAt": str(row_value(row, "updated_at") or ""),
@@ -25627,7 +25632,11 @@ def mobile_rental_service_booking_payload(
                 "identityTitle": identity_title,
                 "identityMessage": identity_message,
                 "pickupSubmitted": row_value(row, "booking_status") in {"PICKUP_SUBMITTED", "PICKED_UP", "RETURN_SUBMITTED", "RETURNED"},
-                "pickupAcceptanceStatus": row_value(row, "pickup_acceptance_status") or "NOT_REQUESTED",
+                "pickupAcceptanceStatus": (
+                    "PENDING" if row_value(row, "booking_status") == "PICKUP_SUBMITTED"
+                    and (not row_value(row, "pickup_acceptance_status") or row_value(row, "pickup_acceptance_status") == "NOT_REQUESTED")
+                    else row_value(row, "pickup_acceptance_status") or "NOT_REQUESTED"
+                ),
                 "pickupAcceptanceRequestedAt": row_value(row, "pickup_acceptance_requested_at") or "",
                 "pickupExistingDamageStatus": row_value(row, "pickup_existing_damage_status") or "NOT_RECORDED",
                 "pickupExistingDamageNotes": row_value(row, "pickup_existing_damage_notes") or "",
@@ -33787,6 +33796,15 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/mobile/rides/activity":
             self.api_mobile_ride_activity()
+            return
+        if parsed.path == "/api/mobile/rides/activity/summary":
+            self.api_mobile_ride_activity_summary(parsed)
+            return
+        if parsed.path == "/api/mobile/rides/activity/detail":
+            self.api_mobile_ride_activity_detail(parsed)
+            return
+        if parsed.path == "/api/mobile/rides/active-state":
+            self.api_mobile_active_ride_state()
             return
         if parsed.path == "/accommodations/open":
             self.accommodations_open_landing(parsed)
@@ -47930,7 +47948,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         "pickup_odometer_image", "pickup_fuel_image", "pickup_interior_front_image", "pickup_interior_rear_image",
                         "pickup_license_front_image", "pickup_license_back_image", "pickup_customer_signature",
                     )),
-                    "pickupAcceptanceStatus": row_value(row, "pickup_acceptance_status") or "NOT_REQUESTED",
+                    "pickupAcceptanceStatus": (
+                        "PENDING" if row_value(row, "booking_status") == "PICKUP_SUBMITTED"
+                        and (not row_value(row, "pickup_acceptance_status") or row_value(row, "pickup_acceptance_status") == "NOT_REQUESTED")
+                        else row_value(row, "pickup_acceptance_status") or "NOT_REQUESTED"
+                    ),
                     "pickupLicenseCaptured": bool(row_value(row, "pickup_license_front_image") and row_value(row, "pickup_license_back_image")),
                     "pickupExistingDamageStatus": row_value(row, "pickup_existing_damage_status") or "NOT_RECORDED",
                     "pickupExistingDamageNotes": row_value(row, "pickup_existing_damage_notes") or "",
@@ -48086,6 +48108,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     (actual_date, actual_time, odometer, fuel_level, staff_signature, stored_license["front"], stored_license["back"], damage_status, damage_notes, *stored_damage,
                      stored["front"], stored["back"], stored["left"], stored["right"], stored["odometer"], stored["fuel"], stored["interiorFront"], stored["interiorRear"], booking_id),
                 )
+            invalidate_mobile_search_cache("rentals")
             updated = get_booking_by_id(booking_id)
             send_rental_booking_push(updated or booking, "Pickup condition ready to review", "FairFares staff recorded your vehicle condition. Review and sign it in your rental booking before vehicle release.", "PICKUP_ACCEPTANCE_REQUESTED")
             self.send_json({"ok": True, "message": "Pickup evidence was saved and the renter was asked to review and e-sign before vehicle release."})
@@ -48139,6 +48162,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             )
             if clear:
                 con.execute("UPDATE cars SET status='AVAILABLE' WHERE id=?", (row_value(booking, "car_id"),))
+        invalidate_mobile_search_cache("rentals")
         updated = get_booking_by_id(booking_id)
         if not clear:
             issue_copy = ", ".join(issue.replace("_", " ").lower() for issue in issue_types) or "a return issue"
@@ -48208,6 +48232,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     "UPDATE bookings SET booking_status = 'PICKED_UP', status = 'PICKED_UP', pickup_staff_signature = ? WHERE id = ?",
                     (staff_signature, booking_id),
                 )
+            invalidate_mobile_search_cache("rentals")
             self.send_json({"ok": True, "message": "Vehicle pickup approved."})
             return
         if action == "APPROVE_RETURN":
@@ -48234,6 +48259,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     (staff_signature, booking_id),
                 )
                 con.execute("UPDATE cars SET status = 'AVAILABLE' WHERE id = ?", (row_value(booking, "car_id"),))
+            invalidate_mobile_search_cache("rentals")
             reviewed = get_booking_by_id(booking_id)
             send_rental_booking_push(reviewed or booking, "Return review complete", "Your return inspection was approved. Review the final record and deposit outcome in FairFares.", "RETURN_REVIEW_COMPLETED")
             released, release_message = release_security_deposit_after_clear_return(reviewed)
@@ -49314,13 +49340,186 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             headers={"X-FairFares-Cache": cache_status},
         )
 
+    def api_mobile_ride_activity_summary(self, parsed: urllib.parse.ParseResult) -> None:
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "login_required": True}, 401)
+            return
+        user_id = int(row_value(user, "id") or 0)
+        params = urllib.parse.parse_qs(parsed.query)
+        limit = max(1, min(int((params.get("limit") or ["20"])[0] or 20), 50))
+        offset = max(0, int((params.get("offset") or ["0"])[0] or 0))
+        with db() as con:
+            own = con.execute(
+                """SELECT public_id, ride_type, rider_role, status, title, origin_label,
+                          destination_label, pickup_date, pickup_time, created_at
+                   FROM ride_posts WHERE user_id=? AND status!='DELETED'
+                   ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?""",
+                (user_id, limit, offset),
+            ).fetchall()
+            incoming = con.execute(
+                """SELECT requests.public_id, requests.ride_type, requests.status,
+                          requests.title, requests.origin_label, requests.destination_label,
+                          requests.pickup_date, requests.pickup_time, requests.created_at,
+                          notifications.status AS dispatch_status,
+                          driver_posts.public_id AS matched_ride_id
+                   FROM ride_dispatch_notifications notifications
+                   JOIN ride_posts requests ON requests.id=notifications.request_ride_post_id
+                   JOIN ride_posts driver_posts ON driver_posts.id=notifications.driver_ride_post_id
+                   WHERE notifications.driver_user_id=?
+                     AND NOT (notifications.booking_kind='MATCH'
+                              AND notifications.status IN ('PENDING','EXPIRED','CANCELLED'))
+                   ORDER BY notifications.notified_at DESC, notifications.id DESC
+                   LIMIT ? OFFSET ?""",
+                (user_id, limit, offset),
+            ).fetchall()
+        rows = [{
+            "id": row_value(row, "public_id"), "activityRole": "MINE",
+            "type": row_value(row, "ride_type"), "role": row_value(row, "rider_role"),
+            "status": row_value(row, "status"), "title": row_value(row, "title"),
+            "origin": row_value(row, "origin_label"), "destination": row_value(row, "destination_label"),
+            "pickupDate": row_value(row, "pickup_date"), "pickupTime": row_value(row, "pickup_time"),
+            "createdAt": row_value(row, "created_at"),
+        } for row in own]
+        rows.extend({
+            "id": row_value(row, "public_id"), "activityRole": "DRIVER_NOTIFICATION",
+            "type": row_value(row, "ride_type"), "status": row_value(row, "status"),
+            "dispatchStatus": row_value(row, "dispatch_status"), "matchedRideId": row_value(row, "matched_ride_id"),
+            "title": row_value(row, "title"), "origin": row_value(row, "origin_label"),
+            "destination": row_value(row, "destination_label"), "pickupDate": row_value(row, "pickup_date"),
+            "pickupTime": row_value(row, "pickup_time"), "createdAt": row_value(row, "created_at"),
+        } for row in incoming)
+        rows.sort(key=lambda item: str(item.get("createdAt") or ""), reverse=True)
+        self.send_json({"ok": True, "rides": rows, "pagination": {
+            "limit": limit, "offset": offset, "returned": len(rows), "hasMore": len(rows) >= limit,
+            "nextOffset": offset + limit,
+        }}, headers={"Cache-Control": "no-store"})
+
+    def api_mobile_ride_activity_detail(self, parsed: urllib.parse.ParseResult) -> None:
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "login_required": True}, 401)
+            return
+        ride_id = (urllib.parse.parse_qs(parsed.query).get("rideId") or [""])[0].strip()
+        if not ride_id:
+            self.send_json({"ok": False, "error": "rideId is required."}, 400)
+            return
+        user_id = int(row_value(user, "id") or 0)
+        with db() as con:
+            row = con.execute(
+                """SELECT requests.*, notifications.status AS dispatch_status,
+                          notifications.journey_phase AS dispatch_phase,
+                          notifications.driver_user_id, notifications.driver_ride_post_id,
+                          notifications.responded_at, driver_posts.public_id AS matched_ride_id,
+                          requests.user_id AS rider_user_id,
+                          driver_posts.origin_label AS matched_route_origin,
+                          driver_posts.destination_label AS matched_route_destination
+                   FROM ride_posts requests
+                   LEFT JOIN ride_dispatch_notifications notifications
+                     ON notifications.request_ride_post_id=requests.id
+                   LEFT JOIN ride_posts driver_posts
+                     ON driver_posts.id=notifications.driver_ride_post_id
+                   WHERE requests.public_id=?
+                     AND (requests.user_id=? OR notifications.driver_user_id=?)
+                   ORDER BY notifications.id DESC LIMIT 1""",
+                (ride_id, user_id, user_id),
+            ).fetchone()
+            if not row:
+                row = con.execute(
+                    """SELECT offers.*, notifications.status AS dispatch_status,
+                              notifications.journey_phase AS dispatch_phase,
+                              notifications.driver_user_id, notifications.request_ride_post_id,
+                              notifications.responded_at, requests.public_id AS matched_request_id,
+                              requests.user_id AS rider_user_id,
+                              requests.origin_label AS matched_route_origin,
+                              requests.destination_label AS matched_route_destination
+                       FROM ride_posts offers
+                       JOIN ride_dispatch_notifications notifications
+                         ON notifications.driver_ride_post_id=offers.id
+                       JOIN ride_posts requests
+                         ON requests.id=notifications.request_ride_post_id
+                       WHERE offers.public_id=? AND notifications.driver_user_id=?
+                       ORDER BY notifications.id DESC LIMIT 1""",
+                    (ride_id, user_id),
+                ).fetchone()
+        if not row:
+            self.send_json({"ok": False, "error": "Ride detail is unavailable."}, 404)
+            return
+        is_driver_view = int(row_value(row, "driver_user_id") or 0) == user_id
+        matched_ride_id = row_value(row, "matched_ride_id") or row_value(row, "matched_request_id")
+        self.send_json({"ok": True, "ride": {
+            "id": row_value(row, "public_id"), "title": row_value(row, "title"),
+            "type": row_value(row, "ride_type"), "role": row_value(row, "rider_role"),
+            "origin": row_value(row, "origin_label"), "destination": row_value(row, "destination_label"),
+            "originLat": row_value(row, "origin_lat"), "originLng": row_value(row, "origin_lng"),
+            "destinationLat": row_value(row, "destination_lat"), "destinationLng": row_value(row, "destination_lng"),
+            "pickupDate": row_value(row, "pickup_date"), "pickupTime": row_value(row, "pickup_time"),
+            "seats": row_value(row, "seats"), "notes": row_value(row, "notes"),
+            "dispatchStatus": row_value(row, "dispatch_status"),
+            "dispatchPhase": row_value(row, "dispatch_phase") or "PICKUP",
+            "matchedRouteOrigin": row_value(row, "matched_route_origin"),
+            "matchedRouteDestination": row_value(row, "matched_route_destination"),
+            "dispatchRespondedAt": row_value(row, "responded_at"),
+            "activityRole": "DRIVER_NOTIFICATION" if is_driver_view else "MINE",
+            "ownerUserId": int(row_value(row, "rider_user_id") or 0) if is_driver_view else int(row_value(row, "driver_user_id") or 0),
+            "acceptedDriverRideId": matched_ride_id if not is_driver_view else None,
+            "matchedRideId": matched_ride_id,
+            "isExpired": False,
+        }}, headers={"Cache-Control": "no-store"})
+
+    def api_mobile_active_ride_state(self) -> None:
+        user = self.current_user()
+        if not user:
+            self.send_json({"ok": False, "login_required": True}, 401)
+            return
+        user_id = int(row_value(user, "id") or 0)
+        with db() as con:
+            rows = con.execute(
+                """SELECT requests.public_id AS ride_id, requests.origin_label, requests.destination_label,
+                          requests.origin_lat, requests.origin_lng, requests.destination_lat, requests.destination_lng,
+                          notifications.status AS dispatch_status, notifications.journey_phase AS dispatch_phase,
+                          notifications.driver_user_id, notifications.driver_lat, notifications.driver_lng,
+                          notifications.driver_location_updated_at, notifications.pickup_eta_at,
+                          driver_posts.public_id AS driver_ride_id
+                   FROM ride_dispatch_notifications notifications
+                   JOIN ride_posts requests ON requests.id=notifications.request_ride_post_id
+                   JOIN ride_posts driver_posts ON driver_posts.id=notifications.driver_ride_post_id
+                   WHERE (requests.user_id=? OR notifications.driver_user_id=?)
+                     AND notifications.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+                   ORDER BY notifications.id DESC LIMIT 20""",
+                (user_id, user_id),
+            ).fetchall()
+        self.send_json({"ok": True, "rides": [{
+            "rideId": row_value(row, "ride_id"), "driverRideId": row_value(row, "driver_ride_id"),
+            "status": row_value(row, "dispatch_status"), "phase": row_value(row, "dispatch_phase") or "PICKUP",
+            "origin": row_value(row, "origin_label"), "destination": row_value(row, "destination_label"),
+            "originLat": row_value(row, "origin_lat"), "originLng": row_value(row, "origin_lng"),
+            "destinationLat": row_value(row, "destination_lat"), "destinationLng": row_value(row, "destination_lng"),
+            "driverLat": row_value(row, "driver_lat"), "driverLng": row_value(row, "driver_lng"),
+            "driverLocationUpdatedAt": row_value(row, "driver_location_updated_at"),
+            "pickupEtaAt": row_value(row, "pickup_eta_at"),
+        } for row in rows]}, headers={"Cache-Control": "no-store"})
+
     def api_mobile_ride_activity(self) -> None:
+        activity_started = time.perf_counter()
+        activity_stages: dict[str, float] = {}
+        def mark_activity_stage(name: str, started: float) -> None:
+            activity_stages[name] = round((time.perf_counter() - started) * 1000, 1)
+
         user = self.current_user()
         if not user:
             self.send_json({"ok": False, "login_required": True, "error": "Login is required to view ride activity."}, 401)
             return
         user_id = int(row_value(user, "id") or 0)
-        cache_key = ("rides", "activity", user_id)
+        activity_query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        requested_limit = int((activity_query.get("limit") or ["0"])[0] or 0)
+        requested_offset = int((activity_query.get("offset") or ["0"])[0] or 0)
+        # Keep the existing full activity response as the compatibility
+        # default. Paginated reads are opt-in while the mobile surfaces adopt
+        # the smaller page contract one at a time.
+        activity_limit = max(1, min(requested_limit or 80, 80))
+        activity_offset = max(0, requested_offset)
+        cache_key = ("rides", "activity", user_id, activity_limit, activity_offset)
         # Activity is polled by multiple mobile surfaces. Serve a fresh short
         # cache entry before running reconciliation so a slow push/no-show
         # workflow cannot make every client wait on every request.
@@ -49339,6 +49538,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         # the tab at once. The read below already filters stale actionable
         # records, and the worker will persist the final expiration state.
         with db() as con:
+            stage_started = time.perf_counter()
             own_rows = con.execute(
                 """
                 WITH own_rides AS (
@@ -49350,7 +49550,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                       -- or Manage listings surface.
                       AND status != 'DELETED'
                     ORDER BY created_at DESC, id DESC
-                    LIMIT 80
+                    LIMIT ? OFFSET ?
                 ), dispatch_summary AS (
                     SELECT notifications.request_ride_post_id,
                            COUNT(*) AS dispatch_notified_count,
@@ -49376,8 +49576,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 LEFT JOIN dispatch_summary ON dispatch_summary.request_ride_post_id = own_rides.id
                 ORDER BY own_rides.created_at DESC, own_rides.id DESC
                 """,
-                (user_id,),
+                (user_id, activity_limit, activity_offset),
             ).fetchall()
+            mark_activity_stage("own_rows", stage_started)
             incoming_rows = con.execute(
                 """
                 SELECT requests.*,
@@ -49418,10 +49619,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                   AND NOT (notifications.booking_kind = 'MATCH'
                            AND notifications.status IN ('PENDING', 'EXPIRED', 'CANCELLED'))
                 ORDER BY notifications.notified_at DESC, notifications.id DESC
-                LIMIT 80
+                LIMIT ? OFFSET ?
                 """,
-                (user_id,),
+                (user_id, activity_limit, activity_offset),
             ).fetchall()
+            mark_activity_stage("incoming_rows", stage_started)
 
             owner_ratings = user_rating_summaries(
                 con,
@@ -49676,7 +49878,20 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             ):
                 item["isExpired"] = False
         rides.sort(key=lambda item: str(item.get("createdAt") or item.get("dispatchNotifiedAt") or ""), reverse=True)
-        response = {"ok": True, "rides": rides[:100]}
+        response = {
+            "ok": True,
+            "rides": rides[:100],
+            "pagination": {
+                "limit": activity_limit,
+                "offset": activity_offset,
+                "returned": len(rides),
+                "hasMore": len(rides) >= activity_limit,
+                "nextOffset": activity_offset + activity_limit,
+            },
+        }
+        activity_stages["total"] = round((time.perf_counter() - activity_started) * 1000, 1)
+        if REQUEST_EVENT_LOGS_ENABLED or activity_stages["total"] >= SLOW_REQUEST_THRESHOLD_MS:
+            print(json.dumps({"event": "ride_activity_timing", "user_id": user_id, **activity_stages}, separators=(",", ":")), flush=True)
         cache_mobile_value(cache_key, response, MOBILE_ACTIVITY_CACHE_SECONDS)
         self.send_json(response, headers={"X-FairFares-Cache": "MISS"})
 
@@ -51103,7 +51318,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if not booking:
             self.send_json({"ok": False, "error": "Pickup record not found."}, 404)
             return
-        if str(row_value(booking, "booking_status") or "") != "PICKUP_SUBMITTED" or str(row_value(booking, "pickup_acceptance_status") or "") != "PENDING":
+        if str(row_value(booking, "booking_status") or "") != "PICKUP_SUBMITTED" or str(row_value(booking, "pickup_acceptance_status") or "NOT_REQUESTED") not in {"PENDING", "NOT_REQUESTED"}:
             self.send_json({"ok": False, "error": "This pickup is not awaiting your acceptance."}, 409)
             return
         if not accepted or not signature:
@@ -51112,6 +51327,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         with db() as con:
             con.execute("""UPDATE bookings SET pickup_acceptance_status='ACCEPTED', pickup_acceptance_signature=?, pickup_acceptance_signed_at=CURRENT_TIMESTAMP,
                          pickup_customer_signature=? WHERE id=?""", (signature, signature, row_value(booking, "id")))
+        invalidate_mobile_search_cache("rentals")
         updated = get_mobile_rental_booking_by_identifier(user, row_value(booking, "booking_id"))
         self.send_json({"ok": True, "message": "Pickup condition accepted. FairFares staff can now release the vehicle.", "booking": mobile_rental_service_booking_payload(updated, self.public_origin(), int(row_value(user, "id") or 0)) if updated else None})
 

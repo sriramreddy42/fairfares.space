@@ -1478,6 +1478,15 @@ function FairFaresApp() {
   }
 
   useEffect(() => {
+    const foregroundSubscription = Notifications.addNotificationReceivedListener((notification) => {
+      const type = String(notification.request.content.data?.type || "");
+      if (type === "CARPOOL_STATUS" || type === "CARPOOL_ETA" || type === "CARPOOL_DRIVER_ARRIVAL_CHECK" || type === "CARPOOL_INSTANT_BOOKING") {
+        // Keep the current ride workspace synchronized while the app is open.
+        // The Activity API remains the source of truth; this only triggers a
+        // targeted refresh path and does not depend on the user tapping push.
+        setRideOwnerOpenToken((value) => value + 1);
+      }
+    });
     const responseSubscription = Notifications.addNotificationResponseReceivedListener(navigateFromNotification);
     void Notifications.getLastNotificationResponseAsync()
       .then(async (response) => {
@@ -1485,7 +1494,10 @@ function FairFaresApp() {
         if (response) await Notifications.clearLastNotificationResponseAsync();
       })
       .catch(() => undefined);
-    return () => responseSubscription.remove();
+    return () => {
+      foregroundSubscription.remove();
+      responseSubscription.remove();
+    };
   }, []);
 
   useEffect(() => {

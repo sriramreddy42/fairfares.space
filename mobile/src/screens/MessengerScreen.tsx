@@ -64,7 +64,7 @@ import {
   leaveChatGroup,
   muteChatConversation,
   openChatForRide,
-  getRideActivity,
+  getRideActivityDetail,
   getRideListing,
   getMemberActiveRideOffers,
   openChatForPost,
@@ -2386,7 +2386,7 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
       if (busy || AppState.currentState === "background") return;
       busy = true;
       try {
-        const rows = id ? await getRideActivity({ force: true }) : [];
+        const rows = id ? [await getRideActivityDetail(id)] : [];
         if (disposed) return;
         if (id) {
           const match = chatRideContact(rows, partnerId, id);

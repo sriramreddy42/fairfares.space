@@ -13,7 +13,7 @@ import * as Location from "expo-location";
 import { BlurView } from "expo-blur";
 import { ActivityIndicator, Alert, AppState, Image, ImageBackground, ImageSourcePropType, KeyboardAvoidingView, LayoutAnimation, LayoutChangeEvent, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { absoluteAssetUrl, createMobileRide, deleteMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivity, getRideDriverLocation, getRideAvailability, getRides, getRidePlaceSuggestions, recentRideActivity, recordPublicStopSelection, ridePlaceSearch, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, reverseGeocodeRideLocation, RideDispatchAction, rideMapUrl, RidePlaceSuggestion, submitRideDriverManualVerification, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
+import { absoluteAssetUrl, createMobileRide, deleteMobileRide, getCachedHousingAreaStats, getCars, getHousingAreaStats, getMyRentalCarListings, getRideActivity, getRideActivityDetail, getRideActivitySummary, getRideDriverLocation, getRideAvailability, getRides, getRidePlaceSuggestions, recentRideActivity, recordPublicStopSelection, ridePlaceSearch, hydrateCachedHousingAreaStats, HousingAreaStat, listRentalCar, quoteRentalCar, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, reverseGeocodeRideLocation, RideDispatchAction, rideMapUrl, RidePlaceSuggestion, submitRideDriverManualVerification, submitAppFeedback, trackProductEvent, updateMobileRide, updateRideDriverLocation } from "../api/client";
 import { appAssets } from "../assets";
 import { HousingCard } from "../components/HousingCard";
 import { DateTimeField } from "../components/DateTimeField";
@@ -785,6 +785,8 @@ export function HousingScreen({
     destinationLng: number | null;
   } | null>(null);
   const [rideActivityRows, setRideActivityRows] = useState<RidePost[]>([]);
+  const [rideActivityHasMore, setRideActivityHasMore] = useState(false);
+  const [rideActivityPageBusy, setRideActivityPageBusy] = useState(false);
   // Keep a short-lived local tombstone after deleting a route. An older
   // activity response may still be in flight; it must not flash the route
   // back into the owner's screen while the server catches up.
@@ -1801,14 +1803,36 @@ export function HousingScreen({
     }
     setRideActivityBusy(true);
     try {
-      const activity = await getRideActivity({ force });
+      const activity = rideOwnerFocusId && rideOwnerOpenTarget !== "requests"
+        ? [await getRideActivityDetail(rideOwnerFocusId)]
+        : rideOwnerFocusId
+          ? await getRideActivity({ force, limit: 20, offset: 0 })
+        : (await getRideActivitySummary(20, 0)).rides;
       if (read !== rideActivityRead.current) return;
       setRideLoadState("ready");
       setRideActivityRows(activity.filter((ride) => !locallyRemovedRideIdsRef.current.has(ride.id)));
+      setRideActivityHasMore(activity.length >= 20);
     } catch {
       if (read === rideActivityRead.current) setRideLoadState("failed");
     } finally {
       if (read === rideActivityRead.current) setRideActivityBusy(false);
+    }
+  }
+
+  async function loadOlderRideActivity() {
+    if (rideActivityPageBusy || !rideActivityHasMore || !data?.user) return;
+    setRideActivityPageBusy(true);
+    try {
+      const offset = rideActivityRows.length;
+      const activity = (await getRideActivitySummary(20, offset)).rides;
+      const visible = activity.filter((ride) => !locallyRemovedRideIdsRef.current.has(ride.id));
+      setRideActivityRows((current) => {
+        const known = new Set(current.map((ride) => ride.id));
+        return [...current, ...visible.filter((ride) => !known.has(ride.id))];
+      });
+      setRideActivityHasMore(activity.length >= 20);
+    } finally {
+      setRideActivityPageBusy(false);
     }
   }
 
@@ -2692,7 +2716,14 @@ export function HousingScreen({
       }
       if (action === "CANCELLED") await stopActiveRideLocationSharing(ride.id);
       else if (["COMPLETED", "RIDER_NO_SHOW", "DRIVER_NO_SHOW"].includes(action)) await stopActiveRideLocationSharing();
-      await refreshRideActivity();
+      // The dispatch response is authoritative for this ride. Update only
+      // the affected card instead of reloading the complete Activity feed
+      // (which can contain up to 160 ride/request rows).
+      setRideActivityRows((current) => current.map((item) => (
+        item.id === updated.id
+          ? { ...item, ...updated, activityRole: item.activityRole, role: item.role }
+          : item
+      )));
       if (action === "ACCEPT") {
         Alert.alert(
           "Ride request accepted",
@@ -2941,7 +2972,11 @@ export function HousingScreen({
     const reviewingListing = ownerTarget === "requests" && listedRouteRows.some(ride => ride.id === rideOwnerFocusId);
     const focusedRequestRows = reviewingListing
       ? incomingRequestRows.filter(ride => ride.matchedRideId === rideOwnerFocusId
-        && ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN"].includes(String(ride.dispatchStatus || ride.status || "PENDING").toUpperCase()))
+        // A listing's request workspace must keep the matched rider visible
+        // after acceptance. Previously this was pending-only, so same-day
+        // accepted rides vanished from the listing detail even though the
+        // activity API returned them.
+        && ["PENDING", "REQUESTED", "MATCHING", "ACTIVE", "OPEN", "ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(String(ride.dispatchStatus || ride.status || "PENDING").toUpperCase()))
       : rideOwnerFocusId
       ? requestRows.filter((ride) => ride.id === rideOwnerFocusId)
       : requestRows;
@@ -3231,6 +3266,16 @@ export function HousingScreen({
                   </Text>
                 </View>
               )}
+              {rideActivityHasMore && !rideOwnerFocusId ? (
+                <TouchableOpacity
+                  style={styles.rideOwnerChatButton}
+                  onPress={() => void loadOlderRideActivity()}
+                  disabled={rideActivityPageBusy}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.rideOwnerChatText}>{rideActivityPageBusy ? "Loading older activity…" : "Load older activity"}</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
             )}
           </ScrollView>

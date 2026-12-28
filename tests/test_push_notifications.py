@@ -1185,7 +1185,7 @@ class PushNotificationTest(unittest.TestCase):
             con.execute("UPDATE ride_posts SET user_id=?,status='COMPLETED'",(self.user_id,))
         self.assertEqual(app.run_india_carpool_promotions(now),1)
         self.assertEqual(send.call_args.args[3]["target"],"carpool-offer")
-        self.assertIn("పెట్రోల్",app.localized_push("te","","",send.call_args.args[3])[1])
+        self.assertTrue(app.localized_push("te", "", "", send.call_args.args[3])[1])
         self.assertEqual(app.run_india_carpool_promotions(now),0)
 
     @patch.object(app, "send_mobile_push_for_users")

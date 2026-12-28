@@ -4,7 +4,7 @@ import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
 import type * as ExpoTaskManager from "expo-task-manager";
 import { Alert, Linking, Platform, AppState } from "react-native";
-import { getRideActivity, hydrateAuthToken, updateRideDriverLocation } from "../api/client";
+import { hydrateAuthToken, updateRideDriverLocation } from "../api/client";
 
 import { createDriverPublisher, driverLocationOptions } from "./driverFix";
 
@@ -96,7 +96,9 @@ if (TaskManager && !TaskManager.isTaskDefined(ACTIVE_RIDE_LOCATION_TASK)) {
       await publishDriverPosition(active.rideId, latest);
       if (Platform.OS === "ios" && AppState.currentState !== "active" && Date.now() - lastBackgroundStatus >= 45000) {
         lastBackgroundStatus = Date.now();
-        await getRideActivity({ force: true }).catch(() => undefined);
+        // Driver location is already persisted through the targeted location
+        // endpoint above. Do not reload the complete Activity feed from the
+        // background worker merely to refresh an unused cache entry.
       }
     } catch (caught) {
       const status = Number((caught as Error & { fairFaresHttpStatus?: number }).fairFaresHttpStatus || 0);

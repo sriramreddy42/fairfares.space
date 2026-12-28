@@ -1597,10 +1597,8 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             ("EN_ROUTE", "EN_ROUTE"),
             ("ARRIVED", "ARRIVED"),
             ("START_RIDE", "IN_PROGRESS"),
-            # The rider remains in the vehicle until the driver reaches the
-            # agreed destination; a drop-off must be explicitly marked
-            # arrived before it can complete.
-            ("ARRIVED", "ARRIVED"),
+            # After boarding, the active rider completes directly. ARRIVED
+            # and a second EN_ROUTE are pickup-only transitions.
             ("COMPLETED", "COMPLETED"),
         ):
             status_code, response = self.request_json(
@@ -1608,7 +1606,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                 {"rideId": request_public_id, "action": action,
                  "pickupPin": pickup_pin if action == "START_RIDE" else ""},
             )
-            self.assertEqual(status_code, 200)
+            self.assertEqual(status_code, 200, response)
             self.assertEqual(response["ride"]["dispatchStatus"], expected)
             rider = activity("privacy-rider")
             driver = activity("privacy-driver")
@@ -1879,7 +1877,6 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             # A boarded rider is routed through the fixed destination stop
             # before completion. This is the same state machine used for a
             # multi-rider run; a single rider simply has one drop-off.
-            self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_public_id, "ARRIVED")[0], 200)
             self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request_public_id, "COMPLETED")[0], 200)
             self.assertEqual(follow(rider_link)[0], 404)
             status, completed = self.request_json(server, "GET", f"/api/mobile/rides/driver-location?rideId={request_public_id}", rider_token)
@@ -2098,13 +2095,11 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertEqual(waiting["status"], "ACCEPTED")
             self.assertTrue(app.live_dispatch_current(con, waiting))
             self.assertEqual(app.trip_push.rider_plan(con, waiting["id"])["before"], 1)
-        act(first, "ARRIVED")
         self.assertFalse(act(first, "COMPLETED")["ride"]["tripCompleted"])
         with app.db() as con:
             self.assertTrue(app.carpool_availability(con, [offer["public_id"]])[offer["public_id"]]["bookingClosed"])
         act(second, "ARRIVED")
         act(second, "START_RIDE")
-        act(second, "ARRIVED")
         self.assertTrue(act(second, "COMPLETED")["ride"]["tripCompleted"])
 
     @patch.object(app, "send_mobile_push_for_users")
@@ -2189,7 +2184,6 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         completed_request = first if int(dropoff["request_ride_post_id"]) == int(first["id"]) else second
         remaining_request = second if completed_request is first else first
 
-        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, completed_request["public_id"], "ARRIVED")[0], 200)
         self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, completed_request["public_id"], "COMPLETED")[0], 200)
         with app.db() as con:
             self.assertEqual(con.execute("SELECT status FROM ride_posts WHERE id=?", (offer["id"],)).fetchone()[0], "ACTIVE")
@@ -2205,7 +2199,6 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(second_active["dropoff_order"], 1)
         self.assertTrue(any(call.args[1] == "Your destination is next" for call in mock_push.call_args_list))
 
-        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, remaining_request["public_id"], "ARRIVED")[0], 200)
         final_status, final_payload = app.apply_ride_dispatch_action(self.driver_id, remaining_request["public_id"], "COMPLETED")
         self.assertEqual(final_status, 200, final_payload)
         self.assertTrue(final_payload["ride"]["tripCompleted"])
@@ -2617,8 +2610,8 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         with app.db() as con:
             rider_two_id = self.insert_user(con, "Rider Two", "rider-two-noshow@example.com")
             offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Colorado Springs, CO", seats=3, pickup_date=pickup.date().isoformat())
-            first = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO", pickup_date=pickup.date().isoformat())
-            second = self.insert_ride(con, rider_two_id, "CARPOOL_REQUEST", "Englewood, CO", "Colorado Springs, CO", pickup_date=pickup.date().isoformat())
+            first = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Englewood, CO", "Colorado Springs, CO", pickup_date=pickup.date().isoformat())
+            second = self.insert_ride(con, rider_two_id, "CARPOOL_REQUEST", "Littleton, CO", "Colorado Springs, CO", pickup_date=pickup.date().isoformat())
             con.execute("UPDATE ride_posts SET pickup_time=? WHERE id IN (?, ?, ?)", (pickup.strftime("%I:%M %p").lstrip("0"), offer["id"], first["id"], second["id"]))
             con.execute("UPDATE ride_posts SET seats=1 WHERE id IN (?, ?)", (first["id"], second["id"]))
             for request in (first, second):

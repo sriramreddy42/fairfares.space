@@ -17,6 +17,11 @@ node_modules/
 /android/build/
 /android/app/build/
 /android/app/.cxx/
+/android/**/build/
+/android/**/.gradle/
+/android/**/.cxx/
+/ios/**/build/
+/ios/**/Pods/
 /android/.gradle/
 /ios/build/
 /ios/archive/
@@ -25,3 +30,13 @@ dist/
 dist-visual/
 *.log
 .DS_Store
+
+# Keep native source, but never upload local build products or dependency
+# trees. These exclusions must come after the platform unignore rules above.
+/ios/build/
+/ios/Pods/
+/ios/artifacts/
+/android/build/
+/android/.gradle/
+/android/app/build/
+/android/app/.cxx/

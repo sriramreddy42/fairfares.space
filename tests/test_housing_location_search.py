@@ -212,7 +212,7 @@ class HousingLocationSearchTest(unittest.TestCase):
             self.assertFalse(app.ride_place_suggestions("", "Unlisted Stop 891", resolve_exact=True, local_only=True))
             lookup.assert_not_called()
             result = app.ride_extra_place("", "bustand kamareddy")
-            lookup.assert_called_once_with("", "bustand kamareddy", use_city_bias=False)
+            lookup.assert_called_once_with("", "bustand kamareddy", use_city_bias=True)
             self.assertEqual(result[0]["secondary"], "Kamareddy")
             self.assertEqual(result[0]["lat"], point["lat"])
             lookup.return_value = {}

@@ -158,6 +158,12 @@ function cachedActivityRead<T>(key: string, load: () => Promise<T>): Promise<T> 
 }
 
 function invalidateActivityRead(key: string) {
+  for (const cacheKey of activityReadCache.keys()) {
+    if (cacheKey === key || cacheKey.startsWith(`${key}:`)) {
+      activityReadCacheGenerations.set(cacheKey, (activityReadCacheGenerations.get(cacheKey) || 0) + 1);
+      activityReadCache.delete(cacheKey);
+    }
+  }
   activityReadCacheGenerations.set(key, (activityReadCacheGenerations.get(key) || 0) + 1);
   activityReadCache.delete(key);
 }
@@ -981,20 +987,48 @@ function syncLockScreen(rows: RidePost[]) {
   publishLockTrip();
 }
 
-export async function getRideActivity(options: { force?: boolean } = {}) {
+export async function getRideActivity(options: { force?: boolean; limit?: number; offset?: number } = {}) {
   // Mutations such as delete/edit must never be followed by the short-lived
   // activity cache. Callers performing a reconciliation can opt into a fresh
   // read while ordinary navigation remains fast.
   if (options.force) invalidateActivityRead("rides");
-  return cachedActivityRead("rides", async () => {
+  const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(80, Math.floor(options.limit as number))) : 0;
+  const offset = Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset as number)) : 0;
+  const pageKey = limit ? `rides:${limit}:${offset}` : "rides";
+  return cachedActivityRead(pageKey, async () => {
     const session = authTokenGeneration;
-    const generation = activityReadCacheGenerations.get("rides");
-    const payload = await request<{ ok: boolean; rides: RidePost[] }>("/api/mobile/rides/activity");
-    if (session === authTokenGeneration && generation === activityReadCacheGenerations.get("rides")) {
+    const generation = activityReadCacheGenerations.get(pageKey);
+    const query = limit ? `?limit=${limit}&offset=${offset}` : "";
+    const payload = await request<{ ok: boolean; rides: RidePost[] }>(`/api/mobile/rides/activity${query}`);
+    if (session === authTokenGeneration && generation === activityReadCacheGenerations.get(pageKey)) {
       syncLockScreen(payload.rides || []);
     }
     return payload.rides || [];
   });
+}
+
+export async function getRideActivitySummary(limit = 20, offset = 0) {
+  const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+  const safeOffset = Math.max(0, Math.floor(offset));
+  return request<{ ok: boolean; rides: RidePost[]; pagination?: { hasMore: boolean; nextOffset: number } }>(
+    `/api/mobile/rides/activity/summary?limit=${safeLimit}&offset=${safeOffset}`
+  );
+}
+
+export async function getRideActivityDetail(rideId: string) {
+  const payload = await request<{ ok: boolean; ride: RidePost }>(
+    `/api/mobile/rides/activity/detail?rideId=${encodeURIComponent(rideId)}`
+  );
+  return payload.ride;
+}
+
+export async function getActiveRideState() {
+  return request<{ ok: boolean; rides: Array<{
+    rideId: string; driverRideId?: string; status: string; phase: string;
+    origin?: string; destination?: string; originLat?: number; originLng?: number;
+    destinationLat?: number; destinationLng?: number; driverLat?: number; driverLng?: number;
+    driverLocationUpdatedAt?: string; pickupEtaAt?: string;
+  }> }>("/api/mobile/rides/active-state");
 }
 
 export function recentRideActivity(): RidePost[] {
