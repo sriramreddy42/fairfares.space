@@ -49275,6 +49275,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         user_id = int(row_value(user, "id") or 0)
         cache_key = ("rides", "activity", user_id)
+        # Activity is polled by multiple mobile surfaces. Serve a fresh short
+        # cache entry before running reconciliation so a slow push/no-show
+        # workflow cannot make every client wait on every request.
+        cached_response = cached_mobile_value(cache_key)
+        if isinstance(cached_response, dict):
+            self.send_json(cached_response, headers={"X-FairFares-Cache": "HIT"})
+            return
         # Run the no-show reconciler before using the short activity cache.
         # The push worker normally does this every 15 seconds, but Activity
         # must also repair a stalled/old accepted dispatch when a member opens
@@ -49286,10 +49293,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             expired_dispatches = expire_stale_ride_dispatches(con)
         if expired_dispatches:
             invalidate_mobile_search_cache("rides")
-        cached_response = cached_mobile_value(cache_key)
-        if isinstance(cached_response, dict):
-            self.send_json(cached_response, headers={"X-FairFares-Cache": "HIT"})
-            return
         with db() as con:
             own_rows = con.execute(
                 """
