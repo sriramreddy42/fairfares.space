@@ -22109,7 +22109,12 @@ def ride_query_should_geocode_directly(query: str, city: str = "") -> bool:
         return True
     if "," in clean_query or re.search(r"\b[A-Z]{2}\b", clean_query) or re.search(r"\b\d{5}(?:-\d{4})?\b", clean_query):
         return True
-    if re.search(r"\b(st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|ct|court|way)\b", clean_query, flags=re.IGNORECASE):
+    if re.search(
+        r"\b(st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|ct|court|way|"
+        r"trail|terrace|place|parkway|pkwy|highway|hwy)\b",
+        clean_query,
+        flags=re.IGNORECASE,
+    ):
         return True
     # Residential addresses are often entered as a street number plus a
     # directional/street name and a building type, e.g. "300 East 17th
