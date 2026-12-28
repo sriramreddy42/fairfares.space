@@ -19,7 +19,7 @@ import { isLightAppearance, theme } from "../theme";
 import { useResponsiveLayout } from "../utils/layout";
 import { shareHousingListing } from "../utils/listingShare";
 import { requestUserLocationPermission } from "../utils/locationPermission";
-import { driverWatchOptions, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, explainAndroidNotificationSetup, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { avatarInitials } from "../utils/text";
 import { formatRideDistance, formatRideRadius } from "../utils/rideDistance";
 import { BootstrapPayload, HousingActivityPost, RentalServiceBooking, RidePost } from "../types";
@@ -647,6 +647,7 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
         const permission = await requestActiveTripLocationPermission();
         if (!permission.foreground) return;
         backgroundAllowed = permission.background;
+        if (!permission.notifications) void explainAndroidNotificationSetup(ride.id);
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
       }

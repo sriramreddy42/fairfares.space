@@ -22,6 +22,20 @@ export async function explainBackgroundLocationSetup(rideId: string): Promise<vo
   );
 }
 
+export async function explainAndroidNotificationSetup(rideId: string): Promise<void> {
+  const key = `fairfares.android-notification-setup.v1.${rideId}`;
+  if (await AsyncStorage.getItem(key).catch(() => null)) return;
+  await AsyncStorage.setItem(key, String(Date.now())).catch(() => undefined);
+  Alert.alert(
+    "Allow ride notifications",
+    "Android notifications keep the live-location service visible while FairFares is in the background. Enable FairFares notifications in Settings for reliable trip sharing.",
+    [
+      { text: "Not now", style: "cancel" },
+      { text: "Open Settings", onPress: () => void Linking.openSettings().catch(() => undefined) },
+    ],
+  );
+}
+
 // Task Manager is a native dependency. A production build includes it, but an
 // already-installed development build may predate this addition. Loading it
 // defensively keeps foreground ride sharing and the rest of the app usable in
@@ -96,12 +110,12 @@ if (TaskManager && !TaskManager.isTaskDefined(ACTIVE_RIDE_LOCATION_TASK)) {
   });
 }
 
-export async function requestActiveTripLocationPermission(): Promise<{ foreground: boolean; background: boolean }> {
+export async function requestActiveTripLocationPermission(): Promise<{ foreground: boolean; background: boolean; notifications: boolean }> {
   const foreground = await requestUserLocationPermission({
     precise: true,
     requestMessage: "Allow location access to share your live trip position with your matched rider."
   });
-  if (!foreground) return { foreground: false, background: false };
+  if (!foreground) return { foreground: false, background: false, notifications: false };
 
   // Android starts a visible location foreground service while the driver is
   // in the app. Only iOS needs a separate background permission request.
@@ -110,14 +124,14 @@ export async function requestActiveTripLocationPermission(): Promise<{ foregroun
     // location service can otherwise run without a visible status notification
     // or clear user-facing indication that live sharing is active.
     const notificationPermission = await Notifications.getPermissionsAsync();
-    if (!notificationPermission.granted && notificationPermission.canAskAgain) {
-      await Notifications.requestPermissionsAsync();
-    }
-    return { foreground: true, background: true };
+    const requested = !notificationPermission.granted && notificationPermission.canAskAgain
+      ? await Notifications.requestPermissionsAsync()
+      : notificationPermission;
+    return { foreground: true, background: true, notifications: Boolean(requested.granted) };
   }
   let background = await Location.getBackgroundPermissionsAsync();
   if (!background.granted && background.canAskAgain) background = await Location.requestBackgroundPermissionsAsync();
-  return { foreground: true, background: Boolean(background.granted) };
+  return { foreground: true, background: Boolean(background.granted), notifications: true };
 }
 
 export async function startActiveRideLocationSharing(rideId: string): Promise<{ backgroundAvailable: boolean }> {

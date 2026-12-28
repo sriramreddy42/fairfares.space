@@ -30,7 +30,7 @@ import { mapDirectionsUrl, mapSearchUrl, nativeMapProviderName } from "../utils/
 import { shareCarpoolListing } from "../utils/listingShare";
 import { deviceAddressCityLabel, explicitUsState, locationCountryCodeFromLabel } from "../utils/locationRegion";
 import { requestUserLocationPermission } from "../utils/locationPermission";
-import { driverWatchOptions, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, explainAndroidNotificationSetup, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { pickCompressedImages, takeCompressedCameraImage } from "../utils/imageUpload";
 import { canReviewTrip } from "../utils/completedRide";
 import { useLanguage } from "../i18n";
@@ -2672,6 +2672,7 @@ export function HousingScreen({
         const permission = await requestActiveTripLocationPermission();
         if (!permission.foreground) return;
         backgroundAllowed = permission.background;
+        if (!permission.notifications) void explainAndroidNotificationSetup(ride.id);
         const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         await updateRideDriverLocation(ride.id, position.coords.latitude, position.coords.longitude, position.timestamp);
       }

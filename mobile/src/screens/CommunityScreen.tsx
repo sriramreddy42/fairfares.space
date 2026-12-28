@@ -44,7 +44,7 @@ import { avatarInitials } from "../utils/text";
 import { contactDiscoveryHash, contactDiscoveryVariants } from "../utils/chatCrypto";
 import { readGasCache } from "../utils/gasPriceCache";
 import { locationCountryCodeFromLabel } from "../utils/locationRegion";
-import { driverWatchOptions, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, explainAndroidNotificationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { selectActiveRideRoute } from "../utils/rideRoute";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLanguage } from "../i18n";
@@ -4236,6 +4236,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   const beginActiveRideLocationSharing = async (rideId: string) => {
     const permission = await requestActiveTripLocationPermission();
     if (!permission.foreground) return;
+    if (!permission.notifications) void explainAndroidNotificationSetup(rideId);
 
     refreshPermission(version => version + 1);
     // A last-known position makes the rider's map useful immediately. A fresh
