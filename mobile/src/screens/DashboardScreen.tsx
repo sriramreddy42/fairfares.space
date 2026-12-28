@@ -388,7 +388,17 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
       }
       setLoading(!cached);
       setRefreshError("");
-      const [rideResult, bookingResult, housingResult] = await Promise.allSettled([getRideActivity(), getRentalBookings(), getHousingActivity()]);
+      const rideRead = getRideActivity();
+      const bookingRead = getRentalBookings();
+      const housingRead = getHousingActivity();
+      // These sections are independent. Do not keep the entire Activity page
+      // behind the slowest one (usually housing or rental history); the first
+      // completed read is enough to replace the cold-start spinner while the
+      // remaining cards continue filling in.
+      void Promise.race([rideRead, bookingRead, housingRead]).finally(() => {
+        if (!cancelled && loadSequence === activityLoadSequenceRef.current) setLoading(false);
+      });
+      const [rideResult, bookingResult, housingResult] = await Promise.allSettled([rideRead, bookingRead, housingRead]);
       if (cancelled || loadSequence !== activityLoadSequenceRef.current) return;
       const nextRides = rideResult.status === "fulfilled" ? rideResult.value : cached?.rides || [];
       const nextBookings = bookingResult.status === "fulfilled" ? bookingResult.value : cached?.bookings || [];

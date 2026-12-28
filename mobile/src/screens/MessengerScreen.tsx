@@ -4124,7 +4124,11 @@ export function MessengerScreen({ data, isVisible = true, preferredSuggestionCit
       // remain usable instead of showing a false "unavailable" alert moments
       // before a later background refresh succeeds. Explicit user refreshes
       // still surface errors through refreshMessenger's default options.
-      refreshMessenger({ showError: false });
+      // Bootstrap already supplies the first conversation snapshot. Refresh
+      // it in the background so opening Chitthi never replaces usable rows
+      // with a full-screen spinner. The visible-tab effect below performs the
+      // foreground refresh when the inbox is actually on screen.
+      refreshMessenger({ showLoader: false, showError: false });
     }
   }, [signedIn, currentUserId]);
 

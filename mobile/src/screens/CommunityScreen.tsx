@@ -2232,6 +2232,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       let nextLocalHasMore = false;
       let nextNationalHasMore = false;
       setPosts(nextPosts);
+      // The local feed is the primary Ask surface. Paint it as soon as it is
+      // available instead of keeping the whole screen behind the follow-up
+      // nationwide request used to fill the lower section.
+      if (feedLoadGeneration.current === requestedFeedGeneration) setLoading(false);
       if (feed.sections) {
         nextNationalPosts = feed.sections.national?.posts || [];
         nextLocalHasMore = Boolean(feed.sections.local?.hasMore);
