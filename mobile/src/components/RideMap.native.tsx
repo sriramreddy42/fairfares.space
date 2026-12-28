@@ -22,6 +22,7 @@ const LIGHT_RIDE_MAP_STYLE = [
 export function EmbeddedRideMap({ origin, destination, routeCoordinates, originLabel = "Pickup", destinationLabel = "Destination", originMarker = "pin", destinationMarker = "pin", waypoints = [], preview = false, tight = false, interactive = true, headingUp = false }: { origin: RideMapPoint; destination: RideMapPoint; routeCoordinates?: RideMapPoint[]; originLabel?: string; destinationLabel?: string; originMarker?: RideMapMarkerKind; destinationMarker?: RideMapMarkerKind; waypoints?: Array<RideMapPoint & { label?: string }>; preview?: boolean; tight?: boolean; interactive?: boolean; headingUp?: boolean }) {
   const mapRef = useRef<MapView>(null);
   const framedRef = useRef<"preview" | "route" | null>(null);
+  const headingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const singleStop = !waypoints.length && origin.latitude === destination.latitude && origin.longitude === destination.longitude;
 
   // Frame the saved route immediately and allow one adjustment for the
@@ -49,12 +50,17 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
     mapRef.current.animateCamera({ heading: routeHeading(routeCoordinates, origin, destination) }, { duration: 350 });
   }, [headingUp, origin.latitude, origin.longitude, destination.latitude, destination.longitude, routeCoordinates]);
 
+  useEffect(() => () => {
+    if (headingTimerRef.current) clearTimeout(headingTimerRef.current);
+  }, []);
+
   const handleMapReady = () => {
     frameRoute();
     if (headingUp && routeCoordinates?.length) {
       // fitToCoordinates can restore a north-up camera. Apply the navigation
       // heading after the map is ready so the driver view stays heading-up.
-      setTimeout(() => {
+      if (headingTimerRef.current) clearTimeout(headingTimerRef.current);
+      headingTimerRef.current = setTimeout(() => {
         mapRef.current?.animateCamera({ heading: routeHeading(routeCoordinates, origin, destination) }, { duration: 350 });
       }, 80);
     }
