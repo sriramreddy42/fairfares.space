@@ -2395,7 +2395,8 @@ export async function getMobileNotificationTestStatus(diagnosticId: string) {
 
 export async function getChatCommunities(city = "") {
   const query = city.trim() ? `?city=${encodeURIComponent(city.trim())}` : "";
-  const payload = await request<{ ok: boolean; communities: Community[] }>(`/api/chat/communities${query}`);
+  const payload = await dedupeMobileRead(`chat-communities:${city.trim().toLowerCase()}`, () =>
+    request<{ ok: boolean; communities: Community[] }>(`/api/chat/communities${query}`));
   return payload.communities || [];
 }
 
@@ -2488,11 +2489,13 @@ export async function relayEncryptedChatMessage(bundle: Record<string, unknown>)
 }
 
 export async function getChatDeviceKeys(conversationId: string) {
-  return request<{ ok: boolean; keys: Array<{ userId: number; deviceId: string; publicKey: string }>; ready: boolean; canSend?: boolean; warning: string }>(`/api/chat/e2ee/keys?conversation_id=${encodeURIComponent(conversationId)}`);
+  return dedupeMobileRead(`chat-device-keys:${conversationId}`, () =>
+    request<{ ok: boolean; keys: Array<{ userId: number; deviceId: string; publicKey: string }>; ready: boolean; canSend?: boolean; warning: string }>(`/api/chat/e2ee/keys?conversation_id=${encodeURIComponent(conversationId)}`));
 }
 
 export async function getChatEncryptedEnvelopes(conversationId: string, deviceId: string) {
-  return request<{ ok: boolean; envelopes: Array<{ messageId: number; senderPublicKey: string; nonce: string; ciphertext: string }> }>(`/api/chat/e2ee/envelopes?conversation_id=${encodeURIComponent(conversationId)}&device_id=${encodeURIComponent(deviceId)}`);
+  return dedupeMobileRead(`chat-envelopes:${conversationId}:${deviceId}`, () =>
+    request<{ ok: boolean; envelopes: Array<{ messageId: number; senderPublicKey: string; nonce: string; ciphertext: string }> }>(`/api/chat/e2ee/envelopes?conversation_id=${encodeURIComponent(conversationId)}&device_id=${encodeURIComponent(deviceId)}`));
 }
 
 export async function getChatEncryptedPreviewEnvelopes(messageIds: number[], deviceId: string) {
@@ -2501,7 +2504,8 @@ export async function getChatEncryptedPreviewEnvelopes(messageIds: number[], dev
     message_ids: uniqueIds.join(","),
     device_id: deviceId
   });
-  return request<{ ok: boolean; envelopes: Array<{ messageId: number; senderPublicKey: string; nonce: string; ciphertext: string }> }>(`/api/chat/e2ee/preview-envelopes?${params.toString()}`);
+  return dedupeMobileRead(`chat-preview:${deviceId}:${[...uniqueIds].sort((a, b) => a - b).join(",")}`, () =>
+    request<{ ok: boolean; envelopes: Array<{ messageId: number; senderPublicKey: string; nonce: string; ciphertext: string }> }>(`/api/chat/e2ee/preview-envelopes?${params.toString()}`));
 }
 
 export async function sendEncryptedChatMessage(conversationId: string, envelopes: Array<Record<string, unknown>>, clientMessageId = `${Date.now()}-${Math.random().toString(36).slice(2)}`, silent = false, replyToMessageId = 0, contextPostId = "", mentionedUserIds: number[] = []) {
