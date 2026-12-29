@@ -49418,7 +49418,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                    JOIN ride_posts requests ON requests.id=notifications.request_ride_post_id
                    JOIN ride_posts driver_posts ON driver_posts.id=notifications.driver_ride_post_id
                    WHERE notifications.driver_user_id=?
-                     AND (notifications.booking_kind IS NULL OR driver_posts.status='ACTIVE')
+                     AND (notifications.status != 'PENDING' OR driver_posts.status='ACTIVE')
                      AND NOT (notifications.booking_kind='MATCH'
                               AND notifications.status IN ('PENDING','EXPIRED','CANCELLED'))
                    ORDER BY notifications.notified_at DESC, notifications.id DESC
