@@ -24544,7 +24544,11 @@ def create_ride_dispatch_notifications(
             driver,
             request_origin_point,
             request_destination_point,
-            allow_google=True,
+            # A rider who explicitly selected an offer already selected it
+            # from the public search shortlist. Do not hold the booking write
+            # transaction open for two external road-route calls; the local
+            # corridor check is the same bounded safety rule used by search.
+            allow_google=not bool(driver_ride_post_id),
             usage_connection=con,
         )
         for radius in (10, 20, 30, 50):
