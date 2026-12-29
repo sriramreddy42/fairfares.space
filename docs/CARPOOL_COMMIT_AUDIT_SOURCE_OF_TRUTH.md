@@ -509,3 +509,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Installed apps should claim the associated link before the web handler; browser fallback is store-first.
 - Status: `PRESERVED_AND_TESTED` in server redirect logic; `PRESERVED_UNTESTED` for installed-app association and browser redirect behavior.
 - Required checks: cold iPhone/Android browser, installed app, app-uninstalled state, desktop browser, and housing/rental share URLs to confirm only carpool mobile shares use this redirect.
+
+### `f0ad5d7a` — centralize all mobile share-store redirects
+
+- Centralized the iOS/Android store redirect helper and applied it to all share landing handlers, not only carpool.
+- Desktop requests continue to render the landing page; mobile browser requests go directly to the platform store.
+- Status: `PRESERVED_AND_TESTED` in server helper wiring; `PRESERVED_UNTESTED` for deployed route/cache behavior and installed-app universal-link claims.
+- Required checks: housing, carpool, rental, and Ask share URLs on mobile and desktop; ensure mobile always reaches the correct store while desktop still displays the share page.
