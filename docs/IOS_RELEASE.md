@@ -51,3 +51,7 @@ On 2026-12-28, Xcode archived and uploaded version 0.1.26, build 110 successfull
 The latest local archive is version `0.1.26 (118)` from 2026-12-29. `xcrun dwarfdump --uuid` reports the Hermes binary UUID `80D5528F-2C78-3B90-B90F-747E89A9F880` (arm64), but the archive contains no Hermes dSYM. It contains only the FairFares app and extension dSYMs, so the Hermes symbol warning remains unresolved. This is recorded separately from any future upload result.
 
 Code/test checks passed. Physical-device map/GPS/push/background validation and a new upload remain outstanding.
+
+## Build 118 source-build Hermes verification
+
+The separate verification archive was built with `RCT_BUILD_HERMES_FROM_SOURCE=1` and completed successfully. It still produced no Hermes dSYM: the embedded Hermes binary has UUID `80D5528F-2C78-3B90-B90F-747E89A9F880`, while the archive contains only the FairFares app and extension dSYMs. Therefore the missing-Hermes-symbol warning is not fixed by this source-build attempt and remains an unresolved diagnostic warning. The archive itself is successful; no App Store upload was performed by this verification.
