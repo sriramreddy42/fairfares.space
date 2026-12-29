@@ -232,3 +232,9 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - The direct path is limited to non-city-only searches and avoids provider calls for partial typeahead text.
 - Status: `PRESERVED_AND_TESTED` at the resolver level; `PRESERVED_UNTESTED` for provider coverage and mobile debounce/loading behavior.
 - Required manual check: type a complete address slowly and quickly; confirm suggestions appear after the debounce, the UI does not prematurely say “address not found,” and the selected label/coordinates survive booking and Activity.
+
+### `d81750a7` — broader street suffix recognition
+
+- Expanded direct-address detection to include trail, terrace, place, parkway, and highway variants in addition to common street suffixes.
+- Status: `PRESERVED_AND_TESTED` by the resolver condition; `PRESERVED_UNTESTED` for provider/mobile presentation.
+- Required manual check: test numbered addresses using `Trail`, `Terrace`, `Place`, `Parkway`, and `Highway`; verify they follow the exact-resolution path and retain label plus coordinates.
