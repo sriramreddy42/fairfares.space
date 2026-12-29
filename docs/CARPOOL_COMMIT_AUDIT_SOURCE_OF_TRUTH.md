@@ -150,3 +150,11 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Added shared pickup/ETA helpers and iOS Live Activity ETA synchronization; current code still contains `ridePickup.ts`, `tripEta.ts`, `RiderFeedback`, and the public-review flag path.
 - Status: `PRESERVED_AND_TESTED` for private-point/public-review backend contracts and utility scripts; `PRESERVED_UNTESTED` for actual iOS Dynamic Island updates, protected-coordinate rendering, and multi-passenger completion on device.
 - Required manual checks: private pickup selected and shared only with the matched rider; completed ride with two riders; rating with public checkbox off/on; driver ETA changes while the app is backgrounded; pickup PIN and map labels remain usable.
+
+### `5298fc68` — GPS capture times and tracking through stops
+
+- Driver GPS uploads now include the device capture timestamp; the server rejects fixes older than 90 seconds or more than 30 seconds in the future and ignores out-of-order fixes.
+- Foreground and background tracking share `driverFix.ts` options, re-register location updates on handoff, and keep updates running through multi-stop transitions.
+- Current code contains `publishDriverPosition`, timestamped `updateRideDriverLocation`, and the stale/out-of-order server guard.
+- Status: `PRESERVED_AND_TESTED` for server timestamp acceptance/rejection; `PRESERVED_UNTESTED` for OS background delivery and stop-handoff behavior.
+- Required manual checks: stale fix does not move the map car; a fresh fix does; driver reaches one stop and continues to the next without tracking stopping; background/locked device continues sharing when permission allows.
