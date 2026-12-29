@@ -993,18 +993,10 @@ export async function getRideActivitySummary(limit = 20, offset = 0) {
   const summary = await request<{ ok: boolean; rides: RidePost[]; pagination?: { hasMore: boolean; nextOffset: number } }>(
     `/api/mobile/rides/activity/summary?limit=${safeLimit}&offset=${safeOffset}`
   );
-  // Summary is the fast first response. Hydrate only the returned page in
-  // parallel so Activity cards have the fields needed for actions (PIN,
-  // rating, itinerary, pending offers) without reviving the removed full
-  // Activity endpoint. A detail failure leaves the summary card usable.
-  const detailed = await Promise.all(summary.rides.map(async (ride) => {
-    try {
-      return await getRideActivityDetail(ride.id);
-    } catch {
-      return ride;
-    }
-  }));
-  return { ...summary, rides: detailed };
+  // Keep the first Activity response summary-only. Detail is fetched only
+  // after the member opens a specific ride; hydrating every row here creates
+  // an N+1 burst that makes Activity slow and contends with bootstrap/housing.
+  return summary;
 }
 
 export async function getRideActivityDetail(rideId: string) {
