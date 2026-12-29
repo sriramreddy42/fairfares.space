@@ -330,3 +330,9 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Rider marker remains a separate role marker; the native system user-location layer remains disabled.
 - Status: `PRESERVED_AND_TESTED` by asset import and native marker source; `PRESERVED_UNTESTED` for asset visibility, anchor, rotation, and duplicate-pin behavior on device.
 - Required manual check: rider map and driver map each show the branded car at the live driver coordinate, with no extra blue system pin and no offset from the road route.
+
+### `78b96fb4` — car marker as the sole live-location indicator
+
+- Disabled `showsUserLocation` and `showsMyLocationButton` so the native blue user dot cannot compete with or contradict the FairFares driver car marker.
+- Status: `PRESERVED_AND_TESTED` in native source; `PRESERVED_UNTESTED` for actual iOS map rendering and permission/location edge cases.
+- Required manual check: enable location permission, open rider and driver maps before and during movement, and confirm only the intended branded car marker represents live trip location; normal map interaction must still work.
