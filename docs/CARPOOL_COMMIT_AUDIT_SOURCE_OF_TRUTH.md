@@ -266,3 +266,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This preserves the intended behavior that a valid address should not depend on the member discovering a separate “Search more places” action.
 - Status: `PRESERVED_AND_TESTED` by current `HousingScreen` flow; `PRESERVED_UNTESTED` for race conditions between the initial and expanded requests.
 - Required manual check: type an address that is absent from the local catalog; ensure the expanded request runs once, stale earlier results cannot overwrite it, and the user gets a suggestion or a truthful final empty state only after both paths finish.
+
+### `a1b6892c` — show unresolved typed addresses safely
+
+- Keeps a typed-address row visible while broader provider resolution is still running, but prevents unresolved text from entering route matching without coordinates.
+- Submission explicitly warns when the label exists but coordinates are unavailable instead of silently creating a ride with an unusable map point.
+- Status: `PRESERVED_AND_TESTED` in current mobile selection/submission flow; `PRESERVED_UNTESTED` for the exact loading race between local, provider, and fallback results.
+- Required manual check: type a valid-looking but temporarily unresolved address; confirm it remains visible while loading, cannot be submitted as a coordinate-less route, and can be retried after provider resolution.
