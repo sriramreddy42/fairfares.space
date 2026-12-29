@@ -252,3 +252,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - The explicit secondary search row was removed, reducing the chance that valid provider results remain hidden behind an extra action.
 - Status: `PRESERVED_AND_TESTED` by current `HousingScreen` control flow; `PRESERVED_UNTESTED` for loading/error timing and provider latency.
 - Required manual check: enter an uncommon address and wait through the fallback; verify the list expands automatically, shows a usable suggestion, and does not display “address not found” before both scoped and fallback requests finish.
+
+### `2c8420b3` — faster local suggestions and paged ride search
+
+- Coordinate-bearing local prefix suggestions return immediately instead of waiting for a remote geocoder on every keystroke.
+- Ride search now performs geometry/ranking before expensive profile/trust enrichment and enriches only the requested page, reducing database fan-out for large result sets.
+- Status: `PRESERVED_AND_TESTED` for the backend search path; `PRESERVED_UNTESTED` for mobile debounce, empty-state timing, and preserving result ordering across pages.
+- Required manual checks: type a known local prefix and an uncommon provider address; confirm fast local results, automatic fallback, no premature empty state, stable ranking, and correct pagination with 500/1000 ride records.
