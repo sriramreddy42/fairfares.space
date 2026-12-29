@@ -288,3 +288,11 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current padding is `tight: top 72/right 28/bottom 82/left 28`; normal mode is `top 112/right 48/bottom 104/left 48`. This is an intentional overlay-safe change from the original `84/48/72/48` framing and must be checked visually.
 - Status: `PRESERVED_UNTESTED` for native rendering. Source wiring is present; no code claim can prove that the map actually appeared in build 113/118 on the user’s device.
 - Required manual checks: rider before driver starts, rider en route, rider arrived, driver en route, driver arrived, multiple stops, stale GPS, and no duplicate blue location pin.
+
+### `1f275b28` — active road routes and route-cache isolation
+
+- Added authenticated `/api/mobile/ride-route`, phase/participant/target-stop validation, Geoapify road geometry, and a bounded 45-second route-geometry cache keyed by ride, phase, and endpoints.
+- Mobile route selection now targets the rider’s own pickup/drop-off or the driver’s next stop, refreshes while active, and passes road geometry into the native map.
+- Ride labels preserve exactly what the member entered or selected; geocoding remains for coordinates/routing only.
+- Status: `PRESERVED_AND_TESTED` for route authorization/cache tests and route utility checks; `PRESERVED_UNTESTED` for actual road-polyline rendering and refresh during GPS movement.
+- Required manual checks: route appears immediately after acceptance; road polyline replaces straight-line fallback; next-stop transition changes target; outsider/other-rider destination is never shown; identical route cache does not cross rides.
