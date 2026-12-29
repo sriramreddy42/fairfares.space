@@ -399,3 +399,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current code contains `getRideActivitySummary`, `getRideActivityDetail`, `getActiveRideState`, and targeted location persistence.
 - Status: `PRESERVED_AND_TESTED` for Activity API pagination/detail contracts; `PRESERVED_UNTESTED` for every UI consumer migration and live map repaint after targeted active-state updates.
 - Required manual checks: Activity summary opens quickly, detail shows requests/status/map data, active Ask map updates without full Activity reload, pagination has no duplicate rows, and Chitthi/housing/rental screens remain unaffected.
+
+### `40600a65` — remove legacy full Activity reads from mobile flows
+
+- Removed the legacy `getRideActivity` client call and migrated Community, Dashboard, Housing, Profile, and store-review paths to summary/detail APIs.
+- Ride edits now request only the selected Activity detail; list refreshes use bounded summary pages.
+- Status: `PRESERVED_AND_TESTED` for source-level call migration and Activity API tests; `PRESERVED_UNTESTED` for UI completeness when a ride is beyond the first summary page.
+- Required checks: `rg` must find no production call to the removed full endpoint; edit/view/cancel/accept flows must load the correct detail; Activity pagination must expose older rides without silently losing them; map data must still come from detail/active-state endpoints.
