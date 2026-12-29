@@ -758,3 +758,51 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - The active map no longer passes the current operational stop both as destination and waypoint, preventing duplicate pickup pins/routes; future stops remain available through next-pickup navigation.
 - Status: `PRESERVED_AND_TESTED` in current map props; `PRESERVED_UNTESTED` for native route rendering and external navigation.
 - Required check: one pickup, multiple pickups, current stop promotion, driver/rider map, and route cache hit/miss.
+
+### `f32a8e97` — short mobile bootstrap cache
+
+- Bootstrap responses are cached briefly per user/city/area and return cache headers, reducing repeated startup SQL while keeping private data keyed by user.
+- Status: `PRESERVED_UNTESTED` for mutation invalidation, account switching, and stale unread-count/housing data.
+- Required check: guest, signed-in user, logout/login as another user, housing mutation followed by bootstrap, and cache hit/miss timing.
+
+### `bae7a8fd` / `a1bcff7f` / `b7dbebe9` — background location guidance
+
+- Foreground GPS continues without repeatedly blocking ride start when Always/background permission is unavailable; a Settings explanation is shown with a one-day cooldown.
+- Status: `PRESERVED_UNTESTED` for iOS permission states, Android permission states, app restart persistence, and live GPS continuing after dismissing the prompt.
+- Required check: foreground-only, Always granted, denied, restricted, locked phone, app switch, and repeated rides within/outside the cooldown.
+
+### `ea6c7f9c` / `c87029d1` — community request deduplication and short cache
+
+- Identical in-flight community reads are shared on mobile; server community responses are cached by viewer and query so private feeds do not cross users.
+- Status: `PRESERVED_UNTESTED` for mutation invalidation, guest-token changes, pagination, and concurrent user/account transitions.
+- Required check: simultaneous identical reads, different filters/pages, guest versus signed-in feed, post creation followed by refresh, and two accounts on one device.
+
+### `c9fcd62e` / `222c6e16` — bootstrap, housing, and rental read deduplication/cache
+
+- Mobile bootstrap/housing calls deduplicate in flight; rental bookings are briefly cached per user. This reduces duplicate startup and tab-read contention.
+- Status: `PRESERVED_UNTESTED` for booking/post mutation invalidation, account switching, and stale state after booking/canceling.
+- Required check: concurrent tabs, repeated Activity/Housing/Rental opens, mutation then immediate reopen, logout/login, and cache headers.
+
+### `535f39af` — Chitthi read deduplication
+
+- Chat community, device-key, envelope, and preview-envelope reads share identical in-flight requests, reducing first-open contention without deduplicating writes.
+- Status: `PRESERVED_UNTESTED` for key rotation, failed request cleanup, concurrent conversation switches, and first-open decryption.
+- Required check: rapid open/switch/reopen, duplicate key requests, message send during read, and encrypted thread hydration.
+
+### `add576e8` — ride-place request deduplication
+
+- Identical non-cancellable address searches share one request; cancellable typeahead searches stay independent so an aborted old query cannot cancel a newer one.
+- Status: `PRESERVED_UNTESTED` for abort cleanup and same-query concurrent callers.
+- Required check: repeated exact query, rapid typing, “more places,” provider failure, and retry after abort.
+
+### `d3f3b28b` / `fa8b1c74` / `f418610a` — fast cancellable address search
+
+- Debounce was reduced to 180 ms; each typeahead has an AbortController; request cancellation is passed to fetch, is not retried, and is not logged as a timeout. Previous suggestions remain visible until replacement results arrive.
+- Status: `PRESERVED_UNTESTED` for out-of-order provider responses, Android abort semantics, and stale “more places” callbacks.
+- Required check: rapid input, erase/retype, screen unmount, provider timeout, abort then retry, and exact suggestion display.
+
+### `813b38c8` — nonblocking Activity read
+
+- Removed synchronous no-show prompt reconciliation from the interactive Activity request because it scanned dispatches and sent pushes while holding the read path; the push worker remains responsible for prompts, while Activity still performs stale-dispatch expiry.
+- Status: `CHANGED` relative to `6a14dc6a`; `PRESERVED_AND_TESTED` for the intended latency improvement, but `PRESERVED_UNTESTED` for worker availability and prompt freshness.
+- Required check: Activity under database contention, worker stopped/delayed, deadline crossed, accepted ride visibility, and no-show prompt delivery. This is a deliberate tradeoff requiring monitoring.
