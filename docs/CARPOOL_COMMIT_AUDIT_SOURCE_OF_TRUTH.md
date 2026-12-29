@@ -167,3 +167,12 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current code contains `plannedTripMap`, `riderMapRoute`, `createDriverPublisher`, `tracking_db`, and the live-location retry path.
 - Status: `PRESERVED_AND_TESTED` for route/publisher utility scripts and server capacity tests; `PRESERVED_UNTESTED` for native map framing, marker movement, and real background retry behavior.
 - Required manual checks: rider sees route before driver starts; rider sees only their own operational leg; driver marker moves without a second blue user pin; GPS continues through a stop; temporary 503 does not permanently stop sharing; chat remains responsive during GPS load.
+
+### `f6e92610` — push-driven trip status and platform live updates
+
+- Added trip push-device registration, server-side push subscriptions, cached ETA reuse, iOS ActivityKit token retries, and Android Live Update registration.
+- Unified active-trip stage selection (`ARRIVED`, `EN_ROUTE`, `IN_PROGRESS`, pickup vs. drop-off) through `liveTripStage`.
+- Location permission now requires precise location where the platform exposes approximate/coarse mode, with a settings recovery prompt.
+- Current code contains `/api/mobile/trip-push`, `registerTripUpdates`, `liveTripStage`, and precise-permission handling.
+- Status: `PRESERVED_AND_TESTED` for backend push/auth contracts and ETA utility behavior; `PRESERVED_UNTESTED` for APNs/FCM delivery, token rotation, and actual lock-screen/Dynamic Island rendering.
+- Required manual checks: accept ride, background both devices, observe status transition without reopening Activity; token denial/retry; iOS Dynamic Island and Android Live Update; approximate Android permission rejected with clear settings path; completion clears the update.
