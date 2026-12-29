@@ -176,3 +176,12 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current code contains `/api/mobile/trip-push`, `registerTripUpdates`, `liveTripStage`, and precise-permission handling.
 - Status: `PRESERVED_AND_TESTED` for backend push/auth contracts and ETA utility behavior; `PRESERVED_UNTESTED` for APNs/FCM delivery, token rotation, and actual lock-screen/Dynamic Island rendering.
 - Required manual checks: accept ride, background both devices, observe status transition without reopening Activity; token denial/retry; iOS Dynamic Island and Android Live Update; approximate Android permission rejected with clear settings path; completion clears the update.
+
+### `1148323a` — confirmed-trip maps, stale GPS retention, and saved-match isolation
+
+- Confirmed rides always get a route preview from agreed coordinates; active riders switch to the operational live leg only when the phase and ride match.
+- Transient location failures retain the last marker but clear its ETA and mark it stale; terminal client errors clear the marker.
+- Saved-search match notifications are excluded from the driver's request list and do not send an unwanted driver push; explicit bookings remain visible.
+- Identical route endpoints skip unnecessary routing work.
+- Status: `PRESERVED_AND_TESTED` for backend saved-match isolation and route utility behavior; `PRESERVED_UNTESTED` for stale-marker visual state and confirmed-map rendering on both rider and driver devices.
+- Required manual checks: accepted same-day rider sees route immediately; temporary GPS/API failure leaves a last-known marker with no false ETA; saved match does not appear as a driver request; explicit booking still appears; identical endpoints do not trigger a route request.
