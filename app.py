@@ -49412,11 +49412,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                           requests.title, requests.origin_label, requests.destination_label,
                           requests.pickup_date, requests.pickup_time, requests.created_at,
                           notifications.status AS dispatch_status,
-                          driver_posts.public_id AS matched_ride_id
+                          driver_posts.public_id AS matched_ride_id,
+                          driver_posts.status AS matched_driver_status
                    FROM ride_dispatch_notifications notifications
                    JOIN ride_posts requests ON requests.id=notifications.request_ride_post_id
                    JOIN ride_posts driver_posts ON driver_posts.id=notifications.driver_ride_post_id
                    WHERE notifications.driver_user_id=?
+                     AND (notifications.booking_kind IS NULL OR driver_posts.status='ACTIVE')
                      AND NOT (notifications.booking_kind='MATCH'
                               AND notifications.status IN ('PENDING','EXPIRED','CANCELLED'))
                    ORDER BY notifications.notified_at DESC, notifications.id DESC
@@ -49461,6 +49463,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                           notifications.journey_phase AS dispatch_phase,
                           notifications.driver_user_id, notifications.driver_ride_post_id,
                           notifications.responded_at, driver_posts.public_id AS matched_ride_id,
+                          driver_posts.origin_lat AS matched_route_origin_lat,
+                          driver_posts.origin_lng AS matched_route_origin_lng,
+                          driver_posts.destination_lat AS matched_route_destination_lat,
+                          driver_posts.destination_lng AS matched_route_destination_lng,
                           requests.user_id AS rider_user_id,
                           driver_posts.origin_label AS matched_route_origin,
                           driver_posts.destination_label AS matched_route_destination
@@ -49510,6 +49516,33 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "matchedRideId": matched_ride_id,
             "isExpired": False,
         })
+        if is_driver_view:
+            detail.update({
+                "originLat": float(row_value(row, "matched_route_origin_lat") or 0) or None,
+                "originLng": float(row_value(row, "matched_route_origin_lng") or 0) or None,
+                "destinationLat": float(row_value(row, "matched_route_destination_lat") or 0) or None,
+                "destinationLng": float(row_value(row, "matched_route_destination_lng") or 0) or None,
+            })
+        else:
+            with db() as con:
+                accepted = con.execute(
+                    "SELECT * FROM ride_dispatch_notifications WHERE request_ride_post_id=? ORDER BY id DESC LIMIT 1",
+                    (int(row_value(row, "id") or 0),),
+                ).fetchone()
+                if accepted:
+                    deadline = driver_no_show_deadline(con, row, accepted["driver_ride_post_id"], accepted["status"], accepted["journey_phase"] or "PICKUP", accepted)
+                    if deadline:
+                        detail["driverNoShowAt"] = deadline.isoformat()
+                        detail["canReportDriverNoShow"] = datetime.now(deadline.tzinfo) >= deadline
+                    plan = trip_push.rider_plan(con, accepted["id"])
+                    if plan:
+                        detail["stopsBefore"] = plan["before"]
+                        detail["pickingUp"] = plan["pickup"]
+                    detail["reviewViewerId"] = user_id if str(row_value(accepted, "status") or "").upper() == "COMPLETED" else detail.get("reviewViewerId")
+                    driver = con.execute("SELECT name, profile_photo_url FROM users WHERE id=?", (int(row_value(accepted, "driver_user_id") or 0),)).fetchone()
+                    detail["ownerPhotoUrl"] = avatar_delivery_path(row_value(driver, "profile_photo_url"), int(row_value(accepted, "driver_user_id") or 0))
+                    detail["ownerName"] = row_value(driver, "name") or "Driver"
+        detail.setdefault("pendingOfferIds", [])
         self.send_json({"ok": True, "ride": detail}, headers={"Cache-Control": "no-store"})
 
     def api_mobile_active_ride_state(self) -> None:
