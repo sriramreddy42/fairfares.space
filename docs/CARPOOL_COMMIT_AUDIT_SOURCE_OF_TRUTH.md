@@ -310,3 +310,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This reduces provider/database work while retaining the last successful geometry between meaningful movements.
 - Status: `PRESERVED_AND_TESTED` by current route-fetch control flow; `PRESERVED_UNTESTED` for refresh timing during slow movement and app resume.
 - Required manual check: hold the driver stationary, move less than 0.1 miles, then cross the threshold; verify no unnecessary route calls before the threshold and a fresh route after it.
+
+### `0c47fbcd` — one route request per active leg
+
+- Simplified active-leg route fetching to one request per ride/phase/target identity, avoiding repeated provider calls while the same leg is active.
+- This commit intentionally traded continuous geometry refresh for lower contention; later commits must be checked for any explicit resume/location-refresh mechanism that restores freshness safely.
+- Status: `CHANGED` in history and `PRESERVED_UNTESTED` in the current combined implementation; route freshness must be verified together with later resume/GPS commits, not inferred from this patch alone.
+- Required manual check: verify the route does not disappear or become stale after a transient failure, app resume, or next-stop transition, while unchanged legs do not repeatedly call the provider.
