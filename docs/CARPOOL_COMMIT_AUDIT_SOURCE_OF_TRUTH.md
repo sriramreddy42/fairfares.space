@@ -194,3 +194,12 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current code contains `progressLabel`, `tripHeading`, `tripEta`, `stopsBefore`, and plan-aware route caching.
 - Status: `PRESERVED_AND_TESTED` for waiting-rider API/ETA contracts; `PRESERVED_UNTESTED` for rider UI progress presentation and lock-screen label refresh.
 - Required manual checks: second rider sees their own countdown and “pickup before you”; first rider does not see unrelated stop data; route advances after pickup; ETA cache changes when the next stop becomes active; lock screen updates its label.
+
+### `fe825d66` — private stops, public-stop caching, and carpool search protection
+
+- Added private-coordinate masking for recognizable street addresses, so public search/activity data cannot expose exact private pickup points.
+- Added reviewed public-stop indexing, vote thresholding, signed selection tokens, 30-day cache expiry, and provider request caps.
+- Added ride selection helpers and kept provider text search separate from keystroke autocomplete; later commits must be checked carefully because this is a likely source of “no suggestion” regressions.
+- Current code contains `personalStops`, public-stop cache tables, private-point masking, and ride-selection utilities. Existing location-search tests cover provider/catalog behavior, but not every mobile suggestion rendering path.
+- Status: `PRESERVED_AND_TESTED` for privacy/cache backend contracts; `PRESERVED_UNTESTED` for broad address suggestion UX, including house numbers and uncommon train/locality names.
+- Required manual checks: exact house address remains selectable but is not exposed publicly; selected label remains unchanged while coordinates power the map; uncommon queries such as `11554 Tyrolite Train` show provider/catalog suggestions; recent selections reappear; no result is not incorrectly shown while a provider request is pending.
