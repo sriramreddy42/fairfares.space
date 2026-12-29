@@ -468,3 +468,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Changed Activity filtering so an inactive driver offer can be excluded only while its dispatch is still `PENDING`; accepted/en-route/arrived trips remain visible even if the underlying offer status has changed.
 - Status: `PRESERVED_AND_TESTED` by the Activity query condition; `PRESERVED_UNTESTED` for same-day accepted rider visibility through the mobile UI.
 - Required check: make an offer inactive after acceptance and confirm the rider’s accepted Activity/map remains visible, while an unaccepted pending request is removed.
+
+### `cf48e0e7` — complete Activity detail test migration
+
+- Added stop order/drop-off order, itinerary fields, current user rating, and pending offer IDs to the detail contract.
+- Updated tests to use the migrated detail/summary paths and the current stop-order semantics.
+- Status: `PRESERVED_AND_TESTED` for these detail fields in API tests; `PRESERVED_UNTESTED` for UI display and action routing.
+- Required checks: multi-stop Activity displays pickup/drop-off order, completed ride shows the user’s rating, pending offers open the correct request, and rider/driver map targets match the dispatch order.
