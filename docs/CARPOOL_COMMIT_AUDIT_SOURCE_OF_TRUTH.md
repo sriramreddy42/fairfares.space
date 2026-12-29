@@ -259,3 +259,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Ride search now performs geometry/ranking before expensive profile/trust enrichment and enriches only the requested page, reducing database fan-out for large result sets.
 - Status: `PRESERVED_AND_TESTED` for the backend search path; `PRESERVED_UNTESTED` for mobile debounce, empty-state timing, and preserving result ordering across pages.
 - Required manual checks: type a known local prefix and an uncommon provider address; confirm fast local results, automatic fallback, no premature empty state, stable ranking, and correct pagination with 500/1000 ride records.
+
+### `69e1b347` — restore automatic address fallback
+
+- Restored automatic expansion when the fast local/provider search returns no usable places.
+- This preserves the intended behavior that a valid address should not depend on the member discovering a separate “Search more places” action.
+- Status: `PRESERVED_AND_TESTED` by current `HousingScreen` flow; `PRESERVED_UNTESTED` for race conditions between the initial and expanded requests.
+- Required manual check: type an address that is absent from the local catalog; ensure the expanded request runs once, stale earlier results cannot overwrite it, and the user gets a suggestion or a truthful final empty state only after both paths finish.
