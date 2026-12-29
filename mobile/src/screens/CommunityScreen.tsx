@@ -1876,7 +1876,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         // The endpoint is polled for live trips. Ignore an identical location
         // payload so an unchanged response cannot redraw the native map.
         setActiveRideDriverLocation((current) => {
-          if (current?.rideId !== nextLocation.rideId || current.phase !== nextLocation.phase) return nextLocation;
+          if (!current || current.rideId !== nextLocation.rideId || current.phase !== nextLocation.phase) return nextLocation;
           const unchangedPosition = Math.abs(Number(current.latitude) - nextLocation.latitude) < 0.00001
             && Math.abs(Number(current.longitude) - nextLocation.longitude) < 0.00001;
           const unchangedTripState = current.pickingUp === nextLocation.pickingUp && current.stopsBefore === nextLocation.stopsBefore && current.distanceMiles === nextLocation.distanceMiles
@@ -1894,10 +1894,15 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
           return;
         }
         // Keep the last pin on a transient network failure, but never its ETA.
-        setActiveRideDriverLocation(current => current?.rideId === activeAskRide.id
-          ? { ...current, ageSeconds: current.fixTime == null ? undefined : Math.max(0, (Date.now() - current.fixTime) / 1000),
-              stale: true, etaMinutes: null }
-          : null);
+        setActiveRideDriverLocation(current => {
+          if (!current || current.rideId !== activeAskRide.id) return null;
+          return {
+            ...current,
+            ageSeconds: current.fixTime == null ? undefined : Math.max(0, (Date.now() - current.fixTime) / 1000),
+            stale: true,
+            etaMinutes: null,
+          };
+        });
       } finally {
         if (requestRevision === revision) fetching = false;
       }
