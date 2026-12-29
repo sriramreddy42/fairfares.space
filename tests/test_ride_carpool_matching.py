@@ -78,6 +78,28 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertTrue(all(result == results[0] for result in results))
 
+    def test_map_geometry_warm_cache_is_faster_than_provider_miss(self):
+        points = [{"lat": 39.7, "lng": -104.9}, {"lat": 39.8, "lng": -105.0}]
+        provider_calls = []
+
+        def provider(_points):
+            provider_calls.append(1)
+            app.time.sleep(0.02)
+            return [{"latitude": 39.7, "longitude": -104.9}, {"latitude": 39.8, "longitude": -105.0}]
+
+        with app._RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
+            app._RIDE_ROUTE_GEOMETRY_CACHE.clear()
+            app._RIDE_ROUTE_GEOMETRY_KEY_LOCKS.clear()
+        with patch.object(app, "geoapify_route_geometry", side_effect=provider):
+            cold_started = app.time.perf_counter()
+            self.assertIsNotNone(app.cached_ride_route_geometry("latency", "PICKUP", points))
+            cold_elapsed = app.time.perf_counter() - cold_started
+            warm_started = app.time.perf_counter()
+            self.assertIsNotNone(app.cached_ride_route_geometry("latency", "PICKUP", points))
+            warm_elapsed = app.time.perf_counter() - warm_started
+        self.assertEqual(len(provider_calls), 1)
+        self.assertLess(warm_elapsed, cold_elapsed)
+
     @patch.object(app, "geoapify_route_geometry", return_value=[{"latitude": 39.7, "longitude": -104.9}, {"latitude": 39.8, "longitude": -105.0}])
     def test_active_ride_route_allows_only_matched_participants_and_hides_other_targets(self, route):
         with app.db() as con:
@@ -3077,7 +3099,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(code, 201, result)
         request_id = result["ride"]["id"]
         def driver_view():
-            rows = self.request_json(server, "GET", path + "/activity", "gps-driver")[1]["rides"]
+            rows = self.request_json(server, "GET", path + "/activity/summary?limit=80&offset=0", "gps-driver")[1]["rides"]
             return next(row for row in rows if row["id"] == request_id)
         self.assertEqual(driver_view()["originLat"], 39.74)
         code, response = self.request_json(server, "POST", path + "/dispatch", "gps-driver",
