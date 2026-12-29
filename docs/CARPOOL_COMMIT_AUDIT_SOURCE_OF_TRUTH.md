@@ -185,3 +185,12 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Identical route endpoints skip unnecessary routing work.
 - Status: `PRESERVED_AND_TESTED` for backend saved-match isolation and route utility behavior; `PRESERVED_UNTESTED` for stale-marker visual state and confirmed-map rendering on both rider and driver devices.
 - Required manual checks: accepted same-day rider sees route immediately; temporary GPS/API failure leaves a last-known marker with no false ETA; saved match does not appear as a driver request; explicit booking still appears; identical endpoints do not trigger a route request.
+
+### `10c4d113` — personalized multi-stop progress and private ETAs
+
+- Added server-provided `stopsBefore`/`pickingUp` progress so a later rider can see “pickup(s) before you” without receiving another rider's raw GPS.
+- Multi-stop ETA routing now includes the complete planned route and keys its cache by the stop plan, preventing an earlier stop's ETA from leaking into the next stop.
+- ActivityKit/lock-screen labels update when progress text changes, not only when status changes.
+- Current code contains `progressLabel`, `tripHeading`, `tripEta`, `stopsBefore`, and plan-aware route caching.
+- Status: `PRESERVED_AND_TESTED` for waiting-rider API/ETA contracts; `PRESERVED_UNTESTED` for rider UI progress presentation and lock-screen label refresh.
+- Required manual checks: second rider sees their own countdown and “pickup before you”; first rider does not see unrelated stop data; route advances after pickup; ETA cache changes when the next stop becomes active; lock screen updates its label.
