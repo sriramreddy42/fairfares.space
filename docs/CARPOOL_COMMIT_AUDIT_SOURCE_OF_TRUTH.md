@@ -124,3 +124,12 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current background task rejects location samples older than 60 seconds and clears only the matching ride on terminal authorization errors.
 - Status: `PRESERVED_UNTESTED` for background delivery, push/Live Activity updates, and physical marker movement. These cannot be certified from the backend suite alone.
 - Required manual checks: driver foreground GPS movement; driver background/locked-screen movement; rider map marker update; 10/5-minute ETA notifications; app resume; cancellation/completion stopping location sharing; multiple same-day rides not sharing the wrong cache or marker.
+
+### `371e68cd` — booking retries, seat inventory, route alerts, and location inputs
+
+- Added explicit `booking_kind` classification so saved-search matches and explicit booking requests cannot be confused during retry.
+- Added transactional availability checks, duplicate-request handling, seat-full/started/expired errors, and `/api/mobile/rides/availability` inventory reads.
+- Added same-day route-corridor and direction validation for saved matches, plus `live_dispatch_current` checks so stale dispatches do not power maps or notifications.
+- Current code contains the database column/index, helper functions, endpoint, client reader, and UI handling for `availableSeats`, `bookingClosed`, and `alreadyRequested`.
+- Status: `PRESERVED_AND_TESTED` for backend booking/inventory contracts; `PRESERVED_UNTESTED` for rapid double-tap retry, simultaneous seat race, and rider UI recovery after a 409 response.
+- Required manual checks: two riders requesting the last seat; repeated Book tap during loading; saved match becoming invalid after edit/cancel; same-day offer after it starts; Activity and Chitthi showing the same request state.
