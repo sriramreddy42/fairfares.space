@@ -51,11 +51,32 @@ class RideCarpoolMatchingTest(unittest.TestCase):
     def test_ride_route_geometry_cache_is_scoped_to_ride(self, provider):
         with app._RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
             app._RIDE_ROUTE_GEOMETRY_CACHE.clear()
+            app._RIDE_ROUTE_GEOMETRY_KEY_LOCKS.clear()
         points = [{"lat": 39.7, "lng": -104.9}, {"lat": 39.8, "lng": -105.0}]
         self.assertIsNotNone(app.cached_ride_route_geometry("ride-a", "PICKUP", points))
         self.assertIsNotNone(app.cached_ride_route_geometry("ride-a", "PICKUP", points))
         self.assertIsNotNone(app.cached_ride_route_geometry("ride-b", "PICKUP", points))
-        self.assertEqual(provider.call_count, 2)
+
+    def test_concurrent_map_geometry_requests_single_flight_provider_call(self):
+        points = [{"lat": 39.7, "lng": -104.9}, {"lat": 39.8, "lng": -105.0}]
+        calls = []
+
+        def provider(_points):
+            calls.append(1)
+            app.time.sleep(0.03)
+            return [{"latitude": 39.7, "longitude": -104.9}, {"latitude": 39.8, "longitude": -105.0}]
+
+        with app._RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
+            app._RIDE_ROUTE_GEOMETRY_CACHE.clear()
+            app._RIDE_ROUTE_GEOMETRY_KEY_LOCKS.clear()
+        with patch.object(app, "geoapify_route_geometry", side_effect=provider):
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(
+                    lambda _index: app.cached_ride_route_geometry("single-flight", "PICKUP", points),
+                    range(8),
+                ))
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(all(result == results[0] for result in results))
 
     @patch.object(app, "geoapify_route_geometry", return_value=[{"latitude": 39.7, "longitude": -104.9}, {"latitude": 39.8, "longitude": -105.0}])
     def test_active_ride_route_allows_only_matched_participants_and_hides_other_targets(self, route):
