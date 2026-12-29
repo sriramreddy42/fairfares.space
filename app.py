@@ -23088,6 +23088,16 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
                        and valid_ride_coordinate_pair(p["lat"], p["lng"])]
         if exact_local:
             return with_stops(exact_local + [p for p in suggestions if p not in exact_local])
+        # Known city/route catalogue results are already coordinate-bearing.
+        # Return prefix matches immediately instead of sending every keystroke
+        # to the remote geocoder and making the user wait for its timeout.
+        prefix_local = [p for p in suggestions
+                        if p["source"] != "country-fallback"
+                        and (p["main"].casefold().startswith(query.casefold())
+                             or p["label"].casefold().startswith(query.casefold()))
+                        and valid_ride_coordinate_pair(p["lat"], p["lng"])]
+        if prefix_local:
+            return with_stops(prefix_local + [p for p in suggestions if p not in prefix_local])
         # Reuse the whole ordered response first. A prefix match in our
         # catalogue must never prevent a new provider search.
         def lookup():
@@ -24341,35 +24351,55 @@ def mobile_ride_posts(
     # Search results must not fan out into sequential Google Directions calls.
     # Fast coordinate estimates shortlist candidates; dispatch performs the
     # detailed route validation when a rider actually requests a match.
-    payloads = [
-        mobile_ride_payload(
-            row,
-            origin_point,
-            destination_point,
-            allow_google_routes=False,
-            owner_rating_summary=owner_ratings.get(int(row_value(row, "user_id") or 0)),
-        )
-        for row in rows
-    ]
-    if origin or destination:
-        if route_search:
-            route_filtered = []
-            for item in payloads:
-                # A two-ended search is only a match when its route can actually
-                # be evaluated. Missing metrics must not become an automatic hit.
-                if ride_route_match_is_valid(item, item):
-                    if ride_uses_long_distance_corridor(item, item):
-                        # The great-circle value is useful for shortlisting but
-                        # is not a road detour or ETA. Avoid presenting a false
-                        # 30-mph operational estimate until Routes verifies it.
-                        item["routeDeviationMiles"] = None
-                        item["routeDeviationMinutes"] = None
-                        item["routeDeviationSource"] = "ROAD_ROUTE_PENDING"
-                    route_filtered.append(item)
-            payloads = route_filtered
-        payloads.sort(key=lambda item: (-int(item.get("matchScore") or 0), float(item.get("routeDeviationMiles") or 9999), float(item.get("distanceMiles") or 9999)))
     if route_search:
-        payloads = payloads[page_offset:page_offset + page_limit]
+        # Shortlist with geometry before constructing response payloads. The
+        # payload builder performs trust, verification, and profile lookups;
+        # doing that for hundreds of candidates made every search fan out into
+        # hundreds of SQLite queries. Only the requested page needs enrichment.
+        shortlisted: list[tuple[sqlite3.Row, dict[str, object], int]] = []
+        for row in rows:
+            metrics = ride_route_match_metrics(row, origin_point, destination_point, allow_google=False)
+            if not ride_route_match_is_valid(row, metrics):
+                continue
+            shortlist_score = ride_score(
+                row, origin_point, destination_point, allow_google=False,
+                route_deviation_miles=metrics.get("routeDeviationMiles"),
+            )
+            shortlisted.append((row, metrics, shortlist_score))
+        shortlisted.sort(key=lambda entry: (
+            -entry[2],
+            float(entry[1].get("routeDeviationMiles") or 9999),
+            float(entry[1].get("pickupDistanceMiles") or 9999),
+        ))
+        page_rows = shortlisted[page_offset:page_offset + page_limit]
+        payloads = []
+        for row, metrics, _score in page_rows:
+            item = mobile_ride_payload(
+                row,
+                origin_point,
+                destination_point,
+                allow_google_routes=False,
+                owner_rating_summary=owner_ratings.get(int(row_value(row, "user_id") or 0)),
+            )
+            if ride_uses_long_distance_corridor(row, metrics):
+                item["routeDeviationMiles"] = None
+                item["routeDeviationMinutes"] = None
+                item["routeDeviationSource"] = "ROAD_ROUTE_PENDING"
+            payloads.append(item)
+    else:
+        payloads = [
+            mobile_ride_payload(
+                row,
+                origin_point,
+                destination_point,
+                allow_google_routes=False,
+                owner_rating_summary=owner_ratings.get(int(row_value(row, "user_id") or 0)),
+            )
+            for row in rows
+        ]
+    if origin or destination:
+        if not route_search:
+            payloads.sort(key=lambda item: (-int(item.get("matchScore") or 0), float(item.get("routeDeviationMiles") or 9999), float(item.get("distanceMiles") or 9999)))
     return payloads
 
 
