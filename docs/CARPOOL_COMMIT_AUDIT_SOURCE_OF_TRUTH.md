@@ -488,3 +488,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Corrected the landing-page CTA so housing and carpool shares use the iOS App Store URL on iPhone and the Android app link on Android instead of the website/universal link.
 - Status: `PRESERVED_AND_TESTED` in generated HTML target selection; `PRESERVED_UNTESTED` for browser-specific tap behavior.
 - Required checks: open housing, carpool, rental, and Ask share URLs in iPhone Safari and Android Chrome; verify each CTA target and installed-app behavior separately.
+
+### `edb415db` — remove website-first install CTAs
+
+- Added a final generated-HTML replacement guard so share landing CTAs cannot retain the universal website link as the install target.
+- iOS fallback is forced to the configured App Store URL in the generated landing pages.
+- Status: `PRESERVED_AND_TESTED` by source generation logic; `PRESERVED_UNTESTED` for deployed-cache behavior.
+- Required check: deploy the generated landing page, inspect the served HTML—not only source—and click every CTA on iPhone/Android to confirm the deployed target is correct.
