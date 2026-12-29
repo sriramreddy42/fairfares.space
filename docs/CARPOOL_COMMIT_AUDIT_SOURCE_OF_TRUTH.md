@@ -482,3 +482,9 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This prevents an iPhone share CTA from looping back to the website when the app is unavailable or the universal link is not recognized.
 - Status: `PRESERVED_AND_TESTED` in the generated target-selection code; `PRESERVED_UNTESTED` for Safari/iOS tap behavior and all share types.
 - Required manual checks: carpool, housing, rental, and Ask share links on iPhone and Android; confirm the CTA opens the correct store, while installed-app deep-link behavior remains intentional.
+
+### `c31309aa` — housing and carpool landing store targets
+
+- Corrected the landing-page CTA so housing and carpool shares use the iOS App Store URL on iPhone and the Android app link on Android instead of the website/universal link.
+- Status: `PRESERVED_AND_TESTED` in generated HTML target selection; `PRESERVED_UNTESTED` for browser-specific tap behavior.
+- Required checks: open housing, carpool, rental, and Ask share URLs in iPhone Safari and Android Chrome; verify each CTA target and installed-app behavior separately.
