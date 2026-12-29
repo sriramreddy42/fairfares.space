@@ -323,3 +323,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Added a light native map style, dark road polyline, and higher-contrast driver/rider marker treatment for route readability.
 - Status: `PRESERVED_AND_TESTED` in native source wiring; `PRESERVED_UNTESTED` for actual Apple Maps/Google Maps contrast and marker rendering on device.
 - Required manual check: inspect light/dark system modes, road visibility, car marker contrast, rider marker contrast, route labels, and map attribution on iPhone and Android.
+
+### `6b064e21` — branded FairFares driver car marker
+
+- Replaced the generic driver glyph with `mobile/assets/fairfares-driver-car.png`, centered on the driver coordinate.
+- Rider marker remains a separate role marker; the native system user-location layer remains disabled.
+- Status: `PRESERVED_AND_TESTED` by asset import and native marker source; `PRESERVED_UNTESTED` for asset visibility, anchor, rotation, and duplicate-pin behavior on device.
+- Required manual check: rider map and driver map each show the branded car at the live driver coordinate, with no extra blue system pin and no offset from the road route.
