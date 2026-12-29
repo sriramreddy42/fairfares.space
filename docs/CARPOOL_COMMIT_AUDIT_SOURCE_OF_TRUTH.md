@@ -317,3 +317,9 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This commit intentionally traded continuous geometry refresh for lower contention; later commits must be checked for any explicit resume/location-refresh mechanism that restores freshness safely.
 - Status: `CHANGED` in history and `PRESERVED_UNTESTED` in the current combined implementation; route freshness must be verified together with later resume/GPS commits, not inferred from this patch alone.
 - Required manual check: verify the route does not disappear or become stale after a transient failure, app resume, or next-stop transition, while unchanged legs do not repeatedly call the provider.
+
+### `2aab0637` — light route-map styling and marker contrast
+
+- Added a light native map style, dark road polyline, and higher-contrast driver/rider marker treatment for route readability.
+- Status: `PRESERVED_AND_TESTED` in native source wiring; `PRESERVED_UNTESTED` for actual Apple Maps/Google Maps contrast and marker rendering on device.
+- Required manual check: inspect light/dark system modes, road visibility, car marker contrast, rider marker contrast, route labels, and map attribution on iPhone and Android.
