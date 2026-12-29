@@ -383,3 +383,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This directly reduces SQLite write contention when multiple users open Activity together and protects the AJAX-style loading path from a blocking maintenance scan.
 - Status: `PRESERVED_AND_TESTED` by current backend path and full backend suite; `PRESERVED_UNTESTED` for concurrent Activity opens under production load.
 - Required stress check: open Activity concurrently for 500/1000 simulated clients while dispatch expiry runs; verify low read latency, no stale active rides, and no write-lock cascade.
+
+### `560eb130` — short Activity cache and separate feed cache lifetimes
+
+- Split mobile cache TTLs: bootstrap 120 seconds, community feed 60 seconds, Activity 10 seconds.
+- Activity therefore remains cache-assisted for speed but refreshes much more frequently than general feed data, reducing stale ride/map status.
+- Status: `PRESERVED_AND_TESTED` by current backend cache wiring; `PRESERVED_UNTESTED` for client-visible freshness during rapid accept/start/arrival transitions.
+- Required manual check: accept, start, arrive, cancel, and complete a ride while repeatedly opening Activity; verify the 10-second cache does not delay a push-driven update and force-refresh bypasses it when required.
