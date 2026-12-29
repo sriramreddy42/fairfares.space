@@ -45,3 +45,9 @@ Unresolved release warning: the previous build 98/99/100 diagnostics still show 
 ## Build 110 upload
 
 On 2026-12-28, Xcode archived and uploaded version 0.1.26, build 110 successfully to App Store Connect. The package is processing and has not been submitted for review. Xcode still reported one unresolved warning: the Hermes framework UUID `80D5528F-2C78-3B90-B90F-747E89A9F880` has no matching dSYM in the archive. Upload status is successful; symbol status remains unresolved.
+
+## Build 118 archive verification
+
+The latest local archive is version `0.1.26 (118)` from 2026-12-29. `xcrun dwarfdump --uuid` reports the Hermes binary UUID `80D5528F-2C78-3B90-B90F-747E89A9F880` (arm64), but the archive contains no Hermes dSYM. It contains only the FairFares app and extension dSYMs, so the Hermes symbol warning remains unresolved. This is recorded separately from any future upload result.
+
+Code/test checks passed. Physical-device map/GPS/push/background validation and a new upload remain outstanding.
