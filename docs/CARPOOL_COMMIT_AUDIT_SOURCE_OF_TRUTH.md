@@ -806,3 +806,64 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Removed synchronous no-show prompt reconciliation from the interactive Activity request because it scanned dispatches and sent pushes while holding the read path; the push worker remains responsible for prompts, while Activity still performs stale-dispatch expiry.
 - Status: `CHANGED` relative to `6a14dc6a`; `PRESERVED_AND_TESTED` for the intended latency improvement, but `PRESERVED_UNTESTED` for worker availability and prompt freshness.
 - Required check: Activity under database contention, worker stopped/delayed, deadline crossed, accepted ride visibility, and no-show prompt delivery. This is a deliberate tradeoff requiring monitoring.
+
+### `f3bc4ae7` — five-minute arrival preparation notification
+
+- Driver arrival-check notification changed from near-arrival to approximately five minutes before pickup/drop-off; it remains a one-shot reminder and never changes ride state automatically.
+- Status: `PRESERVED_UNTESTED` for route ETA rounding, push delivery, and duplicate suppression.
+- Required check: 10, 5, 1, and 0-minute ETA boundaries; pickup and drop-off; driver manually confirms arrival; no automatic arrival transition.
+
+### `a0e71c20` / `6133adcc` — heading-up map readiness and timer cleanup
+
+- Native map applies route heading after map readiness so `fitToCoordinates` cannot reset the driver view to north-up; delayed heading timers are cleared on replacement/unmount.
+- Status: `PRESERVED_UNTESTED` for iOS/Android camera readiness, route changes, and unmount during the 80 ms delay.
+- Required check: cold map, cached route, GPS route update, driver/rider mode, repeated map remount, and background/foreground transition.
+
+### `d9ca9acc` / `1da8ee8c` — per-ride background-location guidance
+
+- Background-location guidance changed from a global cooldown to one prompt per ride and was centralized for Community, Activity, and Housing. Foreground sharing continues after background failure.
+- Status: `PRESERVED_UNTESTED` for storage cleanup, repeated ride IDs, settings deep link, and all permission states.
+- Required check: same ride retry, new ride, completed ride then new ride, iOS Always/When-in-use, Android denied/granted notification permission.
+
+### `6e805208` / `21937850` — Android notification permission and denial guidance
+
+- Android runtime notification permission is requested for the foreground location service; denied permission produces one clear explanation while GPS sharing remains foreground-capable.
+- Status: `PRESERVED_UNTESTED` for Android API levels, denied/permanently denied states, and native notification-channel behavior.
+- Required check: Android 12/13+, first request, deny, deny permanently, settings recovery, active ride notification, and driver movement updates.
+
+### `73af1936` — reduce mobile tab loading delays
+
+- Community and Activity defer/parallelize secondary reads so the first tab shell is not blocked by housing/rental/chat work.
+- Status: `PRESERVED_UNTESTED` for action-notice freshness and partial-read failures.
+- Required check: cold launch, each tab first open, slow backend, failed secondary endpoint, accepted ride notice, housing post, rental booking, and Chitthi badge.
+
+### `9f527e88` — local-first ride autocomplete
+
+- Ride autocomplete checks FairFares-local results before remote/provider expansion, reducing latency while preserving provider fallback for missing places.
+- Status: `PRESERVED_UNTESTED` for exact-address priority and remote fallback after a local near-match.
+- Required check: known local city, unknown house address, international address, and provider failure.
+
+### `c5a5a68d` / `9b7e2c99` — Activity tests and legacy references
+
+- Tests and the Activity playbook now use summary/detail endpoints; stale test compatibility references to the removed full Activity endpoint were removed.
+- Status: `PRESERVED_AND_TESTED` by source scan and updated tests; `PRESERVED_UNTESTED` for external scripts/old installed builds.
+- Required check: source scan for legacy endpoint/caller names, summary/detail contract, and fresh install against current backend.
+
+### `81562938` / `fe173d4d` — map single-flight and latency coverage
+
+- Added tests proving concurrent identical route-geometry requests call the provider once and warm cache is faster than a cold provider miss.
+- Status: `PRESERVED_AND_TESTED` by the focused tests; `PRESERVED_UNTESTED` for native map paint latency and provider outage behavior.
+- Required check: concurrent driver/rider map opens, route cache miss/hit, provider timeout, and map rendering after cache recovery.
+
+### `298a226c` — selected labels across Activity states
+
+- Added a backend test proving selected typed origin/destination labels remain identical from current Activity through Past while coordinates remain stored separately.
+- Status: `PRESERVED_AND_TESTED` by the focused test; `PRESERVED_UNTESTED` for every mobile card/map consumer.
+- Required check: current, accepted, completed, cancelled, no-show, Past, route map, next-stop card, and search result.
+
+### `bcae4b26` → `837804cb` — Activity summary/detail strategy
+
+- `bcae4b26` first hydrated every summary row through parallel detail calls; `837804cb` immediately changed that to summary-only first load and detail-on-open to eliminate the N+1 burst.
+- Current behavior: Activity opens quickly with summary data; a ride’s detail endpoint must be fetched when that ride is opened before relying on PIN/itinerary/rating fields.
+- Status: `CHANGED` and intentionally superseded; `PRESERVED_AND_TESTED` for the current summary-first code path, `PRESERVED_UNTESTED` for every detail-opening trigger and partially failed detail reads.
+- Required check: Activity first load with 20/50 rides, open current/accepted/past/no-show ride, PIN/route/rating/actions, rapid open/switch, detail timeout, and verify no full legacy endpoint is called.
