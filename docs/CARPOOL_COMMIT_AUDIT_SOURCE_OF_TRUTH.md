@@ -303,3 +303,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Provider, network, or temporary GPS failures retain the last successful road polyline instead of visibly falling back to a misleading straight line.
 - Status: `PRESERVED_AND_TESTED` by current route-fetch control flow; `PRESERVED_UNTESTED` for visual continuity during real network loss.
 - Required manual check: load a road route, interrupt network briefly, move through a transient GPS failure, and confirm the last road geometry remains until the operational stop changes.
+
+### `3594ffb4` — movement-based route recalculation
+
+- Removed unconditional 15-second route recalculation. A route refresh now occurs only for a new ride/phase/target or after the driver moves at least 0.1 miles.
+- This reduces provider/database work while retaining the last successful geometry between meaningful movements.
+- Status: `PRESERVED_AND_TESTED` by current route-fetch control flow; `PRESERVED_UNTESTED` for refresh timing during slow movement and app resume.
+- Required manual check: hold the driver stationary, move less than 0.1 miles, then cross the threshold; verify no unnecessary route calls before the threshold and a fresh route after it.
