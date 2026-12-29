@@ -280,3 +280,11 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - `447a9d23` preserves the pre-rollback mobile/server snapshot containing map padding/marker changes, Activity route wiring, and additional carpool regression coverage. It is the source snapshot used for the current restoration, not an App Store build identifier.
 - Status: `PRESERVED_AND_TESTED` for the restored queue/no-show utilities and backend tests; `PRESERVED_UNTESTED` for exact native map padding/marker rendering.
 - Required manual check: compare the restored map against the prior device screenshots for car marker, route framing, pickup/drop-off labels, and Activity details before archiving.
+
+### Native map comparison: `66270ed4` → `447a9d23`
+
+- The restored map adds FairFares car markers, rider photo/role markers, route geometry, heading-up driver mode, preview framing, and separate tight/non-tight padding.
+- Native user-location rendering is explicitly disabled, so the blue system location dot should not compete with the FairFares car marker.
+- Current padding is `tight: top 72/right 28/bottom 82/left 28`; normal mode is `top 112/right 48/bottom 104/left 48`. This is an intentional overlay-safe change from the original `84/48/72/48` framing and must be checked visually.
+- Status: `PRESERVED_UNTESTED` for native rendering. Source wiring is present; no code claim can prove that the map actually appeared in build 113/118 on the user’s device.
+- Required manual checks: rider before driver starts, rider en route, rider arrived, driver en route, driver arrived, multiple stops, stale GPS, and no duplicate blue location pin.
