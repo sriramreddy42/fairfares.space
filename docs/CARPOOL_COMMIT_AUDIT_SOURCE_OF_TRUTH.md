@@ -553,3 +553,27 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Moved deletion work into the confirmation callback, removes the card optimistically, restores it on failure, and leaves it removed after server confirmation; added a rider-search removal test.
 - Status: `PRESERVED_AND_TESTED` by current flow/test; `PRESERVED_UNTESTED` for native Alert confirmation, accessibility, and simultaneous owner/rider sessions.
 - Required check: confirm deletion, cancel the confirmation, reject deletion for an active rider, and verify another account’s search no longer returns the deleted listing after refresh.
+
+### `be43b0e8` — active lifecycle and chat ride panel hardening
+
+- Added owner-scoped ride lookup, excluded terminal/expired rides from the Ask active card/map, and tightened active ride/chat panel lifecycle handling.
+- Status: `PRESERVED_AND_TESTED` in current source paths; `PRESERVED_UNTESTED` for cross-account cache isolation and native chat-panel interaction.
+- Required check: owner Activity/Ask, rider Activity/Ask, and Chitthi each show only the correct active ride; deleted/completed rides never retain map controls.
+
+### `bf97cb3d` — aligned driver/rider no-show windows
+
+- Rider driver-no-show becomes eligible ten minutes after the rider’s scheduled pickup regardless of driver sharing state; driver rider-no-show becomes eligible ten minutes after driver arrival. UI suppresses the no-show action before the deadline.
+- Status: `PRESERVED_AND_TESTED` by current deadline utilities/tests; `PRESERVED_UNTESTED` for device clock skew, timezone boundaries, and exact map-card visibility.
+- Required check: ACCEPTED, EN_ROUTE, and ARRIVED at pickup; before/at/after +10 minutes; driver and rider on both sides; verify no premature report and correct terminal transition.
+
+### `8f8d8749` — no-show warning and recent notice
+
+- Server push text now warns the reported party about repeated missed pickups; the Ask action notice shows a recent no-show once, while old Past records do not repeatedly alert.
+- Status: `PRESERVED_AND_TESTED` in server/status wiring; `PRESERVED_UNTESTED` for push delivery and notification rendering on iOS/Android.
+- Required check: rider reports driver, driver reports rider, both receive only the appropriate warning, and reopening the app after fifteen minutes does not replay the old notice.
+
+### `d6171a7c` — actionable rider no-show map state
+
+- The rider’s active map status becomes a confirmation action after eligibility, with a keep-waiting option and a destructive report option; the normal pre-start hint remains before eligibility.
+- Status: `PRESERVED_AND_TESTED` in current UI branch; `PRESERVED_UNTESTED` for touch target/accessibility and map overlay behavior on native devices.
+- Required check: same-day accepted ride before driver starts, at +10 minutes, report/cancel paths, and verify map disappears only after the server confirms the no-show.
