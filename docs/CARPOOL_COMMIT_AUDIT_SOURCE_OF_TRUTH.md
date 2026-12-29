@@ -218,3 +218,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This prevents Activity, past rides, next-stop cards, and maps from replacing the user’s selected label with an unrelated broad result.
 - Status: `PRESERVED_AND_TESTED` at the backend label-resolution function level; `PRESERVED_UNTESTED` across every mobile display surface.
 - Required manual check: select a numbered address whose provider response is only a city; confirm the exact typed label appears in search confirmation, booking, Activity, past rides, upcoming rides, next rider/drop-off, and map labels while coordinates still place the pin correctly.
+
+### `43966682` — numbered apartment address resolution
+
+- Recognized numbered apartment/residential/complex/unit inputs as direct geocoding queries, even without a conventional street suffix.
+- Added Geoapify fallback for exact address resolution when the primary provider has no usable coordinates.
+- Status: `PRESERVED_AND_TESTED` for the backend resolver and carpool matching test; `PRESERVED_UNTESTED` for provider response variation and mobile suggestion display.
+- Required manual check: enter numbered apartment, unit, building, and house addresses with and without the city; verify a selectable suggestion, preserved typed label, valid coordinates, and correct map pin.
