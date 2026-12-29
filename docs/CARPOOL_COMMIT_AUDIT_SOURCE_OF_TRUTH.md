@@ -601,3 +601,33 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Once a driver has marked pickup arrival, the UI replaces generic cancellation with “Rider didn’t arrive” across Ask, Activity, and the arrival modal; before ten minutes it explains the waiting rule rather than permitting cancellation.
 - Status: `PRESERVED_AND_TESTED` in current UI branches; `PRESERVED_UNTESTED` for every platform/layout variant and the exact post-arrival state refresh.
 - Required check: driver ARRIVED/PICKUP in Ask and Activity, before and after +10 minutes, drop-off phase, pickup PIN modal, and verify ordinary cancellation is not offered in the arrival state.
+
+### `c77e9ab9` — expose driver no-show state on the map
+
+- Driver ARRIVED/PICKUP now shows the rider-no-show action directly in the map status overlay, while drop-off and non-arrived states retain their normal controls.
+- Status: `PRESERVED_AND_TESTED` in source conditions; `PRESERVED_UNTESTED` for overlay hit testing and map readability on small screens.
+- Required check: driver map before/after the ten-minute deadline, rider map unaffected, and no-show action remains available in Activity as fallback.
+
+### `7845bc8a` — tolerate both arrival timestamp response shapes
+
+- Rider no-show deadline resolution accepts either raw `responded_at` or the API’s `dispatch_responded_at`; client fallback derives the deadline from the authoritative arrival timestamp when the explicit deadline is absent.
+- Status: `PRESERVED_AND_TESTED` by current utility logic; `PRESERVED_UNTESTED` for old cached payloads and timezone-less timestamps from production data.
+- Required check: Activity payload, dispatch action response, missing explicit deadline, UTC timestamp, and local-device timestamp all produce the same +10-minute result.
+
+### `e2063de6` — refresh before driver no-show action
+
+- Before sending `DRIVER_NO_SHOW`, Ask forces an Activity refresh and refuses the action unless the latest server state is ARRIVED; successful no-show stops active location sharing.
+- Status: `PRESERVED_AND_TESTED` in current call path; `PRESERVED_UNTESTED` for refresh failure, concurrent status changes, and a driver tapping during network loss.
+- Required check: stale ACCEPTED/EN_ROUTE screen, server already ARRIVED, server no longer ARRIVED, refresh timeout, and verify no incorrect no-show is submitted.
+
+### `2accf972` — preserve no-show outcome and exclude it from Upcoming
+
+- Activity now returns cancellation reason/by-user fields; Past labels distinguish rider no-show from driver no-show, and terminal dispatches are excluded from active Upcoming grouping.
+- Status: `PRESERVED_AND_TESTED` in current response/status branches; `PRESERVED_UNTESTED` for old rows missing the new fields and mixed repeated-date groups.
+- Required check: rider/driver no-show labels, owner listing grouping, repeated rides, and no terminal ride appearing in Upcoming after refresh.
+
+### `8ebf6eff` — preserve per-rider no-show reason
+
+- The dispatch action response carries the submitted no-show reason so the immediately updated card has the same outcome label as a subsequent Activity read.
+- Status: `PRESERVED_AND_TESTED` in response construction; `PRESERVED_UNTESTED` for simultaneous riders and stale client merges.
+- Required check: one rider no-show in a multi-rider trip must not change another rider’s status or label.
