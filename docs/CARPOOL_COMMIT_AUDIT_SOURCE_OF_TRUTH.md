@@ -455,3 +455,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Completed detail responses identify the correct review viewer and preserve dispatch-specific state needed by map and action controls.
 - Status: `PRESERVED_AND_TESTED` in the detail payload path; `PRESERVED_UNTESTED` for UI use of itinerary and request-group fields.
 - Required checks: multi-stop driver Activity shows itinerary order; rider Activity shows its own pickup/drop-off; request group actions, vehicle details, rating, and map route use the correct dispatch record.
+
+### `7b6c7500` — finish Activity contract test migration
+
+- Activity detail now joins vehicle fields from the matched driver offer and restores the arrival PIN for accepted rider views.
+- Contract tests tolerate provider coordinate precision differences while still asserting the correct route values.
+- Status: `PRESERVED_AND_TESTED` for the tested detail contract; `PRESERVED_UNTESTED` for actual PIN display and vehicle-card rendering.
+- Required checks: accepted rider sees the correct driver vehicle and pickup PIN; driver/rider coordinates remain tied to the selected route, not rounded or replaced by a different stop.
