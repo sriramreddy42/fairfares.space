@@ -349,3 +349,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Tight maps use `72/28/82/28` padding; normal maps use `112/48/104/48`, and the camera avoids repeated resets during GPS polling.
 - Status: `PRESERVED_AND_TESTED` in native source; `PRESERVED_UNTESTED` for endpoint visibility on actual screen sizes and safe-area layouts.
 - Required manual check: verify pickup, destination, car, route labels, and map controls remain visible on small and large iPhones in both rider and driver views.
+
+### `60a06b33` — heading-up active driver map
+
+- Added `headingUp` camera mode for the active driver route, enabling map rotation and animating the camera heading from road geometry.
+- Rider maps remain north-up; only the driver’s active route requests heading-up behavior.
+- Status: `PRESERVED_AND_TESTED` in current source wiring; `PRESERVED_UNTESTED` for camera animation and heading behavior on iOS/Android.
+- Required manual check: driver active route rotates with the road, rider route does not rotate unexpectedly, and map overlays remain aligned after camera animation.
