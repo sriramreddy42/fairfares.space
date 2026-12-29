@@ -448,3 +448,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Inactive matched driver offers are excluded from incoming driver Activity rows unless they are an explicit active booking.
 - Status: `PRESERVED_AND_TESTED` for the detail payload contract; `PRESERVED_UNTESTED` for rider/driver card rendering and no-show action visibility.
 - Required checks: rider sees driver photo and correct route; driver sees rider request and matched route; no-show controls appear only after the deadline; completed rides expose the correct review target.
+
+### `73f494a0` — migrate Activity dispatch fields
+
+- Added dispatch notification ID, request group, itinerary pickup/drop-off, and vehicle details to Activity detail responses.
+- Completed detail responses identify the correct review viewer and preserve dispatch-specific state needed by map and action controls.
+- Status: `PRESERVED_AND_TESTED` in the detail payload path; `PRESERVED_UNTESTED` for UI use of itinerary and request-group fields.
+- Required checks: multi-stop driver Activity shows itinerary order; rider Activity shows its own pickup/drop-off; request group actions, vehicle details, rating, and map route use the correct dispatch record.
