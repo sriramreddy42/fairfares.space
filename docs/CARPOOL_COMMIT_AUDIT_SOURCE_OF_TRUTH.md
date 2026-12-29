@@ -495,3 +495,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - iOS fallback is forced to the configured App Store URL in the generated landing pages.
 - Status: `PRESERVED_AND_TESTED` by source generation logic; `PRESERVED_UNTESTED` for deployed-cache behavior.
 - Required check: deploy the generated landing page, inspect the served HTML—not only source—and click every CTA on iPhone/Android to confirm the deployed target is correct.
+
+### `ef34177e` — store-first CTA before JavaScript
+
+- The rendered anchor already points to the App Store before JavaScript executes; Android may override it after user-agent detection.
+- This protects iOS Safari when scripts are delayed, blocked, or cached.
+- Status: `PRESERVED_AND_TESTED` in generated HTML logic; `PRESERVED_UNTESTED` in deployed browser behavior.
+- Required check: disable JavaScript and open each share landing; the CTA must still target the App Store on iPhone, with Android behavior verified separately.
