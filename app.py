@@ -34940,6 +34940,23 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
 
     def carpool_open_landing(self, parsed: urllib.parse.ParseResult | None = None) -> None:
         parsed = parsed or urllib.parse.urlparse(self.path)
+        # A carpool share URL is an install/open handoff on mobile. Installed
+        # apps claim the associated domain before this handler; browsers that
+        # reach it should go straight to the correct store instead of showing
+        # a second website page.
+        user_agent = self.headers.get("User-Agent", "")
+        if re.search(r"iphone|ipad|ipod", user_agent, re.I):
+            self.send_response(302)
+            self.send_header("Location", "https://apps.apple.com/us/app/fairfares-ltd/id6797162820")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        if re.search(r"android", user_agent, re.I):
+            self.send_response(302)
+            self.send_header("Location", "https://play.google.com/store/apps/details?id=com.fairfares.mobile")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
         params = urllib.parse.parse_qs(parsed.query)
         ride_id = clean_text_value((params.get("rideId", params.get("ride_id", [""]))[0] or ""), 80)
         shared_ride = None
