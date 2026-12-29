@@ -698,3 +698,63 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Added pickup ETA display per rider, driver listing pickup schedules, corrected UTC timestamp parsing, restricted rider no-show action to eligible states, and made Chitthi wait for device registration before decrypting messages. Also changed iOS project/build metadata.
 - Status: `PRESERVED_AND_TESTED` in current source wiring; `PRESERVED_UNTESTED` for native encrypted-chat first-open, APNs/FCM, and release-build metadata validation.
 - Required check: driver with multiple accepted riders sees each rider’s ETA/order; rider sees local-time ETA; Chitthi first open succeeds without a second tap; verify the iOS release checklist and dSYM warning separately before archive/upload.
+
+### `163291bf` — show all future accepted rides
+
+- The Ask/community card changed from one future accepted ride to all future accepted rides, each opening the matching Activity item.
+- Status: `PRESERVED_AND_TESTED` in current filtering/sorting; `PRESERVED_UNTESTED` for many rides, long routes, and scroll/layout limits.
+- Required check: multiple future dates, same-day operational ride plus future rides, duplicate rows, and correct Activity target per card.
+
+### `3a383208` — current ride offer in direct Chitthi
+
+- Direct ride conversations can fall back to the member’s current active offer when the linked historical ride is resolved, keeping the Book ride panel available.
+- Status: `PRESERVED_UNTESTED` for stale IDs, multiple active offers, and permission/ownership boundaries.
+- Required check: active offer, resolved linked offer, no linked ID, multiple offers, full seats, and another user’s offer must not appear.
+
+### `562f59fb` — resilient Chitthi ride-booking fallback
+
+- A stale linked-ride lookup failure no longer hides a valid current offer; mobile build metadata also changed.
+- Status: `PRESERVED_UNTESTED` for first-open network failure and release metadata consistency.
+- Required check: linked lookup 404/timeout with current offer available, no offer, full offer, and both iOS/Android version/build values.
+
+### `6d8d4196` — accepted trips remain actionable after pickup date
+
+- Search expiry now blocks only pending requests; accepted trips remain actionable until completion, cancellation, or no-show, preventing late EN_ROUTE/ARRIVED actions from appearing expired.
+- Status: `PRESERVED_AND_TESTED` in server transition guard; `PRESERVED_UNTESTED` for stale mobile Activity cache.
+- Required check: accepted ride after midnight/pickup time, pending request after expiry, late driver status update, and terminal outcome.
+
+### `df12fa23` — preserve typed carpool addresses
+
+- Specific typed labels are kept visible/submitted while resolved coordinates remain separate; broad autocomplete results cannot silently replace a numbered street, airport, apartment, station, or colony address. Submit-time exact resolution is retried when needed.
+- Status: `PRESERVED_AND_TESTED` in current form flow; `PRESERVED_UNTESTED` across provider responses and every Activity/map label consumer.
+- Required check: `11554 Tyrolite Train`, numbered house, apartment, airport, station, colony, international route, selected suggestion, and unresolved coordinates; verify label remains typed while pin uses resolved coordinates.
+
+### `d739ce51` — cancel stale pickup GPS lookup
+
+- Editing origin increments the pickup revision, clears the in-flight lookup, and prevents a pending current-location result from overwriting newly typed/selected text.
+- Status: `PRESERVED_UNTESTED` for rapid typing, selection, and permission-denial races.
+- Required check: start current-location lookup, type/select a different origin, and verify the old lookup cannot replace the new label or coordinates.
+
+### `6bb3fc10` — responsive ride suggestions
+
+- Suggestions remain visible while the next request is pending, debounce drops to 300 ms, and valid results from configured providers are accepted instead of filtering one provider out.
+- Status: `PRESERVED_UNTESTED` for slow provider responses, out-of-order responses, and “more places” pagination.
+- Required check: slow search, rapid query changes, Geoapify/Google fallback, no-coordinate result, and exact typed address.
+
+### `27e45a28` — freeze rider search map coordinates
+
+- Rider search stores the submitted route coordinates separately so autocomplete changes during the result request cannot move the result map to stale/intermediate points.
+- Status: `PRESERVED_UNTESTED` for search cancellation, repeated searches, and selected-offer override.
+- Required check: search, edit fields while loading, search again, open a selected offer, and verify map pin/route coordinates match the submitted search.
+
+### `00d88778` / `9ba2b2b8` — privacy-safe live map labels
+
+- Driver map stops use Rider N pickup/drop-off labels rather than exposing private address text in navigation waypoints; live driver marker text distinguishes live location from last known location.
+- Status: `PRESERVED_AND_TESTED` in current rendering conditions; `PRESERVED_UNTESTED` for native marker accessibility and external Maps label behavior.
+- Required check: driver map with multiple stops, rider map with live/stale location, external route opening, and verify no private stop label leaks.
+
+### `aeb00e05` — avoid duplicate active pickup waypoint
+
+- The active map no longer passes the current operational stop both as destination and waypoint, preventing duplicate pickup pins/routes; future stops remain available through next-pickup navigation.
+- Status: `PRESERVED_AND_TESTED` in current map props; `PRESERVED_UNTESTED` for native route rendering and external navigation.
+- Required check: one pickup, multiple pickups, current stop promotion, driver/rider map, and route cache hit/miss.
