@@ -49462,7 +49462,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 """SELECT requests.*, notifications.status AS dispatch_status,
                           notifications.journey_phase AS dispatch_phase,
                           notifications.driver_user_id, notifications.driver_ride_post_id,
-                          notifications.responded_at, driver_posts.public_id AS matched_ride_id,
+                          notifications.responded_at, notifications.request_group,
+                          notifications.id AS dispatch_notification_id, driver_posts.public_id AS matched_ride_id,
                           driver_posts.origin_lat AS matched_route_origin_lat,
                           driver_posts.origin_lng AS matched_route_origin_lng,
                           driver_posts.destination_lat AS matched_route_destination_lat,
@@ -49485,7 +49486,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     """SELECT offers.*, notifications.status AS dispatch_status,
                               notifications.journey_phase AS dispatch_phase,
                               notifications.driver_user_id, notifications.request_ride_post_id,
-                              notifications.responded_at, requests.public_id AS matched_request_id,
+                              notifications.responded_at, notifications.request_group,
+                              notifications.id AS dispatch_notification_id, requests.public_id AS matched_request_id,
                               requests.user_id AS rider_user_id,
                               requests.origin_label AS matched_route_origin,
                               requests.destination_label AS matched_route_destination
@@ -49515,6 +49517,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "acceptedDriverRideId": matched_ride_id if not is_driver_view else None,
             "matchedRideId": matched_ride_id,
             "isExpired": False,
+            "requestGroup": row_value(row, "request_group"),
         })
         if is_driver_view:
             detail.update({
@@ -49523,6 +49526,14 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 "destinationLat": float(row_value(row, "matched_route_destination_lat") or 0) or None,
                 "destinationLng": float(row_value(row, "matched_route_destination_lng") or 0) or None,
             })
+            with db() as con:
+                plan = trip_push.rider_plan(con, int(row_value(row, "dispatch_notification_id") or 0))
+                if plan:
+                    detail["itineraryPickup"] = plan.get("pickup")
+                    detail["itineraryDropoff"] = plan.get("dropoff")
+                detail.update(rider_vehicle_details(row, str(row_value(row, "dispatch_status") or "").upper()))
+                if str(row_value(row, "dispatch_status") or "").upper() == "COMPLETED":
+                    detail["reviewViewerId"] = user_id
         else:
             with db() as con:
                 accepted = con.execute(
@@ -49538,6 +49549,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     if plan:
                         detail["stopsBefore"] = plan["before"]
                         detail["pickingUp"] = plan["pickup"]
+                    detail.update(rider_vehicle_details(accepted, str(row_value(accepted, "status") or "").upper()))
                     detail["reviewViewerId"] = user_id if str(row_value(accepted, "status") or "").upper() == "COMPLETED" else detail.get("reviewViewerId")
                     driver = con.execute("SELECT name, profile_photo_url FROM users WHERE id=?", (int(row_value(accepted, "driver_user_id") or 0),)).fetchone()
                     detail["ownerPhotoUrl"] = avatar_delivery_path(row_value(driver, "profile_photo_url"), int(row_value(accepted, "driver_user_id") or 0))
