@@ -99,3 +99,28 @@ Do not recommend an archive or TestFlight upload until:
 ## Evidence standard
 
 If a behavior cannot be proven from a patch, current call path, test, or manual scenario, report it as unverified. Never describe it as complete based only on a commit title, a passing unrelated test, or an assumption about how the UI should work.
+
+## Audited ledger (working record)
+
+### `5469346f` — unavailable-driver map fallback
+
+- Introduced a rider fallback card when a live driver coordinate was absent.
+- The fallback deliberately suppressed the embedded route map until driver GPS existed.
+- Current code no longer has that suppression: `CommunityScreen.tsx` permits the stored driver-start/route coordinates and passes `preview={!hasActiveRideDriverLocation}` to `EmbeddedRideMap`.
+- Status: `CHANGED` and currently preserved as immediate route preview; physical rider-device rendering remains `PRESERVED_UNTESTED`.
+- Required manual check: accepted same-day ride, driver not started, rider opens Ask and Activity; map and pickup route must be visible, with no “driver location unavailable” replacement unless coordinates are genuinely absent.
+
+### `b1293a1e` — Activity grouping and active-trip priority
+
+- Changed the Ask active-trip read to start immediately, while rental and housing activity remain deferred.
+- Added current-ride filtering, driver-listing/request grouping, cancellation warnings, and activity-role routing.
+- Current code still uses `rideActivityRows`, `isCurrentCommunityRide`, `isPendingDriverRequest`, and the listing/request route in `CommunityScreen.tsx`.
+- Status: `PRESERVED_UNTESTED` for the complete UI path; backend coverage does not prove the Ask card, Activity card, or button navigation.
+- Required manual checks: accepted same-day rider ride; driver pending request; multiple same-day driver rides; cancelled/expired ride; Activity → route, message, cancel, and request details.
+
+### `18067ec7` — lifecycle, GPS, sharing, and Live Activity foundation
+
+- Added background location task handling, stale-location rejection, a dedicated ride-share write limit, route-cache keying by dispatch and rider destination, trip-share storage, and Live Activity target wiring.
+- Current background task rejects location samples older than 60 seconds and clears only the matching ride on terminal authorization errors.
+- Status: `PRESERVED_UNTESTED` for background delivery, push/Live Activity updates, and physical marker movement. These cannot be certified from the backend suite alone.
+- Required manual checks: driver foreground GPS movement; driver background/locked-screen movement; rider map marker update; 10/5-minute ETA notifications; app resume; cancellation/completion stopping location sharing; multiple same-day rides not sharing the wrong cache or marker.
