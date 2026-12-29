@@ -49497,14 +49497,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             return
         is_driver_view = int(row_value(row, "driver_user_id") or 0) == user_id
         matched_ride_id = row_value(row, "matched_ride_id") or row_value(row, "matched_request_id")
-        self.send_json({"ok": True, "ride": {
-            "id": row_value(row, "public_id"), "title": row_value(row, "title"),
-            "type": row_value(row, "ride_type"), "role": row_value(row, "rider_role"),
-            "origin": row_value(row, "origin_label"), "destination": row_value(row, "destination_label"),
-            "originLat": row_value(row, "origin_lat"), "originLng": row_value(row, "origin_lng"),
-            "destinationLat": row_value(row, "destination_lat"), "destinationLng": row_value(row, "destination_lng"),
-            "pickupDate": row_value(row, "pickup_date"), "pickupTime": row_value(row, "pickup_time"),
-            "seats": row_value(row, "seats"), "notes": row_value(row, "notes"),
+        detail = mobile_ride_payload(row, allow_google_routes=False, owner_profile_loaded=False)
+        detail.update({
             "dispatchStatus": row_value(row, "dispatch_status"),
             "dispatchPhase": row_value(row, "dispatch_phase") or "PICKUP",
             "matchedRouteOrigin": row_value(row, "matched_route_origin"),
@@ -49515,7 +49509,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "acceptedDriverRideId": matched_ride_id if not is_driver_view else None,
             "matchedRideId": matched_ride_id,
             "isExpired": False,
-        }}, headers={"Cache-Control": "no-store"})
+        })
+        self.send_json({"ok": True, "ride": detail}, headers={"Cache-Control": "no-store"})
 
     def api_mobile_active_ride_state(self) -> None:
         user = self.current_user()

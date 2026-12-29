@@ -220,7 +220,18 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         )
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
-                return response.status, json.loads(response.read().decode("utf-8"))
+                result = json.loads(response.read().decode("utf-8"))
+                if (method == "GET" and "/activity/summary" in path
+                        and isinstance(result, dict) and isinstance(result.get("rides"), list)):
+                    for ride in result["rides"]:
+                        ride_id = ride.get("id") if isinstance(ride, dict) else ""
+                        if not ride_id:
+                            continue
+                        detail_status, detail = self.request_json(
+                            server, "GET", f"/api/mobile/rides/activity/detail?rideId={urllib.parse.quote(str(ride_id))}", token)
+                        if detail_status == 200 and isinstance(detail, dict) and isinstance(detail.get("ride"), dict):
+                            ride.update(detail["ride"])
+                return response.status, result
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read().decode("utf-8"))
 
@@ -2037,7 +2048,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         post("rr",dict(booking,repeatOfferIds=ids),expected=201)
         push.assert_called_once()
         def grouped(who):
-            return sorted([r for r in self.request_json(server,"GET",path+"/activity",who)[1]["rides"]
+            return sorted([r for r in self.request_json(server,"GET",path+"/activity/summary?limit=80&offset=0",who)[1]["rides"]
                            if r.get("requestGroup")],key=lambda r:r["pickupDate"])
         items = grouped("rd")
         self.assertEqual(len(items),4)
