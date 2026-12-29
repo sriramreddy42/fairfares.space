@@ -1580,16 +1580,15 @@ export function HousingScreen({
               if (!cancelled && !(error instanceof Error && error.name === "AbortError")) setExtraState("error");
             });
           };
-          // Provider expansion is automatic when the scoped results have no
-          // usable place; members should not have to understand a second
-          // search mode just to resolve a valid address.
-          if (!places.length) extraSearch.current();
+          // Keep normal typeahead local and responsive. Remote expansion is
+          // available through the explicit "Search more places" action below;
+          // it must never block the main suggestion list while a member types.
         })
         .catch((error) => {
           if (!cancelled && !(error instanceof Error && error.name === "AbortError")) setRideLocalSuggestions([]);
         })
         .finally(() => { if (!cancelled) setRideLocalSuggestionsBusy(false); });
-    }, 180);
+    }, 300);
     return () => { cancelled = true; extraSearch.current = null; clearTimeout(timer); searchController.abort(); };
   }, [rideSelections, selectionContext, data?.location.city, discoveryLocation, rideFocusedField, rideForm.city, rideForm.destination, rideForm.origin, ridePlannerOpen, ridePlannerStage]);
 
