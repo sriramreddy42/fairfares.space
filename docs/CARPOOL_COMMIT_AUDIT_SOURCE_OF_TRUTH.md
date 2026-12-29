@@ -356,3 +356,9 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Rider maps remain north-up; only the driver’s active route requests heading-up behavior.
 - Status: `PRESERVED_AND_TESTED` in current source wiring; `PRESERVED_UNTESTED` for camera animation and heading behavior on iOS/Android.
 - Required manual check: driver active route rotates with the road, rider route does not rotate unexpectedly, and map overlays remain aligned after camera animation.
+
+### `715e0f54` — center heading-up camera on the driver
+
+- Heading-up camera updates now set both the route heading and camera center to the current driver origin, keeping the moving car in view rather than rotating around a stale center.
+- Status: `PRESERVED_AND_TESTED` in native source; `PRESERVED_UNTESTED` for camera smoothness and edge-of-map behavior on device.
+- Required manual check: move the driver along a long route and confirm the car remains centered while the heading changes, without repeated camera jumps or hiding the next stop.
