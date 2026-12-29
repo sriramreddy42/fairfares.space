@@ -49537,7 +49537,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         else:
             with db() as con:
                 accepted = con.execute(
-                    "SELECT * FROM ride_dispatch_notifications WHERE request_ride_post_id=? ORDER BY id DESC LIMIT 1",
+                    """SELECT n.*, p.vehicle_make_model AS driver_make_model,
+                              p.vehicle_color AS driver_color, p.license_plate AS driver_license_plate,
+                              p.license_state AS driver_license_state
+                       FROM ride_dispatch_notifications n
+                       JOIN ride_posts p ON p.id=n.driver_ride_post_id
+                       WHERE n.request_ride_post_id=? ORDER BY n.id DESC LIMIT 1""",
                     (int(row_value(row, "id") or 0),),
                 ).fetchone()
                 if accepted:
@@ -49550,6 +49555,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         detail["stopsBefore"] = plan["before"]
                         detail["pickingUp"] = plan["pickup"]
                     detail.update(rider_vehicle_details(accepted, str(row_value(accepted, "status") or "").upper()))
+                    add_arrival_pin(detail, int(row_value(accepted, "driver_user_id") or 0))
                     detail["reviewViewerId"] = user_id if str(row_value(accepted, "status") or "").upper() == "COMPLETED" else detail.get("reviewViewerId")
                     driver = con.execute("SELECT name, profile_photo_url FROM users WHERE id=?", (int(row_value(accepted, "driver_user_id") or 0),)).fetchone()
                     detail["ownerPhotoUrl"] = avatar_delivery_path(row_value(driver, "profile_photo_url"), int(row_value(accepted, "driver_user_id") or 0))

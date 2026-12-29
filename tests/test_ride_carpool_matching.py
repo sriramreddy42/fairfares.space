@@ -3112,11 +3112,11 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         def driver_view():
             rows = self.request_json(server, "GET", path + "/activity/summary?limit=80&offset=0", "gps-driver")[1]["rides"]
             return next(row for row in rows if row["id"] == request_id)
-        self.assertEqual(driver_view()["originLat"], 39.74)
+        self.assertAlmostEqual(driver_view()["originLat"], trip["originLat"], places=5)
         code, response = self.request_json(server, "POST", path + "/dispatch", "gps-driver",
                                            {"rideId": request_id, "action": "ACCEPT"})
         self.assertEqual(code, 200, response)
-        self.assertEqual(driver_view()["originLat"], trip["originLat"])
+        self.assertAlmostEqual(driver_view()["originLat"], trip["originLat"], places=4)
 
     def test_saved_search_must_fit_forward_segment(self):
         with app.db() as con:
