@@ -656,3 +656,45 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - No-show resolution force-replans remaining riders from the last driver location; Activity exposes `pickupEtaAt` and per-rider deadline fields.
 - Status: `PRESERVED_AND_TESTED` in current server wiring; `PRESERVED_UNTESTED` for routing-provider failure, GPS staleness, timezone conversion, and real multi-stop movement.
 - Required checks: one/two/three riders; fresh GPS, stale GPS, route-provider failure; earlier rider unresolved; no-show promotion; verify each rider’s own ETA/deadline and correct notification timing.
+
+### `3f699f6e` — late cancellation before boarding
+
+- A rider or driver may cancel after the scheduled time but before boarding; the UI explains the late-cancellation impact and the server remains authoritative. Pre-EN_ROUTE GPS cannot alter the rider no-show clock.
+- Status: `PRESERVED_AND_TESTED` in current cancellation/deadline paths; `PRESERVED_UNTESTED` for exact account-impact recording and simultaneous late cancellation/no-show requests.
+- Required check: accepted, en-route, arrived, expired, and already-boarded states; verify cancellation is allowed only before boarding and no-show timing is not moved by pre-trip GPS.
+
+### `57b1d73e` — shared-pickup ETA synchronization
+
+- Riders within 0.05 miles of one another share one physical stop and ETA; deterministic dispatch ordering uses dispatch IDs when coordinates are unavailable; Activity can show “Time pending” instead of inventing a pickup time before GPS ETA exists.
+- Status: `PRESERVED_AND_TESTED` in route/ordering source; `PRESERVED_UNTESTED` for geocoder jitter, provider failure, and visual time formatting on both platforms.
+- Required check: same building/station with slightly different coordinates, missing coordinates, multiple stops, and route-provider failure; verify no duplicate road leg and no false ETA.
+
+### `7d2ca12d` — retry arrival prompts from stored location
+
+- Arrival reminders can retry using the last stored driver location when a fresh GPS callback is unavailable, so proximity prompting is not lost solely because the foreground update paused.
+- Status: `PRESERVED_UNTESTED` pending source-level test of stored-location retry and device background behavior.
+- Required check: fresh location, stored recent location, no stored location, and stale stored location; verify one-time prompt semantics.
+
+### `89ed56d8` — reject stale GPS for arrival retries
+
+- Stored-location retry is restricted by freshness so an old driver position cannot trigger a false arrival reminder.
+- Status: `PRESERVED_UNTESTED` for actual age-boundary behavior and timezone parsing.
+- Required check: location just inside/outside freshness threshold and a driver far from pickup with stale coordinates.
+
+### `92225fcc` — direct drop-off completion action
+
+- Drop-off completion now uses the direct completion transition across Ask, Activity, and the server response instead of routing through pickup-style controls; pickup PIN/cancel controls remain scoped to pickup.
+- Status: `PRESERVED_AND_TESTED` in current handlers; `PRESERVED_UNTESTED` for multi-stop UI placement and completion push delivery.
+- Required check: pickup start, drop-off arrival, complete drop-off, next destination promotion, and final trip completion.
+
+### `04f8fae0` — readable departure time
+
+- Expanded the ride time block so provider departure times remain readable beside route details.
+- Status: `PRESERVED_UNTESTED` for narrow screens, Telugu, long labels, and dynamic font sizes.
+- Required check: iPhone narrow width, Android narrow width, flexible-time search, fixed-time search, and long address labels.
+
+### `b1417e65` — trip status, pickup ETA, and Chitthi updates
+
+- Added pickup ETA display per rider, driver listing pickup schedules, corrected UTC timestamp parsing, restricted rider no-show action to eligible states, and made Chitthi wait for device registration before decrypting messages. Also changed iOS project/build metadata.
+- Status: `PRESERVED_AND_TESTED` in current source wiring; `PRESERVED_UNTESTED` for native encrypted-chat first-open, APNs/FCM, and release-build metadata validation.
+- Required check: driver with multiple accepted riders sees each rider’s ETA/order; rider sees local-time ETA; Chitthi first open succeeds without a second tap; verify the iOS release checklist and dSYM warning separately before archive/upload.
