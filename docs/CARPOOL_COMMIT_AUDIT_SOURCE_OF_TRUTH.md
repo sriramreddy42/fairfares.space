@@ -133,3 +133,11 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current code contains the database column/index, helper functions, endpoint, client reader, and UI handling for `availableSeats`, `bookingClosed`, and `alreadyRequested`.
 - Status: `PRESERVED_AND_TESTED` for backend booking/inventory contracts; `PRESERVED_UNTESTED` for rapid double-tap retry, simultaneous seat race, and rider UI recovery after a 409 response.
 - Required manual checks: two riders requesting the last seat; repeated Book tap during loading; saved match becoming invalid after edit/cancel; same-day offer after it starts; Activity and Chitthi showing the same request state.
+
+### `3c527c15` — one departure date for search and booking
+
+- Search now uses `pickup_date` with the legacy `start_date` fallback, and carpool creation normalizes `start_date` to the selected pickup day.
+- Booking rejects a selected offer when its effective departure date differs from the requested date, with a specific correction message.
+- Regression coverage includes an offer whose legacy `start_date` is stale but whose pickup date is authoritative.
+- Status: `PRESERVED_AND_TESTED` at the API level. UI date-field display and the user-visible recovery after the 409 remain `PRESERVED_UNTESTED`.
+- Required manual check: search the same route on the old start date and pickup date; only the pickup date returns the offer, and booking the wrong date leaves the form usable.
