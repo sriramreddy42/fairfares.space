@@ -577,3 +577,27 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - The rider’s active map status becomes a confirmation action after eligibility, with a keep-waiting option and a destructive report option; the normal pre-start hint remains before eligibility.
 - Status: `PRESERVED_AND_TESTED` in current UI branch; `PRESERVED_UNTESTED` for touch target/accessibility and map overlay behavior on native devices.
 - Required check: same-day accepted ride before driver starts, at +10 minutes, report/cancel paths, and verify map disappears only after the server confirms the no-show.
+
+### `6a4d7b27` — clearer no-show confirmation copy
+
+- Rider and driver confirmation alerts now explicitly say the report was recorded and the ride moved to Past activity; the driver’s arrival modal uses the rider-no-show action instead of generic cancellation.
+- Status: `PRESERVED_AND_TESTED` in current action handlers; `PRESERVED_UNTESTED` for translated native alert rendering.
+- Required check: rider no-show and driver no-show from Ask, Activity, and the driver arrival modal, including the resulting Past entry.
+
+### `cbf0af87` — notify reporter and reported party
+
+- A no-show now sends a confirmation push to the reporter and a policy-warning push to the reported party, with one shared terminal status payload; ordinary status updates retain their prior recipient behavior.
+- Status: `PRESERVED_AND_TESTED` in server dispatch wiring; `PRESERVED_UNTESTED` for APNs/FCM delivery, duplicate suppression, and localized notification display.
+- Required check: rider reports driver and driver reports rider; verify each user receives only the correct message and both Activity views reconcile to Past.
+
+### `561bbc71` — one-time rider no-show prompt scheduler
+
+- Added a durable `rider_no_show_prompt_notified_at` field and server prompt logic after the pickup grace window; the UI keeps the action available at the same boundary and removes the normal arrival cancellation option.
+- Status: `PRESERVED_AND_TESTED` in schema/deadline source; `PRESERVED_UNTESTED` for scheduler execution, one-time idempotency, and migration on an existing database.
+- Required check: GPS absent, stale, and fresh; prompt at +10 minutes only once; verify driver-arrival reminder and rider no-show prompt do not repeat on every refresh.
+
+### `de06b613` — replace post-arrival cancellation with rider no-show
+
+- Once a driver has marked pickup arrival, the UI replaces generic cancellation with “Rider didn’t arrive” across Ask, Activity, and the arrival modal; before ten minutes it explains the waiting rule rather than permitting cancellation.
+- Status: `PRESERVED_AND_TESTED` in current UI branches; `PRESERVED_UNTESTED` for every platform/layout variant and the exact post-arrival state refresh.
+- Required check: driver ARRIVED/PICKUP in Ask and Activity, before and after +10 minutes, drop-off phase, pickup PIN modal, and verify ordinary cancellation is not offered in the arrival state.
