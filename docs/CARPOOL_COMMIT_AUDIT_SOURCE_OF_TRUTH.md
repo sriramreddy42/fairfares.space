@@ -475,3 +475,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Updated tests to use the migrated detail/summary paths and the current stop-order semantics.
 - Status: `PRESERVED_AND_TESTED` for these detail fields in API tests; `PRESERVED_UNTESTED` for UI display and action routing.
 - Required checks: multi-stop Activity displays pickup/drop-off order, completed ride shows the user’s rating, pending offers open the correct request, and rider/driver map targets match the dispatch order.
+
+### `549fa99d` — iOS share CTA goes directly to the App Store
+
+- Removed the iOS universal-link target from the share landing CTA; iOS now links directly to the configured App Store URL, while Android retains its configured app link/store behavior.
+- This prevents an iPhone share CTA from looping back to the website when the app is unavailable or the universal link is not recognized.
+- Status: `PRESERVED_AND_TESTED` in the generated target-selection code; `PRESERVED_UNTESTED` for Safari/iOS tap behavior and all share types.
+- Required manual checks: carpool, housing, rental, and Ask share links on iPhone and Android; confirm the CTA opens the correct store, while installed-app deep-link behavior remains intentional.
