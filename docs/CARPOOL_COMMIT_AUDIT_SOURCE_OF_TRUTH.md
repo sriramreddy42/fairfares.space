@@ -462,3 +462,9 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Contract tests tolerate provider coordinate precision differences while still asserting the correct route values.
 - Status: `PRESERVED_AND_TESTED` for the tested detail contract; `PRESERVED_UNTESTED` for actual PIN display and vehicle-card rendering.
 - Required checks: accepted rider sees the correct driver vehicle and pickup PIN; driver/rider coordinates remain tied to the selected route, not rounded or replaced by a different stop.
+
+### `b6488787` — limit stale filtering to pending requests
+
+- Changed Activity filtering so an inactive driver offer can be excluded only while its dispatch is still `PENDING`; accepted/en-route/arrived trips remain visible even if the underlying offer status has changed.
+- Status: `PRESERVED_AND_TESTED` by the Activity query condition; `PRESERVED_UNTESTED` for same-day accepted rider visibility through the mobile UI.
+- Required check: make an offer inactive after acceptance and confirm the rider’s accepted Activity/map remains visible, while an unaccepted pending request is removed.
