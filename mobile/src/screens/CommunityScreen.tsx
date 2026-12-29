@@ -40,6 +40,7 @@ import type { CommunityVideoFile } from "../utils/imageUpload";
 import { useResponsiveLayout } from "../utils/layout";
 import { requestUserLocationPermission } from "../utils/locationPermission";
 import { orderRiderQueue } from "../utils/rideQueue";
+import { isRideActiveForAsk } from "../utils/rideActivityVisibility";
 import { readCachedDeviceCity, resolveCurrentDeviceCity } from "../utils/deviceCity";
 import { avatarInitials } from "../utils/text";
 import { contactDiscoveryHash, contactDiscoveryVariants } from "../utils/chatCrypto";
@@ -1695,24 +1696,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   }, [actionNoticeRefreshKey, feedReadyForSecondaryReads, loading, refreshing, showActionNotice, user?.id]);
 
   const activeAskRide = useMemo(() => {
-    const isActive = (ride: RidePost) => {
-      const status = String(ride.dispatchStatus || ride.status || "").toUpperCase();
-      // An expired dispatch is history, even if a stale status field still
-      // says EN_ROUTE/ARRIVED. Never surface its map or trip controls.
-      if ((ride.isExpired && !rideNoShowEligible(ride)) || ["CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "DECLINED", "COMPLETED"].includes(status)) return false;
-      if (status === "EXPIRED" && !rideNoShowEligible(ride)) return false;
-      if (["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status)) return true;
-      if (rideNoShowEligible(ride)) return true;
-      // A future accepted booking is a scheduled trip, not an active journey.
-      // Keep it in the compact ride summary until its calendar day, then make
-      // the operational map available for the driver/rider.
-      if (status !== "ACCEPTED") return false;
-      const departure = new Date(`${ride.pickupDate || ""}T00:00:00`);
-      if (!Number.isFinite(departure.getTime())) return true;
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      return departure.getTime() <= today.getTime();
-    };
+    const isActive = (ride: RidePost) => isRideActiveForAsk(ride, new Date(), rideNoShowEligible(ride));
     const driverRides = activeRideActivity.filter((ride) => ride.activityRole === "DRIVER_NOTIFICATION" && isActive(ride))
       .sort((a, b) => (a.itineraryPickup ?? Infinity) - (b.itineraryPickup ?? Infinity));
     // The server promotes the next fixed pickup to EN_ROUTE when the rider at
