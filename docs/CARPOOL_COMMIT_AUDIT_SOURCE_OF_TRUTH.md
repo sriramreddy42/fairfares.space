@@ -420,3 +420,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - A source scan confirms no current production `getRideActivity()` caller or legacy route registration remains.
 - Status: `PRESERVED_AND_TESTED` for source-level removal and migrated API tests; `PRESERVED_UNTESTED` for stale installed clients that may still request the removed endpoint.
 - Required check: verify the current mobile build never requests the legacy path, and decide/document the intended response for an old client still using it before release.
+
+### `4038d47d` — delete unreachable legacy Activity handler
+
+- Removed the obsolete 395-line server implementation after all mobile callers had migrated to summary/detail/active-state routes.
+- This removes duplicate SQL/payload logic and prevents future fixes from being applied to a dead endpoint.
+- Status: `PRESERVED_AND_TESTED` by source scan and Activity API tests; `PRESERVED_UNTESTED` for stale-client compatibility, which must be handled as an explicit release policy.
+- Required check: compare summary/detail payload fields against every current Activity/map UI consumer so deletion did not remove a field that only a hidden path used.
