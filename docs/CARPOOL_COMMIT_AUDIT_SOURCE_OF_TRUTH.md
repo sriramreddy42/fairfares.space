@@ -362,3 +362,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Heading-up camera updates now set both the route heading and camera center to the current driver origin, keeping the moving car in view rather than rotating around a stale center.
 - Status: `PRESERVED_AND_TESTED` in native source; `PRESERVED_UNTESTED` for camera smoothness and edge-of-map behavior on device.
 - Required manual check: move the driver along a long route and confirm the car remains centered while the heading changes, without repeated camera jumps or hiding the next stop.
+
+### `997f55d8` — refresh route after app resume
+
+- Added a refresh-key boundary that invalidates the one-request-per-leg guard when the app resumes or location refreshes, forcing the active route to be fetched again.
+- This preserves low request volume while recovering route geometry after backgrounding or a stale screen.
+- Status: `PRESERVED_AND_TESTED` in current dependency wiring; `PRESERVED_UNTESTED` for actual app-resume timing and background-to-foreground map repaint.
+- Required manual check: background the app during an active ride, move the driver, resume, and confirm the map refreshes to the current route/marker without losing the prior route during transient failure.
