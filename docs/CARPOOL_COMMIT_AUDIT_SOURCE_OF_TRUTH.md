@@ -273,3 +273,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Submission explicitly warns when the label exists but coordinates are unavailable instead of silently creating a ride with an unusable map point.
 - Status: `PRESERVED_AND_TESTED` in current mobile selection/submission flow; `PRESERVED_UNTESTED` for the exact loading race between local, provider, and fallback results.
 - Required manual check: type a valid-looking but temporarily unresolved address; confirm it remains visible while loading, cannot be submitted as a coordinate-less route, and can be retried after provider resolution.
+
+### `46ce7207` / `447a9d23` — preserved workspace snapshot and rollback boundary
+
+- `46ce7207` is primarily a preserved workspace/artifact snapshot, not a single production behavior change; its relevant carpool additions are the queue/no-show utilities and audit evidence later restored in `1496d087`.
+- `447a9d23` preserves the pre-rollback mobile/server snapshot containing map padding/marker changes, Activity route wiring, and additional carpool regression coverage. It is the source snapshot used for the current restoration, not an App Store build identifier.
+- Status: `PRESERVED_AND_TESTED` for the restored queue/no-show utilities and backend tests; `PRESERVED_UNTESTED` for exact native map padding/marker rendering.
+- Required manual check: compare the restored map against the prior device screenshots for car marker, route framing, pickup/drop-off labels, and Activity details before archiving.
