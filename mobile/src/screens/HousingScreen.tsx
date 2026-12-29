@@ -1580,9 +1580,10 @@ export function HousingScreen({
               if (!cancelled && !(error instanceof Error && error.name === "AbortError")) setExtraState("error");
             });
           };
-          // Keep normal typeahead local and responsive. Remote expansion is
-          // available through the explicit "Search more places" action below;
-          // it must never block the main suggestion list while a member types.
+          // If the fast local/provider search has no usable result, expand
+          // automatically. A valid address should not require the member to
+          // discover a separate "Search more places" action.
+          if (!places.length) extraSearch.current();
         })
         .catch((error) => {
           if (!cancelled && !(error instanceof Error && error.name === "AbortError")) setRideLocalSuggestions([]);
