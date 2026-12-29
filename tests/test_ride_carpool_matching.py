@@ -111,7 +111,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertNotIn("location", result)
             self.assertEqual(result["trip"], {"etaMinutes":17, "source":"ROUTED"})
             self.assertEqual(len(route.call_args.args[0]), 3)
-            rows = self.request_json(server, "GET", "/api/mobile/rides/activity", "waiting")[1]["rides"]
+            rows = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", "waiting")[1]["rides"]
             self.assertEqual(next(r for r in rows if r["id"] == mine["public_id"])["stopsBefore"], 1)
             with app.db() as con:
                 con.execute("UPDATE ride_dispatch_notifications SET driver_location_updated_at=datetime('now','-5 minutes')")
@@ -165,8 +165,6 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         return int(con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
 
     def request_json(self, server, method, path, token="", payload=None):
-        if path == "/api/mobile/rides/activity":
-            path = "/api/mobile/rides/activity/summary?limit=80&offset=0"
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers = {"Content-Type": "application/json"}
         if token:
@@ -421,7 +419,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                 geocode.assert_not_called()
             self.assertEqual(status, 201, posted)
             self.assertEqual(posted["ride"]["destination"], destination)
-            status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
+            status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", token)
             self.assertEqual(status, 200, activity)
             saved = next(ride for ride in activity["rides"] if ride["id"] == posted["ride"]["id"])
             self.assertEqual(saved["destination"], destination)
@@ -458,7 +456,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertEqual(status, 201, posted)
             self.assertEqual((posted["ride"]["origin"], posted["ride"]["destination"]), (origin, destination))
             self.assertEqual(posted["ride"]["currencyCode"], "INR")
-            status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
+            status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", token)
             self.assertEqual(status, 200, activity)
             saved = next(ride for ride in activity["rides"] if ride["id"] == posted["ride"]["id"])
             self.assertEqual((saved["origin"], saved["destination"]), (origin, destination))
@@ -597,7 +595,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
+            status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", token)
             self.assertEqual(status, 200, activity)
             stale = [ride for ride in activity["rides"] if ride["id"] == request["public_id"] and ride.get("activityRole") == "DRIVER_NOTIFICATION"]
             self.assertEqual(stale, [])
@@ -648,7 +646,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                 row = con.execute("SELECT status FROM ride_posts WHERE id = ?", (offer["id"],)).fetchone()
             self.assertEqual(row["status"], "DELETED")
 
-            status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
+            status, activity = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", token)
             self.assertEqual(status, 200, activity)
             self.assertNotIn(offer["public_id"], [ride["id"] for ride in activity["rides"]])
             self.assertNotIn(offer["public_id"], rider_search())
@@ -1533,7 +1531,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
 
         def activity(token):
-            code, result = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
+            code, result = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", token)
             self.assertEqual(code, 200, result)
             return next(item for item in result["rides"] if item["id"] == request_public_id)
 
@@ -1870,7 +1868,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
                 con.execute("UPDATE ride_posts SET pickup_date='2020-01-01', start_date='2020-01-01'")
                 self.assertEqual(app.expire_stale_ride_dispatches(con), 0)
             for token in (driver_token, rider_token):
-                status, result = self.request_json(server, "GET", "/api/mobile/rides/activity", token)
+                status, result = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", token)
                 self.assertIn(request_public_id, [item["id"] for item in result["rides"]])
                 item = next(item for item in result["rides"] if item["id"] == request_public_id)
                 self.assertEqual(item["dispatchPhase"], "DROPOFF")
@@ -2131,7 +2129,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         change(second)
         with app.db() as con:
             con.execute("INSERT INTO sessions(token,user_id) VALUES ('legs-driver',?)", (self.driver_id,))
-        activity = self.request_json(server, "GET", "/api/mobile/rides/activity", "legs-driver")[1]
+        activity = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", "legs-driver")[1]
         stops = {r["id"]: (r.get("itineraryPickup"), r.get("itineraryDropoff")) for r in activity["rides"]}
         self.assertEqual(stops[first["public_id"]], (1, 2))
         self.assertEqual(stops[second["public_id"]], (3, 4))
@@ -2222,7 +2220,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
 
         def rider_activity():
-            rows = self.request_json(server, "GET", "/api/mobile/rides/activity", "feedback-rider")[1]["rides"]
+            rows = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", "feedback-rider")[1]["rides"]
             return next(row for row in rows if row["id"] == first["public_id"])
 
         with app.db() as con:
@@ -2232,7 +2230,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(finished["activityRole"], "MINE")
         self.assertEqual(finished["ownerUserId"], self.driver_id)
         self.assertEqual(finished["acceptedDriverRideId"], offer["public_id"])
-        driver_rows = self.request_json(server, "GET", "/api/mobile/rides/activity", "feedback-driver")[1]["rides"]
+        driver_rows = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", "feedback-driver")[1]["rides"]
         driver_copy = next(row for row in driver_rows if row["id"] == first["public_id"])
         self.assertEqual(driver_copy["reviewViewerId"], self.driver_id)
         self.assertEqual(driver_copy["activityRole"], "DRIVER_NOTIFICATION")
@@ -2552,7 +2550,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
 
         def activity():
-            code, result = self.request_json(server, "GET", "/api/mobile/rides/activity", "pickup-test")
+            code, result = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", "pickup-test")
             self.assertEqual(code, 200, result)
             return next(item for item in result["rides"] if item["id"] == rid)
 
@@ -2817,7 +2815,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             self.assertEqual(data["rideId"], offered["ride"]["id"])
             self.assertEqual(data["requestId"], requested["ride"]["id"])
             def incoming():
-                code, data = self.request_json(server, "GET", "/api/mobile/rides/activity", driver_token)
+                code, data = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", driver_token)
                 self.assertEqual(code, 200)
                 return [r["id"] for r in data["rides"] if r["activityRole"] == "DRIVER_NOTIFICATION"]
 
@@ -2880,7 +2878,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             return self.request_json(server, "POST", "/api/mobile/rides", "book-rider", body)
 
         def activity():
-            return next(item for item in self.request_json(server, "GET", "/api/mobile/rides/activity", "book-rider")[1]["rides"] if item["type"] == "CARPOOL_REQUEST")
+            return next(item for item in self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", "book-rider")[1]["rides"] if item["type"] == "CARPOOL_REQUEST")
 
         def inventory():
             path = "/api/mobile/rides?rideId=" + offer["public_id"]

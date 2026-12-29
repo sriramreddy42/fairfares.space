@@ -166,7 +166,7 @@ has unlimited capacity.
 
 Check:
 
-1. `/api/mobile/rides/activity` contains the row.
+1. The summary/detail endpoints contain the Activity row.
 2. `activityRole` is `DRIVER_NOTIFICATION`.
 3. `dispatchStatus` is `ACCEPTED`, `EN_ROUTE`, `ARRIVED`, or `IN_PROGRESS`.
 4. The listing's `matchedRideId` matches the focused listing ID.
@@ -220,7 +220,7 @@ The API remains authoritative. Refresh the affected ride detail or active-state 
 The changes can be rolled back in this order:
 
 1. Stop using summary-first loading in Housing; keep the summary endpoint deployed.
-2. Stop using single-ride detail in Messenger; restore the full Activity read.
+2. Stop using single-ride detail in Messenger; use the summary/detail Activity reads.
 3. Disable foreground push refresh; retain polling.
 4. Keep targeted local dispatch updates; they are independent and reduce load.
 5. Do not remove pagination or the new endpoints unless a compatibility issue is confirmed.
