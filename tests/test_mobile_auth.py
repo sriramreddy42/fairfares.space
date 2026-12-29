@@ -495,7 +495,7 @@ class MobileAuthTest(unittest.TestCase):
             })
             self.assertEqual(login_status, 200)
             request = urllib.request.Request(
-                f"http://127.0.0.1:{server.server_port}/api/mobile/rides/activity",
+                f"http://127.0.0.1:{server.server_port}/api/mobile/rides/activity/summary?limit=80&offset=0",
                 headers={"Authorization": f"Bearer {login['token']}"},
             )
             with urllib.request.urlopen(request, timeout=5) as response:

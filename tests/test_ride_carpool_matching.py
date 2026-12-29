@@ -165,6 +165,8 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         return int(con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
 
     def request_json(self, server, method, path, token="", payload=None):
+        if path == "/api/mobile/rides/activity":
+            path = "/api/mobile/rides/activity/summary?limit=80&offset=0"
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers = {"Content-Type": "application/json"}
         if token:
