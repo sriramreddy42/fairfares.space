@@ -302,6 +302,7 @@ _RIDE_ROUTE_PROVIDER_CACHE: OrderedDict[tuple[tuple[float, float], ...], tuple[f
 _RIDE_ROUTE_PROVIDER_CACHE_LOCK = threading.Lock()
 _RIDE_ROUTE_GEOMETRY_CACHE: OrderedDict[tuple[str, str, tuple[float, float], tuple[float, float]], tuple[float, list[dict[str, float]]]] = OrderedDict()
 _RIDE_ROUTE_GEOMETRY_CACHE_LOCK = threading.Lock()
+_RIDE_ROUTE_GEOMETRY_KEY_LOCKS: dict[tuple[str, str, tuple[float, float], tuple[float, float]], threading.Lock] = {}
 _RIDE_REVERSE_GEOCODE_CACHE: OrderedDict[tuple[int, int], tuple[float, str]] = OrderedDict()
 _RIDE_REVERSE_GEOCODE_CACHE_LOCK = threading.Lock()
 _APPLICATION_SECRET_LOCK = threading.Lock()
@@ -19636,14 +19637,32 @@ def cached_ride_route_geometry(ride_id: str, phase: str, points: list[dict[str, 
             return cached[1]
         if cached:
             _RIDE_ROUTE_GEOMETRY_CACHE.pop(key, None)
-    geometry = geoapify_route_geometry(clean_points)
-    if geometry:
+        key_lock = _RIDE_ROUTE_GEOMETRY_KEY_LOCKS.setdefault(key, threading.Lock())
+        if len(_RIDE_ROUTE_GEOMETRY_KEY_LOCKS) > RIDE_ROUTE_GEOMETRY_CACHE_MAX_ENTRIES * 2:
+            for old_key, old_lock in list(_RIDE_ROUTE_GEOMETRY_KEY_LOCKS.items()):
+                if old_key != key and not old_lock.locked() and old_key not in _RIDE_ROUTE_GEOMETRY_CACHE:
+                    _RIDE_ROUTE_GEOMETRY_KEY_LOCKS.pop(old_key, None)
+                    if len(_RIDE_ROUTE_GEOMETRY_KEY_LOCKS) <= RIDE_ROUTE_GEOMETRY_CACHE_MAX_ENTRIES:
+                        break
+    # Single-flight the provider call. Map opens, Activity refreshes, and
+    # foreground trip updates can request the same uncached route together.
+    with key_lock:
+        now = time.monotonic()
         with _RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
-            _RIDE_ROUTE_GEOMETRY_CACHE[key] = (now + RIDE_ROUTE_GEOMETRY_CACHE_SECONDS, geometry)
-            _RIDE_ROUTE_GEOMETRY_CACHE.move_to_end(key)
-            while len(_RIDE_ROUTE_GEOMETRY_CACHE) > RIDE_ROUTE_GEOMETRY_CACHE_MAX_ENTRIES:
-                _RIDE_ROUTE_GEOMETRY_CACHE.popitem(last=False)
-    return geometry
+            cached = _RIDE_ROUTE_GEOMETRY_CACHE.get(key)
+            if cached and cached[0] > now:
+                _RIDE_ROUTE_GEOMETRY_CACHE.move_to_end(key)
+                return cached[1]
+            if cached:
+                _RIDE_ROUTE_GEOMETRY_CACHE.pop(key, None)
+        geometry = geoapify_route_geometry(clean_points)
+        if geometry:
+            with _RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
+                _RIDE_ROUTE_GEOMETRY_CACHE[key] = (time.monotonic() + RIDE_ROUTE_GEOMETRY_CACHE_SECONDS, geometry)
+                _RIDE_ROUTE_GEOMETRY_CACHE.move_to_end(key)
+                while len(_RIDE_ROUTE_GEOMETRY_CACHE) > RIDE_ROUTE_GEOMETRY_CACHE_MAX_ENTRIES:
+                    _RIDE_ROUTE_GEOMETRY_CACHE.popitem(last=False)
+        return geometry
 
 
 def geoapify_route_totals(points: list[dict[str, float]]) -> tuple[float, int] | None:
