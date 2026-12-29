@@ -434,3 +434,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Cache eviction remains bounded and only completed geometry is stored.
 - Status: `PRESERVED_AND_TESTED` by current backend route-cache logic; `PRESERVED_UNTESTED` for lock contention and provider failure under concurrent load.
 - Required stress check: request the same uncached active route from many clients simultaneously; verify one provider call, all callers receive the same geometry, failures release the lock, and a later retry works.
+
+### `f93004e1` — complete Activity detail contract migration
+
+- Activity detail now starts from the shared `mobile_ride_payload` contract, then overlays dispatch-specific fields, preventing summary/detail field drift.
+- This preserves coordinates, labels, owner/profile data, vehicle data, status, phase, and map-relevant fields consistently for rider and driver views.
+- Status: `PRESERVED_AND_TESTED` by the detail contract test path; `PRESERVED_UNTESTED` for every UI field consumer and older summary rows that require detail hydration.
+- Required checks: open Activity detail as rider and driver; verify label, coordinates, driver/rider photo, vehicle, status, phase, pickup/drop-off, route, PIN/no-show fields, and action buttons all match the same source contract.
