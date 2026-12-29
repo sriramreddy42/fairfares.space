@@ -245,3 +245,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Before selection, the text field remains exactly what the member typed; after selection, the clicked suggestion label is expected in the form and downstream ride records.
 - Status: `PRESERVED_AND_TESTED` by current `HousingScreen` selection code; `PRESERVED_UNTESTED` across Activity, past rides, upcoming rides, next-stop cards, and map annotations.
 - Required manual check: click a suggestion, submit a ride, and verify the clicked label—not a later broad reverse-geocoded label—appears in search results, booking confirmation, Activity, past/upcoming rides, and map stop labels.
+
+### `8fdc14ca` — automatic provider fallback
+
+- When scoped suggestions contain no usable place, the mobile screen automatically expands the search instead of requiring a separate “search more places” tap.
+- The explicit secondary search row was removed, reducing the chance that valid provider results remain hidden behind an extra action.
+- Status: `PRESERVED_AND_TESTED` by current `HousingScreen` control flow; `PRESERVED_UNTESTED` for loading/error timing and provider latency.
+- Required manual check: enter an uncommon address and wait through the fallback; verify the list expands automatically, shows a usable suggestion, and does not display “address not found” before both scoped and fallback requests finish.
