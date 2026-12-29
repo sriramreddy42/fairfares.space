@@ -203,3 +203,11 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current code contains `personalStops`, public-stop cache tables, private-point masking, and ride-selection utilities. Existing location-search tests cover provider/catalog behavior, but not every mobile suggestion rendering path.
 - Status: `PRESERVED_AND_TESTED` for privacy/cache backend contracts; `PRESERVED_UNTESTED` for broad address suggestion UX, including house numbers and uncommon train/locality names.
 - Required manual checks: exact house address remains selectable but is not exposed publicly; selected label remains unchanged while coordinates power the map; uncommon queries such as `11554 Tyrolite Train` show provider/catalog suggestions; recent selections reappear; no result is not incorrectly shown while a provider request is pending.
+
+### `2de82cb9` — city bias without fencing valid carpool searches
+
+- Added carpool-only alias normalization for JBS/Bus Station terms.
+- Device/feed city is now an autocomplete preference, not a hard geographic filter; explicitly named cities/stops remain constrained.
+- Provider and cached suggestions are merged as fallback when a fresh search has no result, while named-stop queries are not widened incorrectly.
+- Status: `PRESERVED_AND_TESTED` for JBS alias, city-priority, and cache behavior in location-search tests; `PRESERVED_UNTESTED` for arbitrary house/train/locality queries in the mobile suggestion list.
+- Required manual checks: type `JBS`, `JBS Bus Stand`, `11554 Tyrolite Train`, a full house address, and a cross-city stop; verify suggestions appear, selected label is retained, and coordinates are stored separately.
