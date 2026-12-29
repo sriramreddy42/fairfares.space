@@ -225,3 +225,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Added Geoapify fallback for exact address resolution when the primary provider has no usable coordinates.
 - Status: `PRESERVED_AND_TESTED` for the backend resolver and carpool matching test; `PRESERVED_UNTESTED` for provider response variation and mobile suggestion display.
 - Required manual check: enter numbered apartment, unit, building, and house addresses with and without the city; verify a selectable suggestion, preserved typed label, valid coordinates, and correct map pin.
+
+### `07c33d14` — complete street-address suggestions
+
+- Complete numbered street addresses are resolved as one query once the input is sufficiently specific, rather than being treated as a broad place-name search.
+- The direct path is limited to non-city-only searches and avoids provider calls for partial typeahead text.
+- Status: `PRESERVED_AND_TESTED` at the resolver level; `PRESERVED_UNTESTED` for provider coverage and mobile debounce/loading behavior.
+- Required manual check: type a complete address slowly and quickly; confirm suggestions appear after the debounce, the UI does not prematurely say “address not found,” and the selected label/coordinates survive booking and Activity.
