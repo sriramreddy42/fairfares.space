@@ -516,3 +516,40 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Desktop requests continue to render the landing page; mobile browser requests go directly to the platform store.
 - Status: `PRESERVED_AND_TESTED` in server helper wiring; `PRESERVED_UNTESTED` for deployed route/cache behavior and installed-app universal-link claims.
 - Required checks: housing, carpool, rental, and Ask share URLs on mobile and desktop; ensure mobile always reaches the correct store while desktop still displays the share page.
+
+### `fa3ed32c` — driver active-ride journey strip
+
+- Added a driver-facing remaining pickup/drop-off strip sourced from the server’s fixed stop plan, including rider name, photo, location, order, and current-stop highlighting.
+- Status: `PRESERVED_AND_TESTED` by current journey data wiring; `PRESERVED_UNTESTED` for horizontal layout and current-stop highlighting on device.
+- Required check: driver with multiple riders sees ordered pickup/drop-off cards, correct rider images/initials, next stop, and no duplicate or stale stop after progression.
+
+### `aebc9e0d` — Activity history and same-day accepted ride visibility
+
+- Retained resolved driver requests in Past activity, separated active/scheduled/past states, added future accepted ride preview, and expanded the driver journey rail with fixed controls and contact actions.
+- Same-day accepted rides become operational active rides; future accepted rides remain scheduled until their day.
+- Status: `PRESERVED_AND_TESTED` for backend status retention and current same-day utility; `PRESERVED_UNTESTED` for complete Activity/Ask UI placement and journey rail interaction.
+- Required checks: accepted same-day rider sees map before driver starts; future ride stays scheduled; completed/cancelled/no-show rides remain in Past; driver’s multi-stop rail advances correctly; call/message buttons target the correct rider.
+
+### `aad2b2aa` — deletion cache generation and local tombstone
+
+- Added per-key Activity cache generations so an in-flight pre-delete read cannot repopulate deleted data; the owner UI also keeps a local removed-ride tombstone while deletion is pending.
+- Status: `PRESERVED_AND_TESTED` in client cache invalidation paths; `PRESERVED_UNTESTED` for an actual slow in-flight read racing a delete on device.
+- Required check: start Activity load, delete the listing before the response returns, and verify the deleted card never flashes back; failed deletion must restore the card.
+
+### `56d467e5` — persistent deletion verification
+
+- The server now verifies the owner row became `DELETED` before acknowledging success; the client rejects a non-OK response and invalidates Activity only after success. A focused persistence test was added.
+- Status: `PRESERVED_AND_TESTED` by backend test and current endpoint; `PRESERVED_UNTESTED` for the mobile error alert and retry experience.
+- Required check: delete an unbooked listing, confirm it disappears from owner Activity and rider search, and verify a confirmed ride is blocked with the correct cancellation instruction.
+
+### `ed821418` — idempotent deletion and stale-response protection
+
+- Repeated/late deletion requests now return an idempotent success for an already absent/deleted row; update/delete failures are surfaced; deletion logs include outcome and request timing; search cache is invalidated.
+- Status: `PRESERVED_AND_TESTED` for endpoint semantics and cache invalidation; `PRESERVED_UNTESTED` for duplicate taps/network timeout behavior on iOS and Android.
+- Required check: double-tap/retry deletion, timeout then retry, edit then reopen Activity, and ensure no deleted route returns through an older response.
+
+### `33e6cfad` — confirmed deletion flow and search removal
+
+- Moved deletion work into the confirmation callback, removes the card optimistically, restores it on failure, and leaves it removed after server confirmation; added a rider-search removal test.
+- Status: `PRESERVED_AND_TESTED` by current flow/test; `PRESERVED_UNTESTED` for native Alert confirmation, accessibility, and simultaneous owner/rider sessions.
+- Required check: confirm deletion, cancel the confirmation, reject deletion for an active rider, and verify another account’s search no longer returns the deleted listing after refresh.
