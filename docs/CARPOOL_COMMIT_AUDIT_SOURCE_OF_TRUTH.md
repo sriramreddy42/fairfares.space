@@ -238,3 +238,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Expanded direct-address detection to include trail, terrace, place, parkway, and highway variants in addition to common street suffixes.
 - Status: `PRESERVED_AND_TESTED` by the resolver condition; `PRESERVED_UNTESTED` for provider/mobile presentation.
 - Required manual check: test numbered addresses using `Trail`, `Terrace`, `Place`, `Parkway`, and `Highway`; verify they follow the exact-resolution path and retain label plus coordinates.
+
+### `72f031fb` — use the selected suggestion label
+
+- Changed mobile selection behavior so tapping a suggestion uses that provider/catalog label as the visible and submitted label, while retaining its coordinates for routing.
+- Before selection, the text field remains exactly what the member typed; after selection, the clicked suggestion label is expected in the form and downstream ride records.
+- Status: `PRESERVED_AND_TESTED` by current `HousingScreen` selection code; `PRESERVED_UNTESTED` across Activity, past rides, upcoming rides, next-stop cards, and map annotations.
+- Required manual check: click a suggestion, submit a ride, and verify the clicked label—not a later broad reverse-geocoded label—appears in search results, booking confirmation, Activity, past/upcoming rides, and map stop labels.
