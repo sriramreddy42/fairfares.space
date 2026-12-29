@@ -1,0 +1,214 @@
+:root {
+  --ff-brand: #071d49;
+  --ff-brand-hover: #0d2b63;
+  --ff-action: #e60023;
+  --ff-action-hover: #c9001e;
+  --ff-success: #16845b;
+  --ff-bg: #f6f7f9;
+  --ff-surface: #fff;
+  --ff-text: #102044;
+  --ff-muted: #657086;
+  --ff-border: #dfe3ea;
+  --ff-shadow: 0 8px 30px rgba(7, 29, 73, .08);
+  --ff-radius-card: 16px;
+  --ff-radius-control: 12px;
+  --ff-content: 1280px;
+}
+
+::selection { background: rgba(230, 0, 35, .16); color: var(--ff-brand); }
+.ff-hero-eyebrow { color: var(--ff-action); font-size: .72rem; font-weight: 850; letter-spacing: .13em; margin: 0 0 10px; text-transform: uppercase; }
+.ff-hero-lede { color: var(--ff-muted); font-size: 1rem; line-height: 1.55; margin: -8px 0 22px; max-width: 560px; }
+.ff-value-grid { display: grid; gap: 1px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 auto; max-width: var(--ff-content); padding: 28px 32px; }
+.ff-value-grid article { align-items: flex-start; background: var(--ff-surface); border: 1px solid var(--ff-border); display: flex; gap: 16px; min-height: 132px; padding: 27px; }
+.ff-value-grid article:first-child { border-radius: var(--ff-radius-card) 0 0 var(--ff-radius-card); }
+.ff-value-grid article:last-child { border-radius: 0 var(--ff-radius-card) var(--ff-radius-card) 0; }
+.ff-value-grid article > span { color: var(--ff-action); font-size: .7rem; font-weight: 900; letter-spacing: .1em; padding-top: 5px; }
+.ff-value-grid h2 { color: var(--ff-brand); font-size: 1.05rem; letter-spacing: -.01em; margin: 0 0 7px; }
+.ff-value-grid p { color: var(--ff-muted); font-size: .88rem; line-height: 1.5; margin: 0; }
+.fairfares-home .booking-hero { background: var(--ff-bg); min-height: 610px; padding: 22px 30px 0; }
+.fairfares-home .search-panel { align-self: stretch; border: 1px solid var(--ff-border); border-radius: 24px; box-shadow: var(--ff-shadow); padding: clamp(28px, 4vw, 48px); }
+.fairfares-home .search-panel h1 { font-size: clamp(2.25rem, 4vw, 4rem); letter-spacing: -.055em; line-height: .98; margin: 0 0 20px; max-width: 560px; text-transform: none; }
+.fairfares-home .ff-hero-lede { margin: 0 0 30px; max-width: 520px; }
+.fairfares-home .hero-poster { border-radius: 24px; box-shadow: var(--ff-shadow); min-height: 588px; overflow: hidden; }
+.housing-value-grid { padding-left: 0; padding-right: 0; }
+.carpool-value-grid { padding-left: 0; padding-right: 0; }
+
+/* Marketplace-wide alignment and surface polish. */
+.fairfares-home main h1, .fairfares-home main h2, .fairfares-home main h3,
+.accommodations-page main h1, .accommodations-page main h2, .accommodations-page main h3,
+.carpool-page main h1, .carpool-page main h2, .carpool-page main h3 { text-wrap: balance; }
+.fairfares-home main p, .accommodations-page main p, .carpool-page main p { text-wrap: pretty; }
+.housing-shell, .carpool-page main { width: min(100%, 1500px); }
+.fairfares-home .fairfares-fixed-footer,
+.accommodations-page .fairfares-fixed-footer,
+.carpool-page .fairfares-fixed-footer { display: none !important; }
+
+.housing-map-section { background: rgba(255,255,255,.86); border: 1px solid rgba(255,255,255,.8); border-radius: 22px; box-shadow: var(--ff-shadow); padding: clamp(18px, 2.4vw, 32px); }
+.housing-map-copy { align-items: end; gap: 20px; }
+.housing-map-copy h2 { font-size: clamp(1.55rem, 2.6vw, 2.25rem); letter-spacing: -.035em; margin: 3px 0 0; }
+.housing-map-layout { gap: 18px; grid-template-columns: minmax(0, 1fr) minmax(310px, .38fr); min-height: 500px; }
+.housing-map-canvas { border: 0; border-radius: 16px; box-shadow: inset 0 0 0 1px rgba(7,29,73,.1); min-height: 500px; }
+.housing-map-rail { max-height: 500px; }
+.housing-map-sort { backdrop-filter: blur(16px); background: rgba(255,255,255,.82); border-radius: 14px; box-shadow: 0 8px 24px rgba(7,29,73,.08); }
+.housing-map-results article { background: rgba(255,255,255,.88); border-radius: 14px; padding: 15px; }
+.housing-map-results article.is-selected { border-color: rgba(230,0,35,.35); box-shadow: 0 10px 28px rgba(7,29,73,.12); }
+
+.housing-post-grid { align-items: stretch; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+.housing-post-card { border: 1px solid rgba(7,29,73,.1); border-radius: 18px; box-shadow: 0 12px 32px rgba(7,29,73,.08); gap: 13px; grid-template-rows: 210px auto auto minmax(54px, auto) auto auto 48px; min-width: 0; transition: box-shadow 180ms ease, transform 180ms ease; }
+.housing-post-card:hover { box-shadow: 0 18px 42px rgba(7,29,73,.14); transform: translateY(-4px); }
+.housing-post-card .housing-post-media { height: 210px; }
+.housing-post-card .housing-post-media-empty { align-content: center; background: radial-gradient(circle at 25% 20%, rgba(255,255,255,.9), transparent 30%), linear-gradient(145deg,#edf4fb,#dce8f4); color: var(--ff-brand); display: grid; gap: 5px; justify-items: center; overflow: hidden; position: relative; }
+.housing-post-card .housing-post-media-empty::after { background: linear-gradient(135deg,transparent 50%,rgba(7,29,73,.06) 50%); bottom: -25%; content: ""; height: 70%; position: absolute; right: -10%; transform: rotate(-8deg); width: 80%; }
+.housing-post-media-empty span { align-items: center; background: rgba(255,255,255,.72); border: 1px solid rgba(255,255,255,.9); border-radius: 50%; display: flex; font-size: 1.6rem; height: 54px; justify-content: center; width: 54px; }
+.housing-post-media-empty strong { font-size: .92rem; z-index: 1; }
+.housing-post-media-empty small { color: var(--ff-muted); font-size: .72rem; font-weight: 750; text-transform: uppercase; z-index: 1; }
+.housing-post-card h3 { color: var(--ff-brand); font-size: 1.18rem; letter-spacing: -.02em; line-height: 1.2; }
+.housing-post-card p { align-self: start; font-size: .9rem; line-height: 1.5; margin-bottom: 0; margin-top: 0; }
+.housing-post-card dl { align-self: start; border-top: 1px solid var(--ff-border); gap: 12px 18px; padding-top: 14px; }
+.housing-post-card dt { color: var(--ff-muted); font-size: .66rem; letter-spacing: .06em; }
+.housing-post-card dd { color: var(--ff-text); font-size: .86rem; line-height: 1.3; }
+.housing-chips span { background: #f0f3f7; font-size: .72rem; padding: 6px 9px; }
+.housing-card-actions { display: grid; gap: 8px; grid-template-columns: 1fr 1fr; margin: 10px 0 0 !important; }
+.housing-card-actions button { border: 0; font: inherit; font-size: .86rem; font-weight: 850; min-height: 48px; }
+.housing-card-details { background: #eef2f7; color: var(--ff-brand); }
+.housing-card-details:hover { background: #dfe8f3; }
+.housing-card-action { background: var(--ff-brand); font-size: .9rem; margin: 0 !important; min-height: 48px; transition: background 160ms ease; }
+.housing-card-action:hover { background: var(--ff-action); }
+
+.fairfares-home .car-list { gap: 16px; }
+.fairfares-home .car-card, .fairfares-home .car-card + .car-card { background: rgba(255,255,255,.88); border: 1px solid rgba(7,29,73,.1); border-radius: 18px; box-shadow: 0 10px 30px rgba(7,29,73,.07); gap: clamp(20px, 3vw, 42px); grid-template-columns: minmax(220px, 300px) minmax(0,1fr) minmax(185px,220px); padding: clamp(20px, 2.5vw, 32px) !important; }
+.fairfares-home .car-card-image { filter: drop-shadow(0 18px 18px rgba(7,29,73,.17)); transition: transform 200ms ease; }
+.fairfares-home .car-card:hover .car-card-image { transform: translateY(-5px) scale(1.02); }
+.fairfares-home .car-info h3 { color: var(--ff-brand); font-size: 1.5rem; letter-spacing: -.035em; }
+.fairfares-home .specs { color: var(--ff-muted); font-size: .88rem; gap: 9px; }
+.fairfares-home .price-box { justify-items: stretch; text-align: left; }
+.fairfares-home .price-box .price-range { font-size: 2rem; letter-spacing: -.04em; }
+.fairfares-home .select-button { border-radius: 11px; min-height: 48px; width: 100%; }
+
+/* Chitthi: readable liquid-glass workspace rather than a utility drawer. */
+.fairfares-chat-drawer::before { backdrop-filter: blur(10px); background: rgba(5,15,38,.5); }
+.fairfares-chat-panel { background: rgba(248,250,253,.97); border: 1px solid rgba(255,255,255,.82); border-radius: 24px 0 0 24px; box-shadow: -30px 0 80px rgba(5,15,38,.3); height: calc(100% - 24px); margin-top: 12px; max-width: min(1040px, calc(100vw - 24px)); overflow: hidden; }
+.fairfares-chat-sidebar { backdrop-filter: blur(24px); background: rgba(255,255,255,.94); border-right: 1px solid rgba(7,29,73,.1); gap: 14px; padding: 20px; }
+.fairfares-chat-thread { background: linear-gradient(145deg,rgba(255,255,255,.98),rgba(240,245,251,.96)); }
+.chitthi-web-brand { background: linear-gradient(135deg,rgba(6,27,25,.96),rgba(11,58,50,.92)); border-radius: 16px; box-shadow: 0 12px 25px rgba(6,27,25,.18); }
+.fairfares-chat-search { background: rgba(237,242,248,.82); border: 1px solid rgba(7,29,73,.08); border-radius: 12px; }
+.fairfares-chat-tabs { flex-wrap: nowrap; overflow-x: auto; }
+.fairfares-chat-tabs button { font-size: .82rem; }
+.fairfares-chat-tabs button.is-active { background: var(--ff-brand); color: #fff; }
+.fairfares-chat-row { background: transparent; border: 1px solid transparent; border-radius: 14px; min-height: 72px; padding: 10px; }
+.fairfares-chat-row:hover, .fairfares-chat-row.is-active { background: rgba(255,255,255,.78); border-color: rgba(7,29,73,.08); box-shadow: 0 8px 22px rgba(7,29,73,.06); }
+.fairfares-chat-avatar { background: linear-gradient(145deg,#e4efff,#cbdfff); color: var(--ff-brand); }
+.fairfares-chat-messages { gap: 14px; padding: 24px; }
+.fairfares-chat-messages article { border: 0; border-radius: 4px 16px 16px 16px; box-shadow: 0 6px 18px rgba(7,29,73,.06); line-height: 1.45; padding: 12px 15px; }
+.fairfares-chat-messages article.mine { background: linear-gradient(135deg,var(--ff-brand),#153c7c); border-radius: 16px 4px 16px 16px; }
+.fairfares-chat-form { backdrop-filter: blur(18px); background: rgba(255,255,255,.7); padding: 16px 20px; }
+.fairfares-chat-form input { background: rgba(255,255,255,.88); border-radius: 12px; padding: 0 16px; }
+.fairfares-chat-form button { border-radius: 12px; min-width: 92px; }
+
+.carpool-page .carpool-hero { box-shadow: 0 24px 60px rgba(7,29,73,.18); }
+.carpool-page .carpool-finder, .carpool-page .carpool-activity { backdrop-filter: blur(18px); background: rgba(255,255,255,.9); border-radius: 22px; box-shadow: var(--ff-shadow); }
+.carpool-page .carpool-search { background: #fff; border-radius: 16px; grid-template-columns: .7fr 1.45fr 1fr .75fr .55fr auto; padding: 7px; }
+.carpool-page .carpool-search > label, .carpool-page .carpool-search-field { min-height: 60px; }
+.carpool-page .carpool-search-note { color: var(--ff-muted); font-size: .78rem; margin: 9px 4px 0; }
+.carpool-page .carpool-results { gap: 18px; }
+.carpool-page .carpool-card { background: rgba(255,255,255,.92); border-radius: 18px; box-shadow: 0 10px 28px rgba(7,29,73,.08); min-height: 250px; padding: 22px; }
+.carpool-page .carpool-card h3 { font-size: 1.15rem; letter-spacing: -.02em; line-height: 1.3; }
+.carpool-page .carpool-card-action { align-self: end; border-radius: 10px; }
+.carpool-page .carpool-post { backdrop-filter: blur(24px); background: rgba(255,255,255,.96); border: 1px solid rgba(255,255,255,.75); border-radius: 24px; }
+
+@keyframes ff-rise-in { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes ff-soft-in { from { opacity: 0; transform: scale(.985); } to { opacity: 1; transform: scale(1); } }
+.booking-hero .search-panel, .housing-hero .housing-landing-copy, .carpool-hero-copy { animation: ff-rise-in 560ms cubic-bezier(.2,.8,.2,1) both; }
+.hero-poster, .housing-landing-preview, .carpool-route-art { animation: ff-soft-in 700ms 100ms cubic-bezier(.2,.8,.2,1) both; }
+.ff-value-grid article { animation: ff-rise-in 480ms cubic-bezier(.2,.8,.2,1) both; }
+.ff-value-grid article:nth-child(2) { animation-delay: 70ms; }
+.ff-value-grid article:nth-child(3) { animation-delay: 140ms; }
+.housing-map-detail-modal.is-open .housing-map-detail-panel, .fairfares-chat-drawer.is-open .fairfares-chat-panel { animation: ff-soft-in 220ms ease-out both; }
+@media (hover:hover) {
+  .ff-value-grid article { transition: transform 180ms ease, box-shadow 180ms ease; }
+  .ff-value-grid article:hover { box-shadow: var(--ff-shadow); position: relative; transform: translateY(-3px); z-index: 2; }
+}
+
+.ff-site-header {
+  align-items: center;
+  background: var(--ff-surface);
+  border-bottom: 1px solid var(--ff-border);
+  box-shadow: 0 1px 0 rgba(7, 29, 73, .02);
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(132px, 1fr) auto minmax(220px, 1fr);
+  height: 72px;
+  min-height: 72px;
+  padding: 0 clamp(16px, 3vw, 32px);
+  position: sticky;
+  top: 0;
+  width: 100%;
+  z-index: 80;
+}
+.ff-site-brand { align-items: center; display: inline-flex; justify-self: start; }
+.ff-site-brand img { display: block; height: 42px; object-fit: contain; width: 132px; }
+.ff-site-nav { align-items: stretch; display: flex; gap: clamp(18px, 2.4vw, 34px); height: 100%; }
+.ff-site-nav a { align-items: center; color: #35405a; display: inline-flex; font-size: .94rem; font-weight: 750; position: relative; white-space: nowrap; }
+.ff-site-nav a:hover, .ff-site-nav a.active { color: var(--ff-brand); }
+.ff-site-nav a.active::after { background: var(--ff-action); border-radius: 4px 4px 0 0; bottom: 0; content: ""; height: 3px; left: 0; position: absolute; right: 0; }
+.ff-site-actions { align-items: center; display: flex; gap: 9px; justify-self: end; }
+.ff-site-actions a, .ff-site-actions button { font-weight: 750; text-decoration: none; white-space: nowrap; }
+.ff-account-action, .ff-site-actions .nav-button, .ff-site-actions .carpool-account { background: #fff; border: 1px solid var(--ff-border); border-radius: 10px; color: var(--ff-brand); min-height: 42px; padding: 0 14px; }
+.ff-site-actions a.nav-button, .ff-site-actions a.carpool-account { align-items: center; display: inline-flex; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.ff-nav-group { align-items: stretch; display: flex; position: relative; }
+.ff-nav-group > a::before { border-bottom: 1.5px solid currentColor; border-right: 1.5px solid currentColor; content: ""; height: 5px; margin-left: 8px; order: 2; transform: rotate(45deg) translateY(-2px); width: 5px; }
+.ff-nav-menu { backdrop-filter: blur(20px); background: rgba(255,255,255,.94); border: 1px solid rgba(7,29,73,.1); border-radius: 14px; box-shadow: 0 18px 45px rgba(7,29,73,.16); display: grid; gap: 3px; left: 50%; min-width: 190px; opacity: 0; padding: 8px; pointer-events: none; position: absolute; top: calc(100% - 5px); transform: translate(-50%,8px) scale(.98); transform-origin: top; transition: opacity 160ms ease,transform 160ms ease; }
+.ff-nav-menu a { border-radius: 9px; color: var(--ff-text); font-size: .84rem; min-height: 38px; padding: 0 11px; }
+.ff-nav-menu a:hover { background: #f0f4f9; color: var(--ff-action); }
+.ff-nav-group:hover .ff-nav-menu, .ff-nav-group:focus-within .ff-nav-menu { opacity: 1; pointer-events: auto; transform: translate(-50%,0) scale(1); }
+
+@media (min-width: 861px) {
+  body.fairfares-home:not(.admin-screen):not(.login-screen):not(.auth-page) { padding-top: 0 !important; }
+}
+.fairfares-home .ff-site-header { position: sticky; }
+
+@media (max-width: 960px) {
+  .ff-site-header { grid-template-columns: 1fr auto; }
+  .ff-site-nav { display: none; }
+  .ff-site-actions .menu-button { display: grid; }
+  .carpool-page .carpool-search { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .carpool-page .carpool-search > button { min-height: 56px; }
+}
+@media (max-width: 1100px) and (min-width: 961px) {
+  .ff-site-header { gap: 14px; grid-template-columns: minmax(112px,.7fr) auto minmax(110px,.7fr); }
+  .ff-site-nav { gap: 14px; }
+  .ff-site-nav a { font-size: .84rem; }
+}
+@media (max-width: 600px) {
+  .ff-site-header { gap: 10px; height: 64px; min-height: 64px; padding: 0 14px; }
+  .ff-site-brand img { height: 36px; width: 112px; }
+  .ff-site-actions { gap: 6px; }
+  .ff-site-actions .nav-button, .ff-site-actions .carpool-account, .ff-account-action { font-size: .82rem; min-height: 38px; max-width: 88px; padding: 0 10px; }
+  .ff-value-grid { gap: 10px; grid-template-columns: 1fr; padding: 16px 12px 22px; }
+  .ff-value-grid article, .ff-value-grid article:first-child, .ff-value-grid article:last-child { border-radius: 14px; min-height: 0; padding: 20px; }
+  .fairfares-home .booking-hero { min-height: 0; padding: 12px 12px 0; }
+  .fairfares-home .search-panel { border-radius: 16px; padding: 24px 18px; }
+  .fairfares-home .search-panel h1 { font-size: 2.25rem; }
+  .fairfares-home .hero-poster { display: none; }
+  .housing-map-section { border-radius: 16px; padding: 16px; }
+  .housing-map-layout { grid-template-columns: 1fr; min-height: 0; }
+  .housing-map-canvas { min-height: 340px; }
+  .housing-map-rail { max-height: none; }
+  .housing-post-grid { grid-template-columns: 1fr; }
+  .fairfares-home .car-card, .fairfares-home .car-card + .car-card { grid-template-columns: 1fr; }
+  .fairfares-chat-panel { border-radius: 0; height: 100%; margin: 0; max-width: 100vw; }
+  .fairfares-chat-sidebar { padding: 14px; }
+  .carpool-page .carpool-search { grid-template-columns: 1fr; }
+  .accommodations-page .housing-mobile-hero { background: linear-gradient(145deg,var(--ff-brand),#153f80); }
+  .accommodations-page .housing-mobile-promo { background: rgba(255,255,255,.92); border-bottom: 1px solid var(--ff-border); }
+  .accommodations-page .housing-mobile-search { backdrop-filter: blur(14px); background: rgba(255,255,255,.94); border: 1px solid rgba(255,255,255,.8); border-radius: 14px; box-shadow: 0 12px 28px rgba(7,29,73,.18); }
+  .accommodations-page .housing-mobile-trends button { backdrop-filter: blur(10px); background: rgba(255,255,255,.11); border-color: rgba(255,255,255,.6); }
+  .accommodations-page .housing-mobile-cta, .accommodations-page .housing-mobile-welcome { border-radius: 18px; box-shadow: 0 10px 28px rgba(7,29,73,.07); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; }
+  .booking-hero .search-panel, .housing-hero .housing-landing-copy, .carpool-hero-copy,
+  .hero-poster, .housing-landing-preview, .carpool-route-art, .ff-value-grid article,
+  .housing-map-detail-modal.is-open .housing-map-detail-panel, .fairfares-chat-drawer.is-open .fairfares-chat-panel { animation: none !important; }
+  .housing-post-card, .car-card-image, .ff-nav-menu { transition: none !important; }
+}

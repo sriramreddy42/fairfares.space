@@ -1,0 +1,740 @@
+/* Site-wide application rating and feedback tab. */
+body {
+  padding-bottom: max(44px, env(safe-area-inset-bottom));
+}
+
+.search-testimonial-section {
+  align-items: start;
+  background: linear-gradient(135deg, #071a3a, #102f62);
+  border-radius: 18px;
+  color: #fff;
+  display: grid;
+  gap: clamp(22px, 4vw, 54px);
+  grid-template-columns: minmax(0, 0.8fr) minmax(300px, 1.2fr);
+  margin: 32px auto;
+  max-width: 1240px;
+  padding: clamp(24px, 4vw, 48px);
+}
+
+.search-testimonial-section[hidden] { display: none !important; }
+.search-testimonial-copy h2 { font-size: clamp(1.7rem, 4vw, 2.7rem); margin: 6px 0 12px; }
+.search-testimonial-copy p { color: #dbe7fa; line-height: 1.6; }
+.search-testimonial-form { display: grid; gap: 16px; }
+.search-testimonial-form fieldset { border: 0; margin: 0; padding: 0; }
+.search-testimonial-form legend,
+.search-testimonial-form label span { display: block; font-weight: 800; margin-bottom: 8px; }
+.search-testimonial-form textarea { border: 1px solid rgba(255,255,255,.3); border-radius: 12px; min-height: 110px; padding: 14px; width: 100%; }
+.search-testimonial-stars { display: flex; gap: 7px; }
+.search-testimonial-stars button { background: transparent; border: 0; color: #8394ad; cursor: pointer; font-size: 2rem; padding: 2px; }
+.search-testimonial-stars button.is-active { color: #ffc83d; }
+.search-testimonial-submit { background: #ef3340; border: 0; border-radius: 10px; color: #fff; cursor: pointer; font-weight: 900; min-height: 48px; padding: 12px 18px; }
+.search-testimonial-status { color: #dbe7fa; font-weight: 700; margin: 0; min-height: 22px; }
+
+@media (max-width: 760px) {
+  .search-testimonial-section { border-radius: 12px; grid-template-columns: 1fr; margin: 18px 12px; padding: 22px 18px; }
+}
+
+.app-feedback-widget {
+  left: 0;
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 120;
+}
+
+.fairfares-fixed-footer {
+  align-items: center;
+  background: rgba(12, 20, 29, 0.96);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  bottom: 0;
+  box-shadow: 0 -12px 34px rgba(3, 10, 24, 0.24);
+  color: #d7dee8;
+  display: flex;
+  gap: clamp(18px, 3vw, 36px);
+  left: 0;
+  min-height: 44px;
+  padding: 7px clamp(14px, 2.6vw, 36px) calc(7px + env(safe-area-inset-bottom));
+  position: fixed;
+  right: 0;
+  z-index: 125;
+}
+
+.fairfares-fixed-footer a,
+.fairfares-fixed-footer button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 800;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 0;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.fairfares-fixed-footer a:hover,
+.fairfares-fixed-footer button:hover {
+  color: #ffffff;
+}
+
+.fairfares-fixed-footer span {
+  color: #aeb8c6;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.app-feedback-tab {
+  align-items: center;
+  backdrop-filter: blur(12px);
+  background: rgba(6, 22, 65, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  border-radius: 0 10px 10px 0;
+  box-shadow: 0 16px 34px rgba(6, 22, 65, 0.16);
+  color: #ffffff;
+  display: flex;
+  font-weight: 800;
+  justify-content: center;
+  min-height: 152px;
+  padding: 10px 7px;
+  width: 48px;
+}
+
+.app-feedback-tab span {
+  display: block;
+  line-height: 1;
+  letter-spacing: 0;
+  transform: rotate(180deg);
+  white-space: nowrap;
+  writing-mode: vertical-rl;
+}
+
+.app-feedback-panel {
+  background: #ffffff;
+  border: 1px solid #d7deea;
+  border-radius: 12px;
+  box-shadow: 0 28px 70px rgba(6, 22, 65, 0.24);
+  color: #061641;
+  display: grid;
+  gap: 16px;
+  left: 58px;
+  padding: 20px;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: min(360px, calc(100vw - 86px));
+}
+
+.app-feedback-panel[hidden] {
+  display: none;
+}
+
+.app-feedback-head {
+  align-items: start;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.app-feedback-head b,
+.app-feedback-head span {
+  display: block;
+}
+
+.app-feedback-head b {
+  color: #061641;
+  font-size: 1.35rem;
+  line-height: 1.1;
+}
+
+.app-feedback-head span {
+  color: #526071;
+  font-weight: 800;
+  margin-top: 3px;
+}
+
+.app-feedback-close {
+  background: #f4f7fb;
+  border: 1px solid #d7deea;
+  border-radius: 8px;
+  color: #061641;
+  font-weight: 800;
+  height: 34px;
+  width: 34px;
+}
+
+.app-feedback-stars {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.app-feedback-stars button {
+  background: #f8fafc;
+  border: 1px solid #d7deea;
+  border-radius: 8px;
+  color: #a6afbf;
+  font-size: 1.45rem;
+  min-height: 48px;
+  transition: transform 0.18s ease, color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.app-feedback-stars button:hover,
+.app-feedback-stars button.is-active {
+  background: #fff8e1;
+  border-color: #f1c94b;
+  color: #f0b400;
+  transform: translateY(-1px);
+}
+
+.app-feedback-panel label {
+  display: grid;
+  gap: 7px;
+}
+
+.app-feedback-panel label span {
+  color: #061641;
+  font-weight: 700;
+}
+
+.app-feedback-panel textarea {
+  border: 1px solid #d7deea;
+  border-radius: 8px;
+  color: #061641;
+  font: inherit;
+  min-height: 108px;
+  padding: 11px 12px;
+  resize: vertical;
+}
+
+.app-feedback-submit {
+  background: #ed001c;
+  border: 0;
+  border-radius: 8px;
+  color: #ffffff;
+  font-weight: 800;
+  min-height: 48px;
+  padding: 11px 14px;
+}
+
+.app-feedback-status {
+  color: #526071;
+  font-size: 0.92rem;
+  font-weight: 800;
+  margin: 0;
+  min-height: 1.2em;
+}
+
+@media (max-width: 760px) {
+  body {
+    padding-bottom: max(108px, calc(env(safe-area-inset-bottom) + 108px));
+  }
+
+  .fairfares-fixed-footer {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    min-height: 96px;
+    overflow-x: hidden;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  }
+
+  .fairfares-fixed-footer a,
+  .fairfares-fixed-footer button {
+    background: rgba(255, 255, 255, 0.06);
+    border-radius: 999px;
+    font-size: 0.78rem;
+    justify-content: center;
+    min-height: 36px;
+    padding: 8px 12px;
+    overflow-wrap: anywhere;
+    text-align: center;
+    white-space: normal;
+    width: 100%;
+  }
+
+  .app-feedback-widget {
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  .app-feedback-tab {
+    border-radius: 0 9px 9px 0;
+    min-height: 132px;
+    padding: 9px 6px;
+    width: 40px;
+  }
+
+  .app-feedback-tab span {
+    display: block;
+    transform: rotate(180deg);
+    writing-mode: vertical-rl;
+  }
+
+  .app-feedback-panel {
+    left: 50px;
+    max-height: calc(100vh - 48px);
+    overflow: auto;
+    top: 50%;
+    transform: translateY(-50%);
+    width: calc(100vw - 64px);
+  }
+}
+
+/* Site-wide FairFares ask agent. */
+.wiki-agent-widget {
+  align-items: flex-end;
+  bottom: 72px;
+  display: flex;
+  gap: 12px;
+  pointer-events: none;
+  position: fixed;
+  right: 24px;
+  top: auto;
+  transform: none;
+  z-index: 130;
+}
+
+.wiki-agent-orb,
+.wiki-agent-panel,
+.wiki-agent-backdrop {
+  pointer-events: auto;
+}
+
+.wiki-agent-backdrop {
+  background: rgba(0, 0, 0, 0.48);
+  border: 0;
+  cursor: pointer;
+  inset: 0;
+  position: fixed;
+  z-index: 128;
+}
+
+.wiki-agent-backdrop[hidden],
+.wiki-agent-panel[hidden],
+.wiki-agent-prompt {
+  display: none;
+}
+
+.wiki-agent-orb {
+  background:
+    radial-gradient(circle at 34% 30%, rgba(113, 235, 255, 0.95), transparent 30%),
+    linear-gradient(145deg, #061641, #061028 68%, #ed001c);
+  border: 0;
+  border-radius: 50%;
+  box-shadow: 0 18px 48px rgba(6, 18, 45, 0.36), 0 0 0 5px rgba(255, 255, 255, 0.92);
+  color: #ffffff;
+  cursor: pointer;
+  display: grid;
+  height: 74px;
+  place-items: center;
+  position: relative;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  width: 74px;
+  z-index: 131;
+}
+
+.wiki-agent-orb:hover {
+  box-shadow: 0 24px 56px rgba(6, 18, 45, 0.42), 0 0 0 5px rgba(255, 255, 255, 0.92);
+  transform: translateY(-3px) scale(1.03);
+}
+
+.wiki-agent-orb b {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 50%;
+  display: grid;
+  font-size: 1rem;
+  height: 42px;
+  letter-spacing: 0;
+  place-items: center;
+  width: 42px;
+}
+
+.wiki-agent-panel {
+  background: #ffffff;
+  border: 1px solid #d8e1ee;
+  border-radius: 18px;
+  box-shadow: 0 24px 70px rgba(7, 24, 69, 0.28);
+  color: #071845;
+  bottom: auto;
+  display: grid;
+  gap: 14px 18px;
+  grid-template-columns: minmax(270px, 0.85fr) minmax(330px, 1.15fr);
+  grid-template-areas:
+    "head head"
+    "chips answer"
+    "field answer"
+    "submit results"
+    "actions results";
+  left: 50%;
+  max-height: min(760px, calc(100vh - 56px));
+  overflow: auto;
+  padding: 26px;
+  position: fixed;
+  right: auto;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(940px, calc(100vw - 48px));
+  z-index: 132;
+}
+
+.admin-screen .wiki-agent-widget {
+  bottom: 24px;
+  right: 86px;
+  z-index: 2147483100;
+}
+
+.admin-screen .wiki-agent-panel {
+  left: 50%;
+  right: auto;
+  z-index: 2147483102;
+}
+
+.wiki-agent-head {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  grid-area: head;
+  margin-bottom: 0;
+}
+
+.wiki-agent-head b {
+  display: block;
+  font-size: 1.2rem;
+}
+
+.wiki-agent-head span,
+.wiki-agent-panel label span {
+  color: #566176;
+  display: block;
+  font-size: 0.84rem;
+  font-weight: 800;
+  line-height: 1.35;
+}
+
+.wiki-agent-close {
+  background: #f7f9fc;
+  border: 1px solid #d8e1ee;
+  border-radius: 50%;
+  color: #071845;
+  font-weight: 900;
+  height: 36px;
+  width: 36px;
+}
+
+.wiki-agent-chips,
+.wiki-agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wiki-agent-chips {
+  align-content: start;
+  grid-area: chips;
+  margin-bottom: 0;
+}
+
+.wiki-agent-chips button {
+  background: #f7f9fc;
+  border: 1px solid #d8e1ee;
+  border-radius: 999px;
+  color: #071845;
+  cursor: pointer;
+  font-weight: 900;
+  padding: 8px 10px;
+}
+
+.wiki-agent-panel label {
+  display: grid;
+  gap: 7px;
+  grid-area: field;
+}
+
+.wiki-agent-panel input {
+  border: 1px solid #d8e1ee;
+  border-radius: 12px;
+  font: inherit;
+  font-weight: 800;
+  padding: 12px 13px;
+  width: 100%;
+}
+
+.wiki-agent-submit {
+  background: #ed001c;
+  border: 0;
+  border-radius: 12px;
+  color: #ffffff;
+  cursor: pointer;
+  font-weight: 950;
+  grid-area: submit;
+  margin-top: 12px;
+  padding: 12px;
+  width: 100%;
+}
+
+.wiki-agent-submit:disabled {
+  cursor: progress;
+  opacity: 0.65;
+}
+
+.wiki-agent-answer {
+  background: #f7f9fc;
+  border-radius: 12px;
+  color: #4e596c;
+  font-weight: 800;
+  grid-area: answer;
+  line-height: 1.45;
+  margin-top: 12px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 12px;
+}
+
+.wiki-agent-results {
+  display: grid;
+  gap: 10px;
+  grid-area: results;
+}
+
+.wiki-agent-result-card {
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid #d8e1ee;
+  border-radius: 14px;
+  color: #071845;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  min-height: 86px;
+  padding: 9px;
+  text-decoration: none;
+}
+
+.wiki-agent-result-card img {
+  aspect-ratio: 4 / 3;
+  border-radius: 10px;
+  height: 68px;
+  object-fit: cover;
+  width: 96px;
+}
+
+.wiki-agent-result-card span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wiki-agent-result-card em {
+  color: #0a8f3d;
+  font-size: 0.72rem;
+  font-style: normal;
+  font-weight: 950;
+  text-transform: uppercase;
+}
+
+.wiki-agent-result-card b,
+.wiki-agent-result-card small {
+  overflow-wrap: anywhere;
+}
+
+.wiki-agent-result-card small {
+  color: #566176;
+  font-weight: 800;
+}
+
+.wiki-agent-result-card strong {
+  background: #07143f;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 0.78rem;
+  padding: 8px 12px;
+}
+
+.wiki-agent-actions {
+  grid-area: actions;
+  margin-top: 12px;
+}
+
+.wiki-agent-actions a {
+  align-items: flex-start;
+  background: #07143f;
+  border: 1px solid #07143f;
+  border-radius: 999px;
+  color: #ffffff;
+  display: inline-flex;
+  flex-direction: column;
+  font-weight: 950;
+  gap: 2px;
+  min-height: 40px;
+  padding: 8px 13px;
+  text-decoration: none;
+}
+
+.wiki-agent-actions a b {
+  line-height: 1.05;
+}
+
+.wiki-agent-actions a small {
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.wiki-agent-actions a[data-agent-risk="confirm"] {
+  background: #fff7e6;
+  border-color: #f3c46b;
+  color: #07143f;
+}
+
+.wiki-agent-actions a[data-agent-risk="confirm"] small {
+  color: #6d5726;
+}
+
+.wiki-agent-actions a[data-agent-risk="admin"] {
+  background: #07143f;
+  border-color: #ed001c;
+  color: #ffffff;
+}
+
+.wiki-agent-actions a[data-agent-action="cancel"] {
+  background: #ffffff;
+  border-color: #ed001c;
+  color: #ed001c;
+}
+
+.wiki-agent-actions a[data-agent-action="cancel"] small {
+  color: #9b0012;
+}
+
+@media (max-width: 900px) {
+  .wiki-agent-widget {
+    right: 14px;
+    z-index: 140;
+  }
+
+  .wiki-agent-panel {
+    border-radius: 16px;
+    gap: 12px;
+    grid-template-columns: 1fr;
+    grid-template-areas:
+      "head"
+      "chips"
+      "field"
+      "submit"
+      "answer"
+      "results"
+      "actions";
+    left: 50%;
+    padding: 16px;
+    right: auto;
+    width: calc(100vw - 24px);
+    z-index: 142;
+  }
+}
+
+@media (max-width: 760px) {
+  .wiki-agent-widget {
+    bottom: 84px !important;
+    right: 14px;
+    top: auto;
+    transform: none;
+  }
+
+  .wiki-agent-orb {
+    border-radius: 16px;
+    height: 48px;
+    width: 64px;
+  }
+
+  .wiki-agent-orb:hover {
+    transform: none;
+  }
+
+  .wiki-agent-orb b {
+    background: transparent;
+    border-radius: 0;
+    font-size: 0.86rem;
+    height: auto;
+    width: auto;
+  }
+
+  .wiki-agent-panel {
+    bottom: auto;
+    left: 50%;
+    max-height: calc(100vh - 40px);
+    right: auto;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: auto;
+  }
+
+  .admin-screen .wiki-agent-widget {
+    right: 68px;
+  }
+
+  .admin-screen .wiki-agent-panel {
+    left: 50%;
+    right: auto;
+  }
+
+  .wiki-agent-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .wiki-agent-answer {
+    max-height: 120px;
+  }
+
+  .wiki-agent-chips,
+  .wiki-agent-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .wiki-agent-chips button,
+  .wiki-agent-actions a {
+    border-radius: 8px;
+    justify-content: center;
+    min-height: 42px;
+    padding: 8px;
+    text-align: center;
+  }
+}
+
+@media (max-width: 420px) {
+  .wiki-agent-panel {
+    max-height: calc(100vh - 140px);
+  }
+
+  .wiki-agent-answer {
+    max-height: 96px;
+  }
+
+  .wiki-agent-chips,
+  .wiki-agent-actions {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .wiki-agent-result-card {
+    grid-template-columns: 76px minmax(0, 1fr);
+  }
+
+  .wiki-agent-result-card img {
+    height: 58px;
+    width: 76px;
+  }
+
+  .wiki-agent-result-card strong {
+    grid-column: 1 / -1;
+    text-align: center;
+  }
+}

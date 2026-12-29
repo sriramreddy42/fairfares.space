@@ -1,0 +1,13 @@
+Input,Top city suggestion,Exact match with coordinates,Network calls,Milliseconds
+vishakapatam,"Visakhapatnam, Andhra Pradesh, IN",False,0,25
+Visakhapatnam,"Visakhapatnam, Andhra Pradesh, IN",True,0,10
+Vishakapatnam,"Visakhapatnam, Andhra Pradesh, IN",True,0,11
+Vizag,"Visakhapatnam, Andhra Pradesh, IN",True,0,12
+విశాఖపట్నం,"Visakhapatnam, Andhra Pradesh, India",True,0,6
+Visakapatam,"Visakhapatnam, Andhra Pradesh, IN",False,0,22
+Visakhaptnam,"Visakhapatnam, Andhra Pradesh, IN",False,0,22
+Visakhapatnum,"Visakhapatnam, Andhra Pradesh, IN",False,0,21
+Visakhapatnma,"Visakhapatnam, Andhra Pradesh, IN",False,0,21
+Vishak,"Visakhapatnam, Andhra Pradesh, IN",False,0,23
+Visakha,"Visakhapatnam, Andhra Pradesh, IN",True,0,10
+విశాఖ,"Visakhapatnam, Andhra Pradesh, IN",False,0,18

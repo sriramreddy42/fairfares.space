@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuites>
+  <testsuite name="Test Suite" device="iPhone 17 Pro - iOS 26.5 - 945709F3-0512-4672-82F6-716D31C80EA0" tests="1" failures="1" time="21.843" timestamp="2026-11-07T16:26:06">
+    <testcase id="visual-map" name="visual-map" classname="visual-map" file="/private/tmp/visual-map.yaml" time="21.746" timestamp="2026-11-07T16:26:06" status="ERROR">
+      <failure>Element not found: Text matching regex: Open friends map|Find friends from my contacts and open the people map</failure>
+    </testcase>
+  </testsuite>
+</testsuites>

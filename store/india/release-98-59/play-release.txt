@@ -1,0 +1,9 @@
+<en-US>
+Search for homes by city, neighbourhood or landmark in a simpler form. Check pickup and drop-off updates, share your live trip with family and leave a rating and comment after your ride.
+</en-US>
+<hi-IN>
+अब शहर, कॉलोनी या पास के लैंडमार्क से घर ढूँढना आसान है। पिकअप और ड्रॉप की जानकारी देखें, परिवार के साथ लाइव ट्रिप शेयर करें और राइड के बाद रेटिंग और अपनी राय दें।
+</hi-IN>
+<te-IN>
+ఇప్పుడు నగరం, కాలనీ లేదా దగ్గర్లోని ల్యాండ్‌మార్క్‌తో ఇళ్లు వెతకడం సులభం. పికప్, డ్రాప్ వివరాలు చూడండి. మీ కుటుంబానికి లైవ్ ట్రిప్ లింక్ పంపండి. రైడ్ తర్వాత రేటింగ్ ఇచ్చి మీ అభిప్రాయం రాయండి.
+</te-IN>

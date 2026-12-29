@@ -1,0 +1,12 @@
+2026-12-25 18:49:37.705 xcodebuild[69044:723323] [MT] IDEDistribution: -[IDEDistributionLogging _createLoggingBundleAtPath:]: Created bundle at path "/var/folders/08/bnm32rtj19jfwz842m_70gch0000gn/T/FairFares_2026-12-25_18-49-37.704.xcdistributionlogs".
+2026-12-25 18:50:11.141 xcodebuild[69044:723323] Starting upload
+error: exportArchive The provided entity includes an attribute with a value that has already been used. The bundle version must be higher than the previously uploaded version: ‘102’. (ID: 6371b8e6-3ae3-4481-b3c3-cdc4457d4b4a).
+
+warning: exportArchive Upload Symbols Failed. The archive did not include a dSYM for the React.framework with the UUIDs [76FBCEE9-3517-30B3-9DC6-62C4E914E908]. Ensure that the archive's dSYM folder includes a DWARF file for React.framework with the expected UUIDs.
+
+warning: exportArchive Upload Symbols Failed. The archive did not include a dSYM for the ReactNativeDependencies.framework with the UUIDs [B35F1182-B82E-3372-8A74-A4FE502C0906]. Ensure that the archive's dSYM folder includes a DWARF file for ReactNativeDependencies.framework with the expected UUIDs.
+
+warning: exportArchive Upload Symbols Failed. The archive did not include a dSYM for the hermes.framework with the UUIDs [80D5528F-2C78-3B90-B90F-747E89A9F880]. Ensure that the archive's dSYM folder includes a DWARF file for hermes.framework with the expected UUIDs.
+
+** EXPORT FAILED **
+
