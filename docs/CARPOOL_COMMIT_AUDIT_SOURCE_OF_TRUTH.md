@@ -369,3 +369,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This preserves low request volume while recovering route geometry after backgrounding or a stale screen.
 - Status: `PRESERVED_AND_TESTED` in current dependency wiring; `PRESERVED_UNTESTED` for actual app-resume timing and background-to-foreground map repaint.
 - Required manual check: background the app during an active ride, move the driver, resume, and confirm the map refreshes to the current route/marker without losing the prior route during transient failure.
+
+### `290a3ba6` — restore active ride from a short-lived local snapshot
+
+- Stores the latest active ride activity per user and paints it immediately on cold start while the authoritative network read runs.
+- Snapshots expire after 30 minutes, are filtered through current-ride rules, and are replaced by the network response; corrupt snapshots are ignored.
+- Status: `PRESERVED_AND_TESTED` in current source flow; `PRESERVED_UNTESTED` for cold-start race behavior and stale snapshot replacement on device.
+- Required manual check: cold-start with network delayed; map/activity should appear from the recent snapshot, then update from server without resurrecting a cancelled/completed ride.
