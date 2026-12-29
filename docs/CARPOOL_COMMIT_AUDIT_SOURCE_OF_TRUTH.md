@@ -296,3 +296,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Ride labels preserve exactly what the member entered or selected; geocoding remains for coordinates/routing only.
 - Status: `PRESERVED_AND_TESTED` for route authorization/cache tests and route utility checks; `PRESERVED_UNTESTED` for actual road-polyline rendering and refresh during GPS movement.
 - Required manual checks: route appears immediately after acceptance; road polyline replaces straight-line fallback; next-stop transition changes target; outsider/other-rider destination is never shown; identical route cache does not cross rides.
+
+### `a95253d3` — retain road geometry through transient failures
+
+- Added route identity tracking so geometry is cleared only when the active ride/phase/target actually changes.
+- Provider, network, or temporary GPS failures retain the last successful road polyline instead of visibly falling back to a misleading straight line.
+- Status: `PRESERVED_AND_TESTED` by current route-fetch control flow; `PRESERVED_UNTESTED` for visual continuity during real network loss.
+- Required manual check: load a road route, interrupt network briefly, move through a transient GPS failure, and confirm the last road geometry remains until the operational stop changes.
