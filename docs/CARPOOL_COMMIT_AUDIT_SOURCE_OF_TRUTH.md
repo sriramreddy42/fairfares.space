@@ -867,3 +867,63 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current behavior: Activity opens quickly with summary data; a ride’s detail endpoint must be fetched when that ride is opened before relying on PIN/itinerary/rating fields.
 - Status: `CHANGED` and intentionally superseded; `PRESERVED_AND_TESTED` for the current summary-first code path, `PRESERVED_UNTESTED` for every detail-opening trigger and partially failed detail reads.
 - Required check: Activity first load with 20/50 rides, open current/accepted/past/no-show ride, PIN/route/rating/actions, rapid open/switch, detail timeout, and verify no full legacy endpoint is called.
+
+### `1c5da2d7` / `7dbf9395` — Activity cache-path latency
+
+- Activity cache reads were shortened and dispatch reconciliation was kept out of the interactive read path; Xcode project metadata changed in the same optimization commit.
+- Status: `PRESERVED_AND_TESTED` in current server path; `PRESERVED_UNTESTED` for cache invalidation after every dispatch mutation and release-project consistency.
+- Required check: cold/hot Activity, accepted/no-show/cancel mutation then reopen, worker delayed, and verify no stale card or stale build setting.
+
+### `560eb130` — feed cache lifetime tuning
+
+- Mobile feed cache lifetimes were adjusted to reduce repeated reads while retaining freshness boundaries.
+- Status: `PRESERVED_UNTESTED` for exact TTLs, write invalidation, guest/private separation, and stale post visibility.
+- Required check: feed cold/hot reads, post create/edit/delete, city change, account switch, and TTL expiry.
+
+### `49268fde` — split Activity architecture and push refresh
+
+- Introduced the summary/detail/active-state Activity architecture, targeted dispatch updates, push-driven refresh, release checklist, and documented the migration boundary.
+- Status: `PRESERVED_AND_TESTED` in current endpoint/caller wiring; `PRESERVED_UNTESTED` for push delivery and native UI detail hydration.
+- Required check: summary first load, detail-on-open, active-state refresh, push update, polling fallback, offline recovery, and all Activity action buttons.
+
+### `2c8420b3` / `a2fd00de` — ride search performance and city scope
+
+- Ride search/provider work was reduced and expanded-place search remains scoped to the pickup city while exact resolution can still resolve a specific typed address.
+- Status: `PRESERVED_UNTESTED` for provider fallback, city ambiguity, international routes, and stale cache results.
+- Required check: Colorado Springs, `11554 Tyrolite Train`, house/apartment/airport address, different-country origin/destination, and “more places.”
+
+### `7b3144f3` — booking does not wait on route rendering
+
+- Selected ride booking no longer blocks the booking mutation on route geometry/provider work; route rendering can complete independently.
+- Status: `PRESERVED_UNTESTED` for booking confirmation under route-provider timeout and immediate Activity visibility.
+- Required check: send request with cold route cache, provider timeout, duplicate tap, accepted response, and rider/driver Activity update.
+
+### `c2066909` / `81562938` / `fe173d4d` — single-flight route geometry
+
+- Route geometry cache now serializes identical in-flight provider calls; tests cover concurrent single-flight behavior and warm-cache latency.
+- Status: `PRESERVED_AND_TESTED` by focused backend tests; `PRESERVED_UNTESTED` for native map rendering and cancellation while a provider call is pending.
+- Required check: simultaneous Ask/Activity maps, cache miss/hit, different ride keys, provider failure, and retry.
+
+### `56828620` / `b8350fe9` / `60a06b33` — route-following car rotation
+
+- Native car markers rotate with route heading, using the nearest route segment rather than only origin/destination; heading-up mode is preserved.
+- Status: `PRESERVED_AND_TESTED` in map source/tests; `PRESERVED_UNTESTED` for actual native marker animation, GPS jitter, and route reversal.
+- Required check: straight route, turns, stale GPS, route update, driver/rider map, iOS and Android marker rotation.
+
+### `25fe8489` — map overlay-safe framing
+
+- Active route framing keeps endpoints clear of status/overlay UI while retaining tight route bounds.
+- Status: `PRESERVED_UNTESTED` for small devices, safe-area insets, long routes, and map overlay expansion.
+- Required check: iPhone small/large, Android small/large, pickup modal open, long route, and driver itinerary overlay.
+
+### `042a0ea3` — preserve current-location route label
+
+- Current-location origin text remains the route label while its coordinates remain the map/routing source.
+- Status: `PRESERVED_UNTESTED` across search, Activity, Past, next-stop, and share payloads.
+- Required check: current location selected, accepted ride, Past ride, driver next stop, map marker, and external navigation.
+
+### `f93004e1` / `4effebf9` / `73f494a0` / `7b6c7500` / `b6488787` / `cf48e0e7` — Activity detail contract completion
+
+- Completed detail response fields for live cards, migrated dispatch fields, updated contract tests, and restricted stale filtering to pending requests so accepted/current rides remain visible.
+- Status: `PRESERVED_AND_TESTED` by current backend/tests; `PRESERVED_UNTESTED` for mobile consumers opening every detail state.
+- Required check: pending, accepted same-day, future accepted, en-route, arrived, in-progress, completed, cancelled, no-show, and selected-label preservation.
