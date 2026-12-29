@@ -1559,7 +1559,10 @@ export function HousingScreen({
           // Geoapify is preferred by the backend, but a valid fallback result
           // from another configured provider is still a usable address.
           const places = suggestions.filter(place => hasRideCoordinates(place.lat, place.lng));
-          setRideLocalSuggestions(places);
+          // Keep a typed-address fallback visible while the app tries the
+          // broader provider. It is informational until it has coordinates;
+          // route matching still uses only `places` with real coordinates.
+          setRideLocalSuggestions(suggestions.filter(place => hasRideCoordinates(place.lat, place.lng) || place.source === "entered-address"));
           if (!recent && popularStop && hasRideCoordinates(popularStop.lat, popularStop.lng) && !places.some(p => p.lat === popularStop.lat && p.lng === popularStop.lng)) {
             setExtraPlace(popularStop);
           }
@@ -1999,7 +2002,10 @@ export function HousingScreen({
     const typedValue = rideForm[selectedField].trim();
     if (selectedField === "origin") cancelPickupDetection();
     const hasCoordinates = hasRideCoordinates(place.lat, place.lng);
-    if (!hasCoordinates) return;
+    if (!hasCoordinates) {
+      Alert.alert("Address needs verification", "We found the address text, but could not resolve its map coordinates yet. Edit it or try again.");
+      return;
+    }
     if (place.source === "previous-selection" && !rideSelections.find(selectedField, rideForm[selectedField], selectionContext)) {
       setExtraPlace(null);
       return;
