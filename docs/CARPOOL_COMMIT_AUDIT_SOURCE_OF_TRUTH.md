@@ -502,3 +502,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This protects iOS Safari when scripts are delayed, blocked, or cached.
 - Status: `PRESERVED_AND_TESTED` in generated HTML logic; `PRESERVED_UNTESTED` in deployed browser behavior.
 - Required check: disable JavaScript and open each share landing; the CTA must still target the App Store on iPhone, with Android behavior verified separately.
+
+### `46ab2ef7` — mobile carpool shares redirect directly to stores
+
+- Mobile carpool share requests reaching the web handler redirect immediately to the iOS App Store or Google Play based on user agent, with no second website page.
+- Installed apps should claim the associated link before the web handler; browser fallback is store-first.
+- Status: `PRESERVED_AND_TESTED` in server redirect logic; `PRESERVED_UNTESTED` for installed-app association and browser redirect behavior.
+- Required checks: cold iPhone/Android browser, installed app, app-uninstalled state, desktop browser, and housing/rental share URLs to confirm only carpool mobile shares use this redirect.
