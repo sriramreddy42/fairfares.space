@@ -413,3 +413,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Automatic driver matching may still use the provider route path when no offer was explicitly selected.
 - Status: `PRESERVED_AND_TESTED` by current backend booking path; `PRESERVED_UNTESTED` for real provider latency and rapid booking UI feedback.
 - Required manual check: select a visible offer and book it while routing provider latency is high; booking should complete without waiting on unrelated external calls, while route safety validation remains enforced.
+
+### `acecf3db` — remove the legacy full Activity server route
+
+- Removed the `/api/mobile/rides/activity` legacy handler registration; current production routes are summary, detail, and active-state endpoints.
+- A source scan confirms no current production `getRideActivity()` caller or legacy route registration remains.
+- Status: `PRESERVED_AND_TESTED` for source-level removal and migrated API tests; `PRESERVED_UNTESTED` for stale installed clients that may still request the removed endpoint.
+- Required check: verify the current mobile build never requests the legacy path, and decide/document the intended response for an old client still using it before release.
