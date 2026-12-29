@@ -441,3 +441,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This preserves coordinates, labels, owner/profile data, vehicle data, status, phase, and map-relevant fields consistently for rider and driver views.
 - Status: `PRESERVED_AND_TESTED` by the detail contract test path; `PRESERVED_UNTESTED` for every UI field consumer and older summary rows that require detail hydration.
 - Required checks: open Activity detail as rider and driver; verify label, coordinates, driver/rider photo, vehicle, status, phase, pickup/drop-off, route, PIN/no-show fields, and action buttons all match the same source contract.
+
+### `4effebf9` — complete live Activity-card detail fields
+
+- Driver detail receives matched route coordinates; rider detail receives driver photo/name, no-show deadline, stop progress, and review identity when applicable.
+- Inactive matched driver offers are excluded from incoming driver Activity rows unless they are an explicit active booking.
+- Status: `PRESERVED_AND_TESTED` for the detail payload contract; `PRESERVED_UNTESTED` for rider/driver card rendering and no-show action visibility.
+- Required checks: rider sees driver photo and correct route; driver sees rider request and matched route; no-show controls appear only after the deadline; completed rides expose the correct review target.
