@@ -631,3 +631,28 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - The dispatch action response carries the submitted no-show reason so the immediately updated card has the same outcome label as a subsequent Activity read.
 - Status: `PRESERVED_AND_TESTED` in response construction; `PRESERVED_UNTESTED` for simultaneous riders and stale client merges.
 - Required check: one rider no-show in a multi-rider trip must not change another rider’s status or label.
+
+### `f577f1e2` — refresh the next pickup after no-show
+
+- After a driver no-show action, Ask force-refreshes Activity so the server-promoted next accepted stop appears immediately; the same refresh pattern is retained for PIN-based start transitions.
+- Status: `PRESERVED_AND_TESTED` in the current action path; `PRESERVED_UNTESTED` for refresh failure and multi-stop UI focus/scroll behavior.
+- Required check: two accepted riders, first rider no-show, next pickup immediately visible with correct map, rider identity, route, and contact actions.
+
+### `3c2488a8` — promote the next stop after any resolved pickup
+
+- Replanning now promotes the next stop after CANCELLED or NO_SHOW from ACCEPTED, EN_ROUTE, or ARRIVED, and a focused backend test confirms one rider’s no-show does not alter another rider’s dispatch.
+- Status: `PRESERVED_AND_TESTED` by `test_rider_no_show_promotes_next_pickup_without_touching_other_riders`; `PRESERVED_UNTESTED` for native driver journey rendering after promotion.
+- Required check: resolve first stop from each allowed state and verify only the next stop becomes EN_ROUTE/PICKUP, with no duplicate push or stale map.
+
+### `6a14dc6a` — reconcile time-sensitive no-shows when Activity opens
+
+- Activity runs no-show prompt reconciliation and stale-dispatch expiry before serving its short cache, preventing an accepted/arrived card from remaining indefinitely in the wrong state.
+- Status: `PRESERVED_AND_TESTED` in endpoint ordering; `PRESERVED_UNTESTED` for slow reconciliation and cache-hit behavior under concurrent opens.
+- Required check: open Activity after the deadline with worker idle, verify reconciliation occurs before the returned card; accepted trips remain visible and are not treated as listing expiry.
+
+### `e9f3fe77` — per-rider route ETA no-show windows
+
+- Added persisted per-dispatch pickup ETA fields, route-based ETA refresh from the driver’s latest GPS, five-minute GPS freshness, safe scheduled-time fallback, and protection for later stops while an earlier pickup remains unresolved.
+- No-show resolution force-replans remaining riders from the last driver location; Activity exposes `pickupEtaAt` and per-rider deadline fields.
+- Status: `PRESERVED_AND_TESTED` in current server wiring; `PRESERVED_UNTESTED` for routing-provider failure, GPS staleness, timezone conversion, and real multi-stop movement.
+- Required checks: one/two/three riders; fresh GPS, stale GPS, route-provider failure; earlier rider unresolved; no-show promotion; verify each rider’s own ETA/deadline and correct notification timing.
