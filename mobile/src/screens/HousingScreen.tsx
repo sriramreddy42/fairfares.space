@@ -18,6 +18,7 @@ import { appAssets } from "../assets";
 import { HousingCard } from "../components/HousingCard";
 import { DateTimeField } from "../components/DateTimeField";
 import { EmbeddedRideMap, RideMapPoint } from "../components/RideMap";
+import { nextRideQueueChoice } from "../utils/rideQueue";
 import { SectionHeader } from "../components/SectionHeader";
 import { UserAvatar } from "../components/UserAvatar";
 import { MemberRatingsSheet } from "../components/MemberRatingsSheet";
@@ -1874,6 +1875,16 @@ export function HousingScreen({
       subscription.remove();
     };
   }, [inventoryKey, rideForm.originLat, rideForm.originLng, rideForm.destinationLat, rideForm.destinationLng]);
+
+  // Treat same-day offers as an ordered driver queue. If the selected offer
+  // disappears because it was completed, cancelled, or became unavailable,
+  // move the map to the next available offer instead of leaving the driver on
+  // a stale route. Availability refreshes above provide the transition signal.
+  useEffect(() => {
+    if (!ridePlannerOpen || ridePlannerStage !== "choices" || !selectedRideChoice.startsWith("offer:")) return;
+    const nextChoice = nextRideQueueChoice(rideRows, selectedRideChoice);
+    if (nextChoice !== selectedRideChoice) setSelectedRideChoice(nextChoice);
+  }, [ridePlannerOpen, ridePlannerStage, rideRows, selectedRideChoice]);
 
   useEffect(() => {
     rideActivityRead.current += 1;

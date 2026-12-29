@@ -1,10 +1,11 @@
 import type { RidePost } from "../types";
 
 export function canCallRide(ride: RidePost) {
+  const status = String(ride.dispatchStatus || ride.status || "").toUpperCase();
   return (ride.activityRole === "DRIVER_NOTIFICATION" ||
     (ride.activityRole === "MINE" && ride.role === "RIDER")) &&
     !ride.isExpired && !ride.tripCompleted &&
-    ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(ride.dispatchStatus || "");
+    ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status);
 }
 
 export function chatRideContact(rows: RidePost[], partnerId: number, rideId?: string) {

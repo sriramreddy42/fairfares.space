@@ -25,6 +25,7 @@
     "web": "expo start --web",
     "web:clear": "expo start --web --clear",
     "typecheck": "tsc --noEmit",
+    "test:ride-queue": "tsx --test src/utils/rideQueue.test.ts src/utils/rideNoShow.test.ts",
     "test:chitthi-encryption": "node scripts/check-chitthi-encryption-regression.cjs",
     "test:ride-route": "node scripts/check-ride-route.mjs",
     "postinstall": "patch-package",
@@ -82,6 +83,7 @@
   "devDependencies": {
     "@types/react": "~19.1.10",
     "patch-package": "^8.0.1",
+    "tsx": "^4.23.16",
     "typescript": "~5.9.2"
   }
 }

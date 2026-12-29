@@ -19,7 +19,7 @@ const LIGHT_RIDE_MAP_STYLE = [
   { featureType: "water", elementType: "geometry", stylers: [{ color: "#dcecf5" }] },
 ];
 
-export function EmbeddedRideMap({ origin, destination, routeCoordinates, originLabel = "Pickup", destinationLabel = "Destination", originMarker = "pin", destinationMarker = "pin", waypoints = [], preview = false, tight = false, interactive = true, headingUp = false }: { origin: RideMapPoint; destination: RideMapPoint; routeCoordinates?: RideMapPoint[]; originLabel?: string; destinationLabel?: string; originMarker?: RideMapMarkerKind; destinationMarker?: RideMapMarkerKind; waypoints?: Array<RideMapPoint & { label?: string }>; preview?: boolean; tight?: boolean; interactive?: boolean; headingUp?: boolean }) {
+export function EmbeddedRideMap({ origin, destination, routeCoordinates, originLabel = "Pickup", destinationLabel = "Destination", originMarker = "pin", destinationMarker = "pin", originPhotoUrl, destinationPhotoUrl, waypoints = [], preview = false, tight = false, interactive = true, headingUp = false }: { origin: RideMapPoint; destination: RideMapPoint; routeCoordinates?: RideMapPoint[]; originLabel?: string; destinationLabel?: string; originMarker?: RideMapMarkerKind; destinationMarker?: RideMapMarkerKind; originPhotoUrl?: string; destinationPhotoUrl?: string; waypoints?: Array<RideMapPoint & { label?: string }>; preview?: boolean; tight?: boolean; interactive?: boolean; headingUp?: boolean }) {
   const mapRef = useRef<MapView>(null);
   const framedRef = useRef<"preview" | "route" | null>(null);
   const headingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -93,15 +93,15 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
       rotateEnabled={interactive || headingUp}
       pitchEnabled={interactive}
     >
-      {!singleStop && <RideMarker coordinate={origin} title={originLabel} kind={originMarker} color="#14c98b" heading={routeHeading(routeCoordinates, origin, destination)} />}
+      {!singleStop && <RideMarker coordinate={origin} title={originLabel} kind={originMarker} color="#14c98b" heading={routeHeading(routeCoordinates, origin, destination)} photoUrl={originPhotoUrl} />}
       {waypoints.map((waypoint, index) => <Marker key={`${waypoint.latitude}:${waypoint.longitude}:${index}`} coordinate={waypoint} title={waypoint.label || `Pickup ${index + 1}`} pinColor="#b184ff" />)}
-      <RideMarker coordinate={destination} title={destinationLabel} kind={destinationMarker} color="#4d7cff" />
+      <RideMarker coordinate={destination} title={destinationLabel} kind={destinationMarker} color="#4d7cff" photoUrl={destinationPhotoUrl} />
       {!singleStop && <Polyline coordinates={routeCoordinates?.length ? routeCoordinates : [origin, ...waypoints, destination]} strokeColor="#171717" strokeWidth={5} lineDashPattern={routeCoordinates?.length ? undefined : [12, 8]} />}
     </MapView>
   );
 }
 
-function RideMarker({ coordinate, title, kind, color, heading }: { coordinate: RideMapPoint; title: string; kind: RideMapMarkerKind; color: string; heading?: number }) {
+function RideMarker({ coordinate, title, kind, color, heading, photoUrl }: { coordinate: RideMapPoint; title: string; kind: RideMapMarkerKind; color: string; heading?: number; photoUrl?: string }) {
   if (kind === "pin") return <Marker coordinate={coordinate} title={title} pinColor={color} />;
   if (kind === "driver") {
     return (
@@ -113,7 +113,7 @@ function RideMarker({ coordinate, title, kind, color, heading }: { coordinate: R
   return (
     <Marker coordinate={coordinate} title={title}>
       <View style={[styles.roleMarker, { backgroundColor: "#ffffff", borderColor: "#111111" }]}>
-        <Text style={[styles.roleMarkerGlyph, { color: "#111111" }]}>●</Text>
+        {photoUrl ? <Image source={{ uri: photoUrl }} style={styles.roleMarkerPhoto} /> : <Text style={[styles.roleMarkerGlyph, { color: "#111111" }]}>●</Text>}
       </View>
     </Marker>
   );
@@ -145,5 +145,6 @@ function routeHeading(route: RideMapPoint[] | undefined, origin: RideMapPoint, d
 const styles = StyleSheet.create({
   roleMarker: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: "#ffffff", shadowColor: "#001b12", shadowOpacity: 0.3, shadowRadius: 5, shadowOffset: { width: 0, height: 2 }, elevation: 5 },
   roleMarkerGlyph: { fontSize: 21, textAlign: "center" },
+  roleMarkerPhoto: { width: 34, height: 34, borderRadius: 17 },
   driverCarIcon: { width: 34, height: 34 },
 });

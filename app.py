@@ -20271,12 +20271,15 @@ def notify_driver_arrival_check(dispatch_id: int, driver_latitude: float, driver
 
 
 def notify_driver_arrival_fallbacks() -> None:
-    """Recheck active drop-offs even when a GPS request missed the prompt.
+    """Recheck active GPS milestones when a location request missed a prompt.
 
-    Location updates normally call ``notify_driver_arrival_check`` directly.
-    This 15-second worker pass is a durable safety net for a dropped request
-    or a background wake-up: it uses the latest stored driver position, while
-    the arrival function remains idempotent and requires a real road ETA.
+    Location updates normally call the proximity and arrival functions
+    directly. This 15-second worker pass is a durable safety net for a
+    dropped request or a background wake-up: it uses the latest stored driver
+    position, while both functions remain idempotent and require a real road
+    ETA. Pickup proximity alerts belong here as well; previously only the
+    drop-off arrival reminder was retried, so a missed GPS POST could lose the
+    rider's 10/5-minute notifications entirely.
     """
     with db() as con:
         rows = con.execute(
@@ -20284,7 +20287,6 @@ def notify_driver_arrival_fallbacks() -> None:
             SELECT id, driver_lat, driver_lng, driver_location_updated_at
             FROM ride_dispatch_notifications
             WHERE status = 'EN_ROUTE'
-              AND COALESCE(journey_phase, 'PICKUP') = 'DROPOFF'
               AND driver_lat IS NOT NULL AND driver_lng IS NOT NULL
             """
         ).fetchall()
@@ -20301,7 +20303,11 @@ def notify_driver_arrival_fallbacks() -> None:
         latitude = float_from_value(row_value(row, "driver_lat"))
         longitude = float_from_value(row_value(row, "driver_lng"))
         if valid_ride_coordinate_pair(latitude, longitude):
-            notify_driver_arrival_check(int(row_value(row, "id") or 0), latitude, longitude)
+            dispatch_id = int(row_value(row, "id") or 0)
+            phase = str(row_value(row, "journey_phase") or "PICKUP").upper()
+            if phase == "PICKUP":
+                notify_ride_driver_proximity(dispatch_id, latitude, longitude)
+            notify_driver_arrival_check(dispatch_id, latitude, longitude)
 
 
 def notify_rider_no_show_prompts() -> None:
@@ -20320,7 +20326,7 @@ def notify_rider_no_show_prompts() -> None:
                    request.user_id AS rider_user_id
             FROM ride_dispatch_notifications d
             JOIN ride_posts request ON request.id = d.request_ride_post_id
-            WHERE d.status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED')
+            WHERE d.status IN ('ACCEPTED', 'EN_ROUTE')
               AND COALESCE(d.journey_phase, 'PICKUP') = 'PICKUP'
               AND request.status IN ('ACCEPTED', 'ACTIVE')
             """
@@ -23128,7 +23134,24 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
                      (p["main"].casefold(), p["label"].casefold())]
             if exact:
                 return exact
-            return geoapify_place_autocomplete(scope_city, query, limit=limit)
+            geo_places = geoapify_place_autocomplete(scope_city, query, limit=limit)
+            if geo_places:
+                return geo_places
+            # Geoapify is the fast autocomplete provider. Google is the
+            # provider fallback for a real typed address when Geoapify has no
+            # prediction; never let a local catalogue miss suppress the second
+            # provider. The selected Google result carries its own coordinates.
+            # Keep ordinary typeahead local/Geoapify-only for latency and
+            # quota control. Google is a final fallback only for an address-
+            # shaped query (house number, street, or postal address).
+            address_shaped_query = bool(
+                re.match(r"^\d{1,6}\s+\S+(?:\s+\S+){1,}", query)
+                or re.search(r"\b\d{5}(?:-\d{4})?\b", query)
+            )
+            if address_shaped_query:
+                google_place = google_ride_place_text_search(scope_city, query, use_city_bias=use_city_bias)
+                return [google_place] if google_place else []
+            return []
 
         places, _ = cached_mobile_search(
             ("ride-geoapify-autocomplete", scope_city.casefold(), query, limit), lookup)
@@ -23577,7 +23600,14 @@ def ride_post_expired(
     row: sqlite3.Row | dict[str, object],
     now: datetime | None = None,
 ) -> bool:
-    """Hide active rides shortly after their real pickup time, retaining history."""
+    """Expire an active ride only after its scheduled calendar day ends.
+
+    A pickup time is useful for ordering and ETA, but it is not a hard
+    inventory cutoff. Members can still find or act on a same-day ride after
+    the displayed time has passed; the ride becomes expired after midnight in
+    the route's operating timezone. Accepted trips remain protected by their
+    dispatch state independently of this search/activity rule.
+    """
     current = now or datetime.now(FAIRFARES_TZ)
     if current.tzinfo is None:
         current = current.replace(tzinfo=FAIRFARES_TZ)
@@ -23586,9 +23616,10 @@ def ride_post_expired(
 
     pickup_at = ride_post_pickup_at(row)
     if pickup_at:
-        # Keep a brief window for a driver or rider running a little late.
-        grace_minutes = positive_int_env("FAIRFARES_RIDE_PICKUP_GRACE_MINUTES", 30)
-        return current >= pickup_at + timedelta(minutes=grace_minutes)
+        # Compare calendar days in the ride's pickup timezone.  A UTC request
+        # can otherwise cross midnight in India while still being the same
+        # local ride day (or miss the expiry when the server is in Denver).
+        return current.astimezone(pickup_at.tzinfo).date() > pickup_at.date()
 
     trip_date = ride_effective_trip_date(row)
     return bool(trip_date and trip_date < current.date())
@@ -34795,7 +34826,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.wfile.write(image_data)
 
     def redirect_mobile_share_to_store(self) -> bool:
-        user_agent = self.headers.get("User-Agent", "")
+        # Real HTTP handlers always expose ``headers``.  Keeping this helper
+        # tolerant of direct handler invocation also makes the landing-page
+        # behavior deterministic in unit tests and lightweight integrations.
+        request_headers = getattr(self, "headers", None)
+        user_agent = request_headers.get("User-Agent", "") if request_headers else ""
         target = None
         if re.search(r"iphone|ipad|ipod", user_agent, re.I):
             target = "https://apps.apple.com/us/app/fairfares-ltd/id6797162820"
@@ -49427,7 +49462,18 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         with db() as con:
             own = con.execute(
                 """SELECT public_id, ride_type, rider_role, status, title, origin_label,
-                          destination_label, pickup_date, pickup_time, created_at
+                          destination_label, pickup_date, pickup_time, created_at,
+                          (SELECT driver_user_id FROM ride_dispatch_notifications
+                           WHERE request_ride_post_id=ride_posts.id
+                           ORDER BY id DESC LIMIT 1) AS accepted_driver_user_id,
+                          (SELECT users.name FROM ride_dispatch_notifications
+                           JOIN users ON users.id=ride_dispatch_notifications.driver_user_id
+                           WHERE request_ride_post_id=ride_posts.id
+                           ORDER BY ride_dispatch_notifications.id DESC LIMIT 1) AS owner_name,
+                          (SELECT users.profile_photo_url FROM ride_dispatch_notifications
+                           JOIN users ON users.id=ride_dispatch_notifications.driver_user_id
+                           WHERE request_ride_post_id=ride_posts.id
+                           ORDER BY ride_dispatch_notifications.id DESC LIMIT 1) AS owner_photo
                    FROM ride_posts WHERE user_id=? AND status!='DELETED'
                    ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?""",
                 (user_id, limit, offset),
@@ -49438,10 +49484,14 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                           requests.pickup_date, requests.pickup_time, requests.created_at,
                           notifications.status AS dispatch_status,
                           driver_posts.public_id AS matched_ride_id,
-                          driver_posts.status AS matched_driver_status
+                          driver_posts.status AS matched_driver_status,
+                          requests.user_id AS owner_user_id,
+                          riders.name AS owner_name,
+                          riders.profile_photo_url AS owner_photo
                    FROM ride_dispatch_notifications notifications
                    JOIN ride_posts requests ON requests.id=notifications.request_ride_post_id
                    JOIN ride_posts driver_posts ON driver_posts.id=notifications.driver_ride_post_id
+                   JOIN users riders ON riders.id=requests.user_id
                    WHERE notifications.driver_user_id=?
                      AND (notifications.status != 'PENDING' OR driver_posts.status='ACTIVE')
                      AND NOT (notifications.booking_kind='MATCH'
@@ -49457,6 +49507,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "origin": row_value(row, "origin_label"), "destination": row_value(row, "destination_label"),
             "pickupDate": row_value(row, "pickup_date"), "pickupTime": row_value(row, "pickup_time"),
             "createdAt": row_value(row, "created_at"),
+            "ownerName": row_value(row, "owner_name") or "Driver",
+            "ownerUserId": int(row_value(row, "accepted_driver_user_id") or 0) or None,
+            "ownerPhotoUrl": avatar_delivery_path(row_value(row, "owner_photo"), int(row_value(row, "accepted_driver_user_id") or 0)),
         } for row in own]
         rows.extend({
             "id": row_value(row, "public_id"), "activityRole": "DRIVER_NOTIFICATION",
@@ -49465,6 +49518,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "title": row_value(row, "title"), "origin": row_value(row, "origin_label"),
             "destination": row_value(row, "destination_label"), "pickupDate": row_value(row, "pickup_date"),
             "pickupTime": row_value(row, "pickup_time"), "createdAt": row_value(row, "created_at"),
+            "ownerUserId": int(row_value(row, "owner_user_id") or 0) or None,
+            "ownerName": row_value(row, "owner_name") or "Rider",
+            "ownerPhotoUrl": avatar_delivery_path(row_value(row, "owner_photo"), int(row_value(row, "owner_user_id") or 0)),
         } for row in incoming)
         rows.sort(key=lambda item: str(item.get("createdAt") or ""), reverse=True)
         self.send_json({"ok": True, "rides": rows, "pagination": {

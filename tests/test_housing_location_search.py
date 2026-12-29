@@ -1679,6 +1679,26 @@ class HousingLocationSearchTest(unittest.TestCase):
         self.assertEqual(typed_new_york[0]["label"], "New York, NY, USA")
         self.assertFalse(app.ride_known_popular_cities("New York", "Hyderabad, Telangana, India"))
 
+    def test_typed_house_address_uses_google_when_geoapify_has_no_prediction(self):
+        address = "11554 Tyrolite Train, Denver, CO"
+        google_result = {
+            "label": address,
+            "main": "11554 Tyrolite Train",
+            "secondary": "Denver, CO",
+            "lat": 39.7392,
+            "lng": -104.9903,
+            "source": "google-place-search",
+            "placeId": "google-house-1",
+        }
+        with patch.object(app, "geoapify_place_autocomplete", return_value=[]), patch.object(
+            app, "google_ride_place_text_search", return_value=google_result
+        ) as google:
+            suggestions = app.ride_place_suggestions("Denver, CO", address)
+        google.assert_called_once_with("Denver, CO", address, use_city_bias=True)
+        self.assertEqual(suggestions[0]["label"], address)
+        self.assertEqual((suggestions[0]["lat"], suggestions[0]["lng"]), (39.7392, -104.9903))
+        self.assertEqual(suggestions[0]["source"], "google-place-search")
+
     def test_housing_area_stats_use_only_active_live_property_listings(self):
         self.insert_filter_post("STATS-CAPITOL-1", city="Denver, CO", rent_min=1200, rent_max=1400)
         self.insert_filter_post("STATS-CAPITOL-2", city="Denver, CO", rent_min=1600, rent_max=0)

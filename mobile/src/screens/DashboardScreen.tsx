@@ -952,6 +952,24 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
     );
   }
 
+  function renderPlannedRiderMap(ride: RidePost, driver: boolean) {
+    if (driver) return null;
+    const values = [ride.originLat, ride.originLng, ride.destinationLat, ride.destinationLng];
+    if (!values.every((value) => typeof value === "number" && Number.isFinite(value))) return null;
+    return (
+      <View style={{ height: 180, borderRadius: 18, overflow: "hidden", marginTop: 12 }} accessibilityLabel="Planned pickup and destination map">
+        <EmbeddedRideMap
+          origin={{ latitude: Number(ride.originLat), longitude: Number(ride.originLng) }}
+          destination={{ latitude: Number(ride.destinationLat), longitude: Number(ride.destinationLng) }}
+          originLabel={ride.origin}
+          destinationLabel={ride.destination}
+          tight
+          preview
+        />
+      </View>
+    );
+  }
+
   function renderPendingRequest(ride: RidePost, grouped: boolean) {
     const group = ride.requestGroup && pendingGroups.get(ride.requestGroup);
     if (group && group.length > 1 && ride.requestGroup) {
@@ -1023,6 +1041,7 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
           {driver && !grouped && matchedListingLabel(ride) ? <Text style={styles.matchedListingText}>{matchedListingLabel(ride)}</Text> : null}
           <Text style={styles.carpoolMiniMeta}>{t("passengers")} · {ride.seats || 1}{contribution ? `   ·   ${money(contribution, ride.currencySymbol || "")} ${t("tripPerSeat")}` : ""}</Text>
           {vehicle ? <Text style={styles.requestRouteTitle}>{t("tripVehicle")} · {vehicle}</Text> : null}
+          {renderPlannedRiderMap(ride, driver)}
           {renderLiveDriverPreview(ride)}
           {["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status) && <TripSafety rideId={ride.id} />}
           {!driver && ride.pickupPin && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
