@@ -34794,7 +34794,24 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(image_data)
 
+    def redirect_mobile_share_to_store(self) -> bool:
+        user_agent = self.headers.get("User-Agent", "")
+        target = None
+        if re.search(r"iphone|ipad|ipod", user_agent, re.I):
+            target = "https://apps.apple.com/us/app/fairfares-ltd/id6797162820"
+        elif re.search(r"android", user_agent, re.I):
+            target = "https://play.google.com/store/apps/details?id=com.fairfares.mobile"
+        if not target:
+            return False
+        self.send_response(302)
+        self.send_header("Location", target)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        return True
+
     def chitthi_invite_landing(self, parsed: urllib.parse.ParseResult) -> None:
+        if self.redirect_mobile_share_to_store():
+            return
         token = (urllib.parse.parse_qs(parsed.query).get("group_invite", [""])[0] or "").strip()
         community_id = (urllib.parse.parse_qs(parsed.query).get("community_id", [""])[0] or "").strip()
         if not token and not community_id:
@@ -34868,6 +34885,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
 
     def accommodations_open_landing(self, parsed: urllib.parse.ParseResult | None = None) -> None:
         parsed = parsed or urllib.parse.urlparse(self.path)
+        if self.redirect_mobile_share_to_store():
+            return
         params = urllib.parse.parse_qs(parsed.query)
         post_id = clean_text_value((params.get("postId", params.get("ad_id", [""]))[0] or ""), 80)
         shared_post = None
@@ -34940,22 +34959,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
 
     def carpool_open_landing(self, parsed: urllib.parse.ParseResult | None = None) -> None:
         parsed = parsed or urllib.parse.urlparse(self.path)
-        # A carpool share URL is an install/open handoff on mobile. Installed
-        # apps claim the associated domain before this handler; browsers that
-        # reach it should go straight to the correct store instead of showing
-        # a second website page.
-        user_agent = self.headers.get("User-Agent", "")
-        if re.search(r"iphone|ipad|ipod", user_agent, re.I):
-            self.send_response(302)
-            self.send_header("Location", "https://apps.apple.com/us/app/fairfares-ltd/id6797162820")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            return
-        if re.search(r"android", user_agent, re.I):
-            self.send_response(302)
-            self.send_header("Location", "https://play.google.com/store/apps/details?id=com.fairfares.mobile")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
+        if self.redirect_mobile_share_to_store():
             return
         params = urllib.parse.parse_qs(parsed.query)
         ride_id = clean_text_value((params.get("rideId", params.get("ride_id", [""]))[0] or ""), 80)
@@ -51980,6 +51984,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
 
     def community_open_landing(self, parsed: urllib.parse.ParseResult | None = None) -> None:
         parsed = parsed or urllib.parse.urlparse(self.path)
+        if self.redirect_mobile_share_to_store():
+            return
         params = urllib.parse.parse_qs(parsed.query)
         public_id = clean_text_value((params.get("postId") or params.get("id") or [""])[0], 80)
         try:
