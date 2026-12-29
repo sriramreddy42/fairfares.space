@@ -488,6 +488,40 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             thread.join(timeout=2)
 
     @patch.object(app, "send_mobile_push_for_users")
+    def test_selected_carpool_labels_survive_current_to_past_activity(self, _mock_push):
+        token = "selected-label-current-past-token"
+        origin = "Denver Union Station, 1701 Wynkoop St, Denver, CO"
+        destination = "Coors Field, 2001 Blake St, Denver, CO"
+        with app.db() as con:
+            con.execute("INSERT INTO sessions (token, user_id) VALUES (?, ?)", (token, self.rider_id))
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, posted = self.request_json(server, "POST", "/api/mobile/rides", token, {
+                "rideType": "CARPOOL_REQUEST", "city": "Denver, CO",
+                "origin": origin, "originLat": 39.7527, "originLng": -105.0002,
+                "destination": destination, "destinationLat": 39.7559, "destinationLng": -104.9942,
+                "pickupDate": "2099-08-02", "pickupTime": "8:00 AM",
+            })
+            self.assertEqual(status, 201, posted)
+            ride_id = posted["ride"]["id"]
+
+            current = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", token)[1]
+            current_ride = next(ride for ride in current["rides"] if ride["id"] == ride_id)
+            self.assertEqual((current_ride["origin"], current_ride["destination"]), (origin, destination))
+
+            with app.db() as con:
+                con.execute("UPDATE ride_posts SET status='COMPLETED' WHERE public_id=?", (ride_id,))
+            past = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", token)[1]
+            past_ride = next(ride for ride in past["rides"] if ride["id"] == ride_id)
+            self.assertEqual((past_ride["origin"], past_ride["destination"]), (origin, destination))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    @patch.object(app, "send_mobile_push_for_users")
     def test_india_ride_post_and_activity_keep_both_selected_endpoints(self, _mock_push):
         token = "india-selected-ride-token"
         origin = "Hyderabad, Telangana, India"
