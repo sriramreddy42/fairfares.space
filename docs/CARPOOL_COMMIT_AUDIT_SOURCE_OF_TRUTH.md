@@ -390,3 +390,12 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Activity therefore remains cache-assisted for speed but refreshes much more frequently than general feed data, reducing stale ride/map status.
 - Status: `PRESERVED_AND_TESTED` by current backend cache wiring; `PRESERVED_UNTESTED` for client-visible freshness during rapid accept/start/arrival transitions.
 - Required manual check: accept, start, arrive, cancel, and complete a ride while repeatedly opening Activity; verify the 10-second cache does not delay a push-driven update and force-refresh bypasses it when required.
+
+### `49268fde` — Activity summary/detail split and targeted active state
+
+- Added paginated Activity summary/detail endpoints and a separate `/api/mobile/rides/active-state` endpoint for the live ride surface.
+- Mobile activity reads support page keys, generation invalidation, force refresh, and no longer reload the complete Activity feed from the background GPS worker.
+- Server timing instrumentation records Activity stages and total latency; summary/detail responses use no-store headers.
+- Current code contains `getRideActivitySummary`, `getRideActivityDetail`, `getActiveRideState`, and targeted location persistence.
+- Status: `PRESERVED_AND_TESTED` for Activity API pagination/detail contracts; `PRESERVED_UNTESTED` for every UI consumer migration and live map repaint after targeted active-state updates.
+- Required manual checks: Activity summary opens quickly, detail shows requests/status/map data, active Ask map updates without full Activity reload, pagination has no duplicate rows, and Chitthi/housing/rental screens remain unaffected.
