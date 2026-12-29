@@ -406,3 +406,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Ride edits now request only the selected Activity detail; list refreshes use bounded summary pages.
 - Status: `PRESERVED_AND_TESTED` for source-level call migration and Activity API tests; `PRESERVED_UNTESTED` for UI completeness when a ride is beyond the first summary page.
 - Required checks: `rg` must find no production call to the removed full endpoint; edit/view/cancel/accept flows must load the correct detail; Activity pagination must expose older rides without silently losing them; map data must still come from detail/active-state endpoints.
+
+### `7b3144f3` — avoid external routing inside explicit booking writes
+
+- Explicitly selected ride bookings no longer hold the database transaction open for two external road-route calls; they use the bounded local corridor check already used by search.
+- Automatic driver matching may still use the provider route path when no offer was explicitly selected.
+- Status: `PRESERVED_AND_TESTED` by current backend booking path; `PRESERVED_UNTESTED` for real provider latency and rapid booking UI feedback.
+- Required manual check: select a visible offer and book it while routing provider latency is high; booking should complete without waiting on unrelated external calls, while route safety validation remains enforced.
