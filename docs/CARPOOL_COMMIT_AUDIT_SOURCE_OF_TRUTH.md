@@ -427,3 +427,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - This removes duplicate SQL/payload logic and prevents future fixes from being applied to a dead endpoint.
 - Status: `PRESERVED_AND_TESTED` by source scan and Activity API tests; `PRESERVED_UNTESTED` for stale-client compatibility, which must be handled as an explicit release policy.
 - Required check: compare summary/detail payload fields against every current Activity/map UI consumer so deletion did not remove a field that only a hidden path used.
+
+### `c2066909` — single-flight route geometry requests
+
+- Added per-route locks so simultaneous map opens, Activity refreshes, and foreground trip updates share one uncached provider request rather than multiplying route calls.
+- Cache eviction remains bounded and only completed geometry is stored.
+- Status: `PRESERVED_AND_TESTED` by current backend route-cache logic; `PRESERVED_UNTESTED` for lock contention and provider failure under concurrent load.
+- Required stress check: request the same uncached active route from many clients simultaneously; verify one provider call, all callers receive the same geometry, failures release the lock, and a later retry works.
