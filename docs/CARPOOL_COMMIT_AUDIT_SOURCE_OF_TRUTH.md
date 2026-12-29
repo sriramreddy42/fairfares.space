@@ -141,3 +141,12 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Regression coverage includes an offer whose legacy `start_date` is stale but whose pickup date is authoritative.
 - Status: `PRESERVED_AND_TESTED` at the API level. UI date-field display and the user-visible recovery after the 409 remain `PRESERVED_UNTESTED`.
 - Required manual check: search the same route on the old start date and pickup date; only the pickup date returns the offer, and booking the wrong date leaves the form usable.
+
+### `0e1733d0` — private trip feedback, pickup safety, and ETA presentation
+
+- Added private pickup-coordinate precision controls (`privatePoints`) and preserves them when offers are cloned or edited; public payloads round protected coordinates while authorized trip payloads retain precision.
+- Added explicit public-review consent (`publicComment`) and separated private trip notes from profile-visible feedback.
+- Changed completion to close a driver offer only after all passenger dispatches finish, preventing one passenger from ending a multi-rider trip for everyone.
+- Added shared pickup/ETA helpers and iOS Live Activity ETA synchronization; current code still contains `ridePickup.ts`, `tripEta.ts`, `RiderFeedback`, and the public-review flag path.
+- Status: `PRESERVED_AND_TESTED` for private-point/public-review backend contracts and utility scripts; `PRESERVED_UNTESTED` for actual iOS Dynamic Island updates, protected-coordinate rendering, and multi-passenger completion on device.
+- Required manual checks: private pickup selected and shared only with the matched rider; completed ride with two riders; rating with public checkbox off/on; driver ETA changes while the app is backgrounded; pickup PIN and map labels remain usable.
