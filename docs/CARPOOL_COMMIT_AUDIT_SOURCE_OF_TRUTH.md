@@ -158,3 +158,12 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Current code contains `publishDriverPosition`, timestamped `updateRideDriverLocation`, and the stale/out-of-order server guard.
 - Status: `PRESERVED_AND_TESTED` for server timestamp acceptance/rejection; `PRESERVED_UNTESTED` for OS background delivery and stop-handoff behavior.
 - Required manual checks: stale fix does not move the map car; a fresh fix does; driver reaches one stop and continues to the next without tracking stopping; background/locked device continues sharing when permission allows.
+
+### `7c27da43` — live-trip reliability, rider route framing, and server capacity
+
+- Added `riderMapRoute` so an accepted/pre-start rider sees the agreed trip preview, while an active rider sees driver-start or live-driver → own pickup/drop-off rather than another passenger's stop.
+- Added the `driverFix` publisher to suppress stale/duplicate foreground/background uploads without stopping native location delivery at a stop.
+- Added a bounded HTTP worker pool, tracking-connection reuse, chat wait-slot protection, and jittered retries for transient live-location responses.
+- Current code contains `plannedTripMap`, `riderMapRoute`, `createDriverPublisher`, `tracking_db`, and the live-location retry path.
+- Status: `PRESERVED_AND_TESTED` for route/publisher utility scripts and server capacity tests; `PRESERVED_UNTESTED` for native map framing, marker movement, and real background retry behavior.
+- Required manual checks: rider sees route before driver starts; rider sees only their own operational leg; driver marker moves without a second blue user pin; GPS continues through a stop; temporary 503 does not permanently stop sharing; chat remains responsive during GPS load.
