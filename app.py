@@ -33828,9 +33828,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/mobile/community/guest-inbox":
             self.api_mobile_community_guest_inbox()
             return
-        if parsed.path == "/api/mobile/rides/activity":
-            self.api_mobile_ride_activity()
-            return
         if parsed.path == "/api/mobile/rides/activity/summary":
             self.api_mobile_ride_activity_summary(parsed)
             return

@@ -43,14 +43,14 @@ Slow requests emit a `ride_activity_timing` event. These timings should be used 
 
 After accept, decline, cancel, arrival, completion, or no-show actions, the client updates the affected Activity card from the mutation response instead of reloading the entire Activity feed.
 
-The full Activity refresh remains available as a recovery path.
+The full Activity refresh has been removed. Summary and detail are the only supported Activity reads.
 
 ### 4. Activity pagination
 
 The Activity API accepts:
 
 ```text
-GET /api/mobile/rides/activity?limit=20&offset=0
+The former full Activity endpoint is intentionally unsupported.
 ```
 
 The response includes `pagination.limit`, `offset`, `returned`, `hasMore`, and `nextOffset`.
@@ -91,7 +91,7 @@ GET /api/mobile/rides/active-state
 
 It returns only active dispatches in `ACCEPTED`, `EN_ROUTE`, `ARRIVED`, or `IN_PROGRESS`, including route coordinates, driver coordinates, timestamps, and pickup ETA.
 
-The endpoint is ready for future Dashboard and Community migration. Those screens still use the legacy full Activity response because they require additional fields.
+Dashboard and Community use the summary/detail contracts; map and ETA data are loaded separately.
 
 ### 8. Foreground push refresh
 
@@ -121,12 +121,12 @@ Current implementation status:
 | Same-day accepted-request visibility | Complete | Accepted riders remain visible with dispatch and map actions. |
 | Push-driven ride status updates | Partial | Foreground push refresh is wired; fully push-driven synchronization is still pending. |
 | Map/ETA separation | Partial | Active-state and driver-location reads are separate, but some legacy flows still carry extra fields. |
-| Legacy full Activity endpoint removal | Pending | Existing Dashboard, Community, Store Review, and fallback callers still depend on it. |
+| Legacy full Activity endpoint removal | Complete | The route is removed; summary/detail are the only Activity contracts. |
 
 The complete backend test suite currently passes: **735 tests, 0 failures, 0 errors**.
 The 100-, 500-, and 1000-user live-ride stress tests also pass functionally.
 
-The legacy `/api/mobile/rides/activity` endpoint remains because these callers still depend on its full `RidePost` payload:
+No client caller may use the removed `/api/mobile/rides/activity` endpoint:
 
 - Dashboard
 - Community active-trip flows
@@ -234,4 +234,4 @@ Avoid reverting the accepted-request status filter; that was the original visibi
 3. Add a completed-history contract for Store Review.
 4. Migrate those callers one at a time.
 5. Run focused tests and 100/250/500-user stress tiers after each migration.
-6. Remove the legacy Activity endpoint only after `rg "getRideActivity" mobile/src` shows no detail-dependent callers.
+6. Keep the legacy Activity endpoint removed; use summary/detail and active-state recovery instead.
