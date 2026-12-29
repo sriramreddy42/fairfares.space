@@ -342,3 +342,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Added route-heading calculation and applied it to the flat FairFares car marker, using the next road point when available and the destination as fallback.
 - Status: `PRESERVED_AND_TESTED` by native source wiring; `PRESERVED_UNTESTED` for heading accuracy across route turns and platform marker rendering.
 - Required manual check: drive through a route with turns and verify the car rotates toward the road direction without flipping, drifting, or rotating rider/pin markers.
+
+### `25fe8489` — keep route endpoints clear of overlays
+
+- Camera framing now includes road geometry and reserves top/bottom space for the active-trip header and stop metadata.
+- Tight maps use `72/28/82/28` padding; normal maps use `112/48/104/48`, and the camera avoids repeated resets during GPS polling.
+- Status: `PRESERVED_AND_TESTED` in native source; `PRESERVED_UNTESTED` for endpoint visibility on actual screen sizes and safe-area layouts.
+- Required manual check: verify pickup, destination, car, route labels, and map controls remain visible on small and large iPhones in both rider and driver views.
