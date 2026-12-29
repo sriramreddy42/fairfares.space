@@ -376,3 +376,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Snapshots expire after 30 minutes, are filtered through current-ride rules, and are replaced by the network response; corrupt snapshots are ignored.
 - Status: `PRESERVED_AND_TESTED` in current source flow; `PRESERVED_UNTESTED` for cold-start race behavior and stale snapshot replacement on device.
 - Required manual check: cold-start with network delayed; map/activity should appear from the recent snapshot, then update from server without resurrecting a cancelled/completed ride.
+
+### `7dbf9395` — keep Activity reads free of dispatch reconciliation
+
+- Removed expiration/reconciliation writes from the interactive Activity read path; the push worker owns reconciliation while Activity performs a read-only filtered query.
+- This directly reduces SQLite write contention when multiple users open Activity together and protects the AJAX-style loading path from a blocking maintenance scan.
+- Status: `PRESERVED_AND_TESTED` by current backend path and full backend suite; `PRESERVED_UNTESTED` for concurrent Activity opens under production load.
+- Required stress check: open Activity concurrently for 500/1000 simulated clients while dispatch expiry runs; verify low read latency, no stale active rides, and no write-lock cascade.
