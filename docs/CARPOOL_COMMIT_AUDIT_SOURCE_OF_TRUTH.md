@@ -336,3 +336,9 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Disabled `showsUserLocation` and `showsMyLocationButton` so the native blue user dot cannot compete with or contradict the FairFares driver car marker.
 - Status: `PRESERVED_AND_TESTED` in native source; `PRESERVED_UNTESTED` for actual iOS map rendering and permission/location edge cases.
 - Required manual check: enable location permission, open rider and driver maps before and during movement, and confirm only the intended branded car marker represents live trip location; normal map interaction must still work.
+
+### `56828620` — rotate the car along the route
+
+- Added route-heading calculation and applied it to the flat FairFares car marker, using the next road point when available and the destination as fallback.
+- Status: `PRESERVED_AND_TESTED` by native source wiring; `PRESERVED_UNTESTED` for heading accuracy across route turns and platform marker rendering.
+- Required manual check: drive through a route with turns and verify the car rotates toward the road direction without flipping, drifting, or rotating rider/pin markers.
