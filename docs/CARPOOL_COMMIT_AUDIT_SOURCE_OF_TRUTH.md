@@ -211,3 +211,10 @@ If a behavior cannot be proven from a patch, current call path, test, or manual 
 - Provider and cached suggestions are merged as fallback when a fresh search has no result, while named-stop queries are not widened incorrectly.
 - Status: `PRESERVED_AND_TESTED` for JBS alias, city-priority, and cache behavior in location-search tests; `PRESERVED_UNTESTED` for arbitrary house/train/locality queries in the mobile suggestion list.
 - Required manual checks: type `JBS`, `JBS Bus Stand`, `11554 Tyrolite Train`, a full house address, and a cross-city stop; verify suggestions appear, selected label is retained, and coordinates are stored separately.
+
+### `21a77f11` — preserve typed address labels after broad geocoding
+
+- When a geocoder resolves a specific typed address only to a broad municipality, the member’s typed label is preserved while the resolved coordinates remain available for routing and map matching.
+- This prevents Activity, past rides, next-stop cards, and maps from replacing the user’s selected label with an unrelated broad result.
+- Status: `PRESERVED_AND_TESTED` at the backend label-resolution function level; `PRESERVED_UNTESTED` across every mobile display surface.
+- Required manual check: select a numbered address whose provider response is only a city; confirm the exact typed label appears in search confirmation, booking, Activity, past rides, upcoming rides, next rider/drop-off, and map labels while coordinates still place the pin correctly.
