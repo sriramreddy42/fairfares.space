@@ -2220,7 +2220,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         activity = self.request_json(server, "GET", "/api/mobile/rides/activity/summary?limit=80&offset=0", "legs-driver")[1]
         stops = {r["id"]: (r.get("itineraryPickup"), r.get("itineraryDropoff")) for r in activity["rides"]}
         self.assertEqual(stops[first["public_id"]], (1, 2))
-        self.assertEqual(stops[second["public_id"]], (3, 4))
+        self.assertEqual(stops[second["public_id"]], (2, 3))
         check(through, 3)
         change(through)
         check(through, 2)

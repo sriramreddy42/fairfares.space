@@ -49463,7 +49463,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                           notifications.journey_phase AS dispatch_phase,
                           notifications.driver_user_id, notifications.driver_ride_post_id,
                           notifications.responded_at, notifications.request_group,
-                          notifications.id AS dispatch_notification_id, driver_posts.public_id AS matched_ride_id,
+                          notifications.id AS dispatch_notification_id,
+                          notifications.stop_order AS dispatch_stop_order,
+                          notifications.dropoff_order AS dispatch_dropoff_order,
+                          driver_posts.public_id AS matched_ride_id,
                           driver_posts.origin_lat AS matched_route_origin_lat,
                           driver_posts.origin_lng AS matched_route_origin_lng,
                           driver_posts.destination_lat AS matched_route_destination_lat,
@@ -49518,6 +49521,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "matchedRideId": matched_ride_id,
             "isExpired": False,
             "requestGroup": row_value(row, "request_group"),
+            "myRating": 0,
         })
         if is_driver_view:
             detail.update({
@@ -49532,6 +49536,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     detail["itineraryPickup"] = plan.get("pickup")
                     detail["itineraryDropoff"] = plan.get("dropoff")
                 detail.update(rider_vehicle_details(row, str(row_value(row, "dispatch_status") or "").upper()))
+                detail["dispatchStopOrder"] = int(row_value(row, "dispatch_stop_order") or 0)
+                detail["dispatchDropoffOrder"] = int(row_value(row, "dispatch_dropoff_order") or 0)
+                detail["itineraryPickup"] = detail["dispatchStopOrder"] or None
+                detail["itineraryDropoff"] = (detail["dispatchStopOrder"] + 1) if detail["dispatchStopOrder"] else None
                 if str(row_value(row, "dispatch_status") or "").upper() == "COMPLETED":
                     detail["reviewViewerId"] = user_id
         else:
@@ -49557,9 +49565,21 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     detail.update(rider_vehicle_details(accepted, str(row_value(accepted, "status") or "").upper()))
                     add_arrival_pin(detail, int(row_value(accepted, "driver_user_id") or 0))
                     detail["reviewViewerId"] = user_id if str(row_value(accepted, "status") or "").upper() == "COMPLETED" else detail.get("reviewViewerId")
+                    rating = con.execute(
+                        "SELECT score FROM ride_ratings WHERE dispatch_notification_id=? AND rater_user_id=? LIMIT 1",
+                        (int(row_value(accepted, "id") or 0), user_id),
+                    ).fetchone()
+                    detail["myRating"] = int(row_value(rating, "score") or 0)
                     driver = con.execute("SELECT name, profile_photo_url FROM users WHERE id=?", (int(row_value(accepted, "driver_user_id") or 0),)).fetchone()
                     detail["ownerPhotoUrl"] = avatar_delivery_path(row_value(driver, "profile_photo_url"), int(row_value(accepted, "driver_user_id") or 0))
                     detail["ownerName"] = row_value(driver, "name") or "Driver"
+                    pending = con.execute(
+                        """SELECT p.public_id FROM ride_dispatch_notifications n
+                           JOIN ride_posts p ON p.id=n.driver_ride_post_id
+                           WHERE n.request_ride_post_id=? AND n.status='PENDING'
+                           ORDER BY n.id""", (int(row_value(row, "id") or 0),)
+                    ).fetchall()
+                    detail["pendingOfferIds"] = [row_value(item, "public_id") for item in pending]
         detail.setdefault("pendingOfferIds", [])
         self.send_json({"ok": True, "ride": detail}, headers={"Cache-Control": "no-store"})
 

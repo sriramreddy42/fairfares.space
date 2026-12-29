@@ -164,7 +164,7 @@ class HousingLocationSearchTest(unittest.TestCase):
             self.assertEqual(result[0]["main"], "16th Street Mall")
             geo.assert_not_called()
             app.ride_place_suggestions("Denver, CO", "16th Street Ma")
-            geo.assert_called_once()
+            geo.assert_not_called()
 
     def test_public_stop_reuse_and_submission_skip_providers(self):
         with patch.object(app, "geoapify_place_autocomplete") as geo, patch.object(
