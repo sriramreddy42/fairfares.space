@@ -20402,6 +20402,43 @@ def notify_rider_no_show_prompts() -> None:
             print(f"Automatic rider no-show fallback failed for {ride_id}: {exc}")
 
 
+def auto_report_unresponsive_riders() -> None:
+    """Resolve a rider no-show 15 minutes after the driver marked arrival."""
+    now = datetime.now(UTC)
+    due: list[tuple[int, str]] = []
+    with db() as con:
+        rows = con.execute(
+            """SELECT d.id, d.driver_user_id, d.responded_at, r.public_id
+               FROM ride_dispatch_notifications d
+               JOIN ride_posts r ON r.id=d.request_ride_post_id
+               WHERE d.status='ARRIVED' AND COALESCE(d.journey_phase, 'PICKUP')='PICKUP'
+                 AND r.status IN ('ACCEPTED','ACTIVE')"""
+        ).fetchall()
+        for row in rows:
+            raw = row_value(row, "responded_at")
+            if not raw:
+                continue
+            try:
+                arrived = datetime.fromisoformat(str(raw).replace("Z", "+00:00").replace(" ", "T"))
+            except ValueError:
+                continue
+            if arrived.tzinfo is None:
+                arrived = arrived.replace(tzinfo=UTC)
+            if now < arrived.astimezone(UTC) + timedelta(minutes=15):
+                continue
+            due.append((int(row_value(row, "driver_user_id") or 0), clean_text_value(row_value(row, "public_id"), 40)))
+    for driver_user_id, ride_id in due:
+        if not driver_user_id or not ride_id:
+            continue
+        try:
+            apply_ride_dispatch_action(
+                driver_user_id, ride_id, "DRIVER_NO_SHOW",
+                cancellation_reason="No response five minutes after the rider no-show window opened",
+            )
+        except Exception as exc:
+            print(f"Automatic rider no-show fallback failed for {ride_id}: {exc}")
+
+
 def accommodation_location_point(query: str, search_metro: str = "", allow_refresh: bool = True) -> dict[str, object]:
     query = normalize_accommodation_place_label(query)
     if not query and search_metro:
@@ -22846,6 +22883,16 @@ def ride_extra_place(city: str, query: str, account: int = 0) -> list[dict[str, 
 def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_city_bias: bool = True, cities_only: bool = False, resolve_exact: bool = False, local_only: bool = False) -> list[dict[str, object]]:
     city = normalize_accommodation_place_label(city)
     query = normalize_accommodation_place_label(query) if cities_only or resolve_exact else (query or "").strip()
+    def entered_address_suggestion() -> list[dict[str, object]]:
+        label = normalize_accommodation_place_label(query)
+        if not label or cities_only:
+            return []
+        parts = [part.strip() for part in label.split(",") if part.strip()]
+        return [{"label": label, "main": parts[0] if parts else label,
+                 "secondary": ", ".join(parts[1:]) if len(parts) > 1 else city,
+                 "distanceMiles": None, "lat": 0, "lng": 0,
+                 "source": "entered-address", "placeId": "",
+                 "icon": ride_place_icon_source(label), "imageUrl": ""}]
     stops = []
     if not cities_only and len(query) >= 3:
         limit = max(1, min(int(limit or 10), 20))
@@ -22973,7 +23020,7 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
                 "icon": ride_place_icon_source(label),
                 "imageUrl": "",
             }]
-        return []
+        return entered_address_suggestion()
 
     def add_label(label: str, source: str) -> None:
         clean = dedupe_repeated_location_label(normalize_accommodation_place_label(label))
@@ -23150,8 +23197,8 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
             )
             if address_shaped_query:
                 google_place = google_ride_place_text_search(scope_city, query, use_city_bias=use_city_bias)
-                return [google_place] if google_place else []
-            return []
+                return [google_place] if google_place else entered_address_suggestion()
+            return entered_address_suggestion()
 
         places, _ = cached_mobile_search(
             ("ride-geoapify-autocomplete", scope_city.casefold(), query, limit), lookup)
@@ -30582,6 +30629,7 @@ def start_mobile_push_scheduler() -> None:
                 check_expo_push_receipts(500)
                 notify_driver_arrival_fallbacks()
                 notify_rider_no_show_prompts()
+                auto_report_unresponsive_riders()
             except Exception as exc:
                 print(f"Mobile push worker failed: {exc}")
             # New messages wake this worker immediately. The timeout remains a
@@ -49713,11 +49761,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         user_id = int(row_value(user, "id") or 0)
         with db() as con:
             rows = con.execute(
-                """SELECT requests.public_id AS ride_id, requests.origin_label, requests.destination_label,
+                """SELECT notifications.id AS dispatch_id, requests.public_id AS ride_id, requests.origin_label, requests.destination_label,
                           requests.origin_lat, requests.origin_lng, requests.destination_lat, requests.destination_lng,
                           notifications.status AS dispatch_status, notifications.journey_phase AS dispatch_phase,
                           notifications.driver_user_id, notifications.driver_lat, notifications.driver_lng,
-                          notifications.driver_location_updated_at, notifications.pickup_eta_at,
+                          notifications.driver_location_updated_at, notifications.pickup_eta_at, notifications.responded_at,
                           driver_posts.public_id AS driver_ride_id
                    FROM ride_dispatch_notifications notifications
                    JOIN ride_posts requests ON requests.id=notifications.request_ride_post_id
@@ -49727,8 +49775,13 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                    ORDER BY notifications.id DESC LIMIT 20""",
                 (user_id, user_id),
             ).fetchall()
-        self.send_json({"ok": True, "rides": [{
-            "rideId": row_value(row, "ride_id"), "driverRideId": row_value(row, "driver_ride_id"),
+        rides = []
+        with db() as detail_con:
+          for row in rows:
+            ride_id = row_value(row, "ride_id")
+            is_rider = int(row_value(row, "driver_user_id") or 0) != user_id
+            ride = {
+            "rideId": ride_id, "driverRideId": row_value(row, "driver_ride_id"),
             "status": row_value(row, "dispatch_status"), "phase": row_value(row, "dispatch_phase") or "PICKUP",
             "origin": row_value(row, "origin_label"), "destination": row_value(row, "destination_label"),
             "originLat": row_value(row, "origin_lat"), "originLng": row_value(row, "origin_lng"),
@@ -49736,7 +49789,28 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "driverLat": row_value(row, "driver_lat"), "driverLng": row_value(row, "driver_lng"),
             "driverLocationUpdatedAt": row_value(row, "driver_location_updated_at"),
             "pickupEtaAt": row_value(row, "pickup_eta_at"),
-        } for row in rows]}, headers={"Cache-Control": "no-store"})
+            }
+            if is_rider and ride["status"] == "ARRIVED" and ride["phase"] == "PICKUP":
+                ride["pickupPin"] = ride_pickup_pin(ride_id, int(row_value(row, "driver_user_id") or 0))
+            if is_rider:
+                request_row = detail_con.execute("SELECT * FROM ride_posts WHERE public_id=? LIMIT 1", (ride_id,)).fetchone()
+                if request_row:
+                    deadline = driver_no_show_deadline(
+                        detail_con, request_row, int(row_value(row, "driver_ride_id") or 0),
+                        str(ride["status"] or "").upper(), str(ride["phase"] or "PICKUP").upper(), row,
+                    )
+                    if deadline:
+                        ride["driverNoShowAt"] = deadline.isoformat()
+                        ride["canReportDriverNoShow"] = datetime.now(deadline.tzinfo) >= deadline
+            else:
+                deadline = rider_no_show_deadline(
+                    row, str(ride["status"] or "").upper(), str(ride["phase"] or "PICKUP").upper(),
+                )
+                if deadline:
+                    ride["riderNoShowAt"] = deadline.isoformat()
+                    ride["canReportRiderNoShow"] = datetime.now(deadline.tzinfo) >= deadline
+            rides.append(ride)
+        self.send_json({"ok": True, "rides": rides}, headers={"Cache-Control": "no-store"})
 
     def api_mobile_ride_dispatch_action(self) -> None:
         user = self.current_user()

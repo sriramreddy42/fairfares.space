@@ -4728,10 +4728,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
             placeholder={tr("4-digit PIN", "4 అంకెల పిన్")} accessibilityLabel={tr("Rider pickup PIN", "ప్రయాణికుడి పికప్ పిన్")} placeholderTextColor="#9ea8ad"
             onChangeText={value => setDriverPinEntry(value.replace(/\D/g, "").slice(0, 4))} />
           <TouchableOpacity style={[styles.driverPinConfirm, driverPinEntry.length !== 4 && styles.driverPinConfirmDisabled]} onPress={() => void startArrivalHandoff()} disabled={driverTripActionBusy || driverPinEntry.length !== 4}><Text style={styles.driverPinConfirmText}>{driverTripActionBusy ? tr("Starting…", "ప్రారంభమవుతోంది…") : startFromArrivalLabel}</Text></TouchableOpacity>
-          {activeAskRide && riderNoShowEligible(activeAskRide) ? <TouchableOpacity style={styles.driverArrivalCancelRide} onPress={() => {
+          {activeAskRide ? <TouchableOpacity style={[styles.driverArrivalCancelRide, !riderNoShowEligible(activeAskRide) && { opacity: 0.55 }]} onPress={() => {
             if (activeAskRide && riderNoShowEligible(activeAskRide)) void updateDriverAskTrip("DRIVER_NO_SHOW");
             else if (activeAskRide) Alert.alert(tr("Not yet", "ఇంకా కాదు"), tr("You can report a rider no-show 10 minutes after marking arrived.", "చేరుకున్నట్లు గుర్తించిన 10 నిమిషాల తర్వాత ప్రయాణికుడు రాలేదని రిపోర్ట్ చేయవచ్చు."));
-          }}><Text style={styles.driverArrivalCancelRideText}>{tr("Rider didn’t arrive", "ప్రయాణికుడు రాలేదు")}</Text></TouchableOpacity> : null}
+          }} accessibilityRole="button" accessibilityLabel={tr("Rider didn’t arrive", "ప్రయాణికుడు రాలేదు")}><Text style={styles.driverArrivalCancelRideText}>{tr("Rider didn’t arrive", "ప్రయాణికుడు రాలేదు")}</Text></TouchableOpacity> : null}
         </View>
       </KeyboardAvoidingView>
     </Modal>
