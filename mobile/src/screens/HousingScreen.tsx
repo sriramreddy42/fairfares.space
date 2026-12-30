@@ -2021,10 +2021,10 @@ export function HousingScreen({
       setExtraPlace(null);
       return;
     }
-    // Once a member taps a result, the selected provider label becomes the
-    // visible/submitted label and its coordinates stay attached to the stop.
-    // Before selection, the input remains exactly what the member typed.
-    const displayValue = place.label;
+    // Keep the member's visible label exactly as entered. Provider results
+    // supply coordinates and resolution metadata only; their formatted label
+    // must not replace the label that appears in Activity, maps, or receipts.
+    const displayValue = typedValue || place.label;
     const stop = personalStop(place, rideForm[selectedField]);
     if (stop && stop.lat != null && stop.lng != null && place.source !== "personal") personal.change(stop, "use");
     if (place.source === "google-place-search" && hasCoordinates) {
