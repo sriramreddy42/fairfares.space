@@ -23196,6 +23196,11 @@ def ride_place_suggestions(city: str, query: str = "", limit: int = 10, *, use_c
                 or re.search(r"\b\d{5}(?:-\d{4})?\b", query)
             )
             if address_shaped_query:
+                # Typeahead must stay fast. Return the exact entered label
+                # immediately; provider coordinate resolution belongs to the
+                # selection/submit path (resolve_exact), not every keystroke.
+                if not resolve_exact:
+                    return entered_address_suggestion()
                 google_place = google_ride_place_text_search(scope_city, query, use_city_bias=use_city_bias)
                 return [google_place] if google_place else entered_address_suggestion()
             return entered_address_suggestion()
