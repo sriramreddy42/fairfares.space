@@ -56,8 +56,15 @@ def mixed_stop_order(offer, stops):
         locked = status in ("EN_ROUTE", "ARRIVED")
         if status != "IN_PROGRESS" and phase != "DROPOFF":
             events.append((-1 if locked else start, 1, dispatch_id))
-        events.append((-1 if locked and phase == "DROPOFF" else end, 0, dispatch_id))
+        # A rider who is merely accepted has not boarded, so their destination
+        # cannot participate in the drop-off ordering yet.  Adding it here
+        # made mixed pickup/drop-off plans contain phantom future drop-offs.
+        if status == "IN_PROGRESS" or phase == "DROPOFF":
+            events.append((-1 if locked and phase == "DROPOFF" else end, 0, dispatch_id))
     pickups = [pos for pos, pickup, _ in events if pickup]
-    if not pickups or min(pos for pos, pickup, _ in events if not pickup) > max(pickups):
+    dropoffs = [pos for pos, pickup, _ in events if not pickup]
+    # Before any rider boards there is no drop-off event to interleave.  The
+    # pickup planner should keep its normal proximity order in that state.
+    if not pickups or not dropoffs or min(dropoffs) > max(pickups):
         return {}
     return {(key, pickup): index for index, (_, pickup, key) in enumerate(sorted(events), 1)}

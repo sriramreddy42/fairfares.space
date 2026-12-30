@@ -9251,6 +9251,7 @@ def init_db() -> None:
         # separate from the final NO_SHOW event so the rider can still review
         # the ride and choose whether to report the driver.
         ensure_column(con, "ride_dispatch_notifications", "rider_no_show_prompt_notified_at", "rider_no_show_prompt_notified_at TEXT")
+        ensure_column(con, "ride_dispatch_notifications", "driver_no_show_prompt_notified_at", "driver_no_show_prompt_notified_at TEXT")
         ensure_column(con, "ride_dispatch_notifications", "cancellation_reason", "cancellation_reason TEXT NOT NULL DEFAULT ''")
         ensure_column(con, "ride_dispatch_notifications", "cancelled_by_user_id", "cancelled_by_user_id INTEGER")
         ensure_column(con, "ride_dispatch_notifications", "started_at", "started_at TEXT")
@@ -20192,7 +20193,7 @@ def notify_ride_driver_proximity(dispatch_id: int, driver_latitude: float, drive
     ride_public_id = clean_text_value(row_value(dispatch, "request_public_id"), 40)
     send_mobile_push_for_users(
         [rider_user_id],
-        f"Your driver is about {threshold} minutes away",
+        f"Your driver is less than {threshold} minutes away",
         "Open FairFares for the latest driver location and pickup details.",
         {
             "type": "CARPOOL_ETA",
@@ -20437,6 +20438,47 @@ def auto_report_unresponsive_riders() -> None:
             )
         except Exception as exc:
             print(f"Automatic rider no-show fallback failed for {ride_id}: {exc}")
+
+
+def notify_driver_rider_no_show_prompts() -> None:
+    """Prompt a driver ten minutes after marking a pickup as arrived."""
+    due: list[tuple[int, str, str, str]] = []
+    now = datetime.now(UTC)
+    with db() as con:
+        rows = con.execute(
+            """
+            SELECT d.id AS dispatch_id, d.driver_user_id, d.responded_at,
+                   d.driver_no_show_prompt_notified_at,
+                   r.public_id, r.origin_label, r.destination_label
+            FROM ride_dispatch_notifications d
+            JOIN ride_posts r ON r.id = d.request_ride_post_id
+            WHERE d.status = 'ARRIVED'
+              AND COALESCE(d.journey_phase, 'PICKUP') = 'PICKUP'
+              AND r.status IN ('ACCEPTED', 'ACTIVE')
+            """
+        ).fetchall()
+        for row in rows:
+            if row_value(row, "driver_no_show_prompt_notified_at"):
+                continue
+            try:
+                arrived = datetime.fromisoformat(str(row_value(row, "responded_at")).replace("Z", "+00:00").replace(" ", "T"))
+            except (TypeError, ValueError):
+                continue
+            if arrived.tzinfo is None:
+                arrived = arrived.replace(tzinfo=UTC)
+            if now < arrived.astimezone(UTC) + timedelta(minutes=10):
+                continue
+            claimed = con.execute(
+                "UPDATE ride_dispatch_notifications SET driver_no_show_prompt_notified_at=CURRENT_TIMESTAMP WHERE id=? AND driver_no_show_prompt_notified_at IS NULL",
+                (int(row_value(row, "dispatch_id") or 0),),
+            )
+            if claimed.rowcount == 1:
+                due.append((int(row_value(row, "driver_user_id") or 0), clean_text_value(row_value(row, "public_id"), 40), clean_text_value(row_value(row, "origin_label"), 90), clean_text_value(row_value(row, "destination_label"), 90)))
+    for driver_user_id, ride_id, origin, destination in due:
+        if not driver_user_id or not ride_id:
+            continue
+        route = " → ".join(value for value in (origin, destination) if value)
+        send_mobile_push_for_users([driver_user_id], "Rider didn’t arrive?", f"You have waited 10 minutes at pickup. Open FairFares to report a rider no-show.{(' ' + route) if route else ''}", {"type": "CARPOOL_STATUS", "rideId": ride_id, "status": "NO_SHOW_PROMPT", "event": "RIDER_NO_SHOW_PROMPT", "target": "activity"})
 
 
 def accommodation_location_point(query: str, search_metro: str = "", allow_refresh: bool = True) -> dict[str, object]:
@@ -24865,10 +24907,18 @@ def replan_active_ride_stops(
         start = point(chosen, "PICKUP") or start
         waiting_pickups.remove(chosen)
 
+    # A confirmed rider is still a pickup, not a drop-off.  Only riders who
+    # have boarded (IN_PROGRESS/ONBOARD) or an explicitly active DROPOFF stop
+    # belong in this queue.  Including every accepted request here caused a
+    # future destination to receive a dropoff_order before its pickup.
     future_dropoffs = [
         row for row in rows
-        if not (locked and int(row_value(row, "dispatch_id") or 0) == int(row_value(locked, "dispatch_id") or 0)
-                and str(row_value(locked, "journey_phase") or "").upper() == "DROPOFF")
+        if (
+            str(row_value(row, "status") or "").upper() == "IN_PROGRESS"
+            or str(row_value(row, "journey_phase") or "").upper() == "DROPOFF"
+        )
+        and not (locked and int(row_value(row, "dispatch_id") or 0) == int(row_value(locked, "dispatch_id") or 0)
+                 and str(row_value(locked, "journey_phase") or "").upper() == "DROPOFF")
     ]
     while future_dropoffs:
         def dropoff_key(row: sqlite3.Row) -> tuple[float, str]:
@@ -25241,6 +25291,36 @@ def apply_ride_dispatch_action(
                 + [int(candidate_id or 0) for candidate_id in redispatch.get("driverUserIds", [])]
             ))
             redispatched_driver_user_ids = [candidate_id for candidate_id in redispatched_driver_user_ids if candidate_id and candidate_id != user_id]
+        # A shared offer remains active while another confirmed rider is still
+        # using it. Once the last rider is cancelled/no-showed, an offer whose
+        # pickup time has passed must leave Upcoming as well. Apply this to
+        # rider-initiated and driver-initiated terminal pickup actions alike.
+        if action in {"CANCELLED", "DRIVER_NO_SHOW", "RIDER_CANCELLED", "RIDER_NO_SHOW"}:
+            if rider_action:
+                offer_rows = con.execute(
+                    """SELECT DISTINCT driver_ride_post_id
+                       FROM ride_dispatch_notifications
+                       WHERE request_ride_post_id = ? AND driver_ride_post_id IS NOT NULL""",
+                    (int(row_value(request_row, "id") or 0),),
+                ).fetchall()
+                offer_ids = [int(row_value(row, "driver_ride_post_id") or 0) for row in offer_rows]
+            else:
+                offer_ids = [int(row_value(notification, "driver_ride_post_id") or 0)]
+            for driver_offer_id in dict.fromkeys(offer_id for offer_id in offer_ids if offer_id):
+                driver_offer_row = con.execute(
+                    "SELECT * FROM ride_posts WHERE id = ? LIMIT 1", (driver_offer_id,)
+                ).fetchone()
+                remaining_rider = con.execute(
+                    """SELECT 1 FROM ride_dispatch_notifications
+                       WHERE driver_ride_post_id = ?
+                         AND status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+                       LIMIT 1""", (driver_offer_id,),
+                ).fetchone()
+                if driver_offer_row and not remaining_rider and ride_post_expired(driver_offer_row):
+                    con.execute(
+                        "UPDATE ride_posts SET status = 'EXPIRED', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'ACTIVE'",
+                        (driver_offer_id,),
+                    )
         updated = con.execute(
             """
             SELECT requests.*,
@@ -25354,7 +25434,7 @@ def apply_ride_dispatch_action(
         is_next_dropoff = str(next_pickup_notification.get("phase") or "").upper() == "DROPOFF"
         send_mobile_push_for_users(
             [int(next_pickup_notification["riderUserId"])],
-            "Your destination is next" if is_next_dropoff else "Your carpool driver is on the way",
+            "Your destination is next" if is_next_dropoff else "You’re next",
             f"Your driver is heading to {next_pickup_notification.get('pickupLabel') or ('your destination' if is_next_dropoff else 'your pickup point')}.",
             {
                 "type": "CARPOOL_STATUS",
@@ -30421,7 +30501,7 @@ def send_mobile_push_for_users(
         priority_carpool_update = (
             notification_type == "CARPOOL_ETA"
             or notification_type == "CARPOOL_DRIVER_ARRIVAL_CHECK"
-            or (notification_type == "CARPOOL_STATUS" and carpool_status in {"EN_ROUTE", "ARRIVED"})
+            or (notification_type == "CARPOOL_STATUS" and carpool_status in {"EN_ROUTE", "ARRIVED", "NO_SHOW_PROMPT"})
         )
         enqueue_mobile_pushes(
             [(int(row_value(row, "user_id") or 0), str(row_value(row, "token") or ""))],
@@ -30582,6 +30662,7 @@ def start_mobile_push_scheduler() -> None:
                 check_expo_push_receipts(500)
                 notify_driver_arrival_fallbacks()
                 notify_rider_no_show_prompts()
+                notify_driver_rider_no_show_prompts()
                 auto_report_unresponsive_riders()
             except Exception as exc:
                 print(f"Mobile push worker failed: {exc}")
@@ -49507,7 +49588,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             ).fetchall()
             incoming = con.execute(
                 """SELECT requests.public_id, requests.ride_type, requests.status,
-                          requests.title, requests.origin_label, requests.destination_label,
+                          requests.title, requests.origin_label, requests.origin_lat, requests.origin_lng,
+                          requests.destination_label, requests.destination_lat, requests.destination_lng,
                           requests.pickup_date, requests.pickup_time, requests.created_at,
                           notifications.status AS dispatch_status,
                           driver_posts.public_id AS matched_ride_id,
@@ -49560,6 +49642,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "title": row_value(row, "title"), "origin": row_value(row, "origin_label"),
             "destination": row_value(row, "destination_label"), "pickupDate": row_value(row, "pickup_date"),
             "pickupTime": row_value(row, "pickup_time"), "createdAt": row_value(row, "created_at"),
+            "originLat": float(row_value(row, "origin_lat") or 0) or None,
+            "originLng": float(row_value(row, "origin_lng") or 0) or None,
+            "destinationLat": float(row_value(row, "destination_lat") or 0) or None,
+            "destinationLng": float(row_value(row, "destination_lng") or 0) or None,
             "ownerUserId": int(row_value(row, "owner_user_id") or 0) or None,
             "ownerName": row_value(row, "owner_name") or "Rider",
             "ownerPhotoUrl": avatar_delivery_path(row_value(row, "owner_photo"), int(row_value(row, "owner_user_id") or 0)),
@@ -49662,7 +49748,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 detail["dispatchStopOrder"] = int(row_value(row, "dispatch_stop_order") or 0)
                 detail["dispatchDropoffOrder"] = int(row_value(row, "dispatch_dropoff_order") or 0)
                 detail["itineraryPickup"] = detail["dispatchStopOrder"] or None
-                detail["itineraryDropoff"] = (detail["dispatchStopOrder"] + 1) if detail["dispatchStopOrder"] else None
+                # Drop-off order is independent of pickup order.  A rider has
+                # no drop-off position until they board, and with multiple
+                # riders pickup N is not necessarily drop-off N+1.
+                detail["itineraryDropoff"] = detail["dispatchDropoffOrder"] or None
                 if str(row_value(row, "dispatch_status") or "").upper() == "COMPLETED":
                     detail["reviewViewerId"] = user_id
         else:
@@ -50172,7 +50261,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             row = con.execute("""SELECT r.*, d.driver_user_id, d.status, d.journey_phase, d.driver_ride_post_id,
                 d.request_ride_post_id
                 FROM ride_posts r JOIN ride_dispatch_notifications d ON d.request_ride_post_id = r.id
-                WHERE r.public_id = ? AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS') LIMIT 1""", (ride_id,)).fetchone()
+                WHERE r.public_id = ? AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+                ORDER BY CASE d.status
+                    WHEN 'ARRIVED' THEN 0 WHEN 'EN_ROUTE' THEN 1
+                    WHEN 'IN_PROGRESS' THEN 2 WHEN 'ACCEPTED' THEN 3 ELSE 9 END,
+                    d.responded_at DESC, d.id DESC
+                LIMIT 1""", (ride_id,)).fetchone()
             if not row:
                 self.send_json({"ok": False, "error": "Active ride not found."}, 404)
                 return
@@ -50180,6 +50274,21 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             if user_id not in {int(row_value(row, "user_id") or 0), int(row_value(row, "driver_user_id") or 0)}:
                 self.send_json({"ok": False, "error": "You are not a participant in this ride."}, 403)
                 return
+            # The client normally selects the server-promoted stop, but the
+            # route endpoint must enforce that invariant as well.  A driver
+            # may not request navigation to a later rider while another stop
+            # on the same offer is still EN_ROUTE or ARRIVED.
+            if user_id == int(row_value(row, "driver_user_id") or 0):
+                active_stop = con.execute(
+                    """SELECT id FROM ride_dispatch_notifications
+                       WHERE driver_ride_post_id = ?
+                         AND status IN ('EN_ROUTE', 'ARRIVED')
+                       LIMIT 1""",
+                    (int(row_value(row, "driver_ride_post_id") or 0),),
+                ).fetchone()
+                if active_stop and int(row_value(active_stop, "id") or 0) != int(row_value(row, "id") or 0):
+                    self.send_json({"ok": False, "error": "Finish the current stop before requesting the next route."}, 409)
+                    return
             server_phase = str(row_value(row, "journey_phase") or "PICKUP").upper()
             if phase not in {"PICKUP", "ONBOARD", "DROPOFF"}:
                 self.send_json({"ok": False, "error": "A valid ride phase is required."}, 400)

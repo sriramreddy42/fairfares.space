@@ -1,4 +1,5 @@
 import type { RidePost } from "../types";
+import { compactRideRoute } from "./rideLabels";
 
 export function ridePickupTimestamp(ride: RidePost) {
   const explicit = Date.parse(ride.pickupAt || "");
@@ -18,7 +19,11 @@ export function rideHasPassedPickup(ride: RidePost, now = Date.now()) {
 
 export function rideNoShowEligible(ride: RidePost, now = Date.now()) {
   const status = (ride.dispatchStatus || ride.status || "").toUpperCase();
-  if (ride.activityRole !== "MINE" || ride.role !== "RIDER" || (ride.dispatchPhase || "PICKUP").toUpperCase() !== "PICKUP") return false;
+  // Activity summary/detail responses from older records may omit `role`.
+  // The activity role already identifies the rider-owned dispatch; reject an
+  // explicit driver row but do not hide the rider's no-show action merely
+  // because the optional role field was absent.
+  if (ride.activityRole !== "MINE" || ride.role === "DRIVER" || (ride.dispatchPhase || "PICKUP").toUpperCase() !== "PICKUP") return false;
   // A later rider must wait for the earlier pickup to resolve. This client
   // guard mirrors the server stop-order check and prevents an old scheduled
   // pickup clock from surfacing the same no-show action during rider 1's leg.
@@ -66,7 +71,7 @@ export function cancellationWarning(ride: RidePost, now = Date.now()) {
   const impact = remaining <= 0
     ? "Late cancellation may count against your account. Repeated cancellations can add a “Frequently cancels” label or lead to account restrictions."
     : "Repeated cancellations can add a “Frequently cancels” label to your profile.";
-  return [`${ride.origin} → ${ride.destination}`, timing,
+  return [compactRideRoute(ride.origin, ride.destination), timing,
     impact,
     `${person} will be notified.`].join("\n\n");
 }

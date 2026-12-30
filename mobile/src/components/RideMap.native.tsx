@@ -36,7 +36,10 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
     mapRef.current.fitToCoordinates([origin, ...(routeCoordinates || []), ...waypoints, destination], {
       // The active-trip header and bottom stop metadata sit over the map.
       // Reserve space for both so endpoint markers are not hidden underneath.
-      edgePadding: tight ? { top: 72, right: 28, bottom: 82, left: 28 } : { top: 112, right: 48, bottom: 104, left: 48 },
+      // The compact active-trip map has a status banner at the top and route
+      // metadata at the bottom. Keep both endpoint markers outside those
+      // overlays instead of allowing the camera to bury a pin underneath.
+      edgePadding: tight ? { top: 104, right: 28, bottom: 112, left: 28 } : { top: 112, right: 48, bottom: 104, left: 48 },
       animated: false
     });
   };

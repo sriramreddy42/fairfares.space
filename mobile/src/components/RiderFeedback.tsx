@@ -6,6 +6,7 @@ import { rateCompletedRide } from "../api/client";
 import { useLanguage } from "../i18n";
 import type { RidePost } from "../types";
 import { recentRiderTrip } from "../utils/completedRide";
+import { compactRideRoute } from "../utils/rideLabels";
 
 export function RiderFeedback({ rows, userId, onRated }: {
   rows: RidePost[]; userId: number; onRated: (id: string, score: number) => void;
@@ -54,7 +55,7 @@ export function RiderFeedback({ rows, userId, onRated }: {
       <View style={{ backgroundColor: "#192420", borderRadius: 22, padding: 20, gap: 12, alignItems: "center" }}>
         <Text style={{ color: "#75e0b3", fontWeight: "700" }}>{te ? "ప్రయాణం పూర్తయింది" : "Trip completed"}</Text>
         <Text style={{ color: "white", fontSize: 21, fontWeight: "700", textAlign: "center" }}>{te ? "మీ డ్రైవర్‌కు రేటింగ్ ఇవ్వండి" : "Rate your driver"}</Text>
-        <Text style={{ color: "#dae5df", textAlign: "center" }}>{ride.acceptedDriverName}{"\n"}{ride.origin} → {ride.destination}</Text>
+        <Text style={{ color: "#dae5df", textAlign: "center" }}>{ride.acceptedDriverName}{"\n"}{compactRideRoute(ride.origin, ride.destination)}</Text>
         <View style={{ flexDirection: "row" }}>{[1,2,3,4,5].map(n =>
           <TouchableOpacity key={n} accessibilityRole="button" accessibilityState={{ selected: n === score }} accessibilityLabel={te ? `5లో ${n}` : `${n} out of 5`} disabled={busy} onPress={() => select(n)} style={{ width: 44, minHeight: 44 }}>
             <Text style={{ color: n <= score ? "#ffce60" : "#9eaba6", fontSize: 34, textAlign: "center" }}>{n <= score ? "★" : "☆"}</Text>

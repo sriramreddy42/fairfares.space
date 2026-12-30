@@ -1,4 +1,5 @@
 import { chatRideContact } from "../utils/rideContact";
+import { compactRideRoute } from "../utils/rideLabels";
 import { callRide } from "../utils/callRide";
 import { recordStoreActivity } from "../utils/storeReview";
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -1386,7 +1387,7 @@ function listingPosterName(post: HousingPost | null) {
 
 function rideContextLabel(ride: RidePost | null) {
   if (!ride) return "";
-  return ride.title || [ride.origin, ride.destination].filter(Boolean).join(" -> ") || "FairFares ride";
+  return ride.title || compactRideRoute(ride.origin, ride.destination).replace(" → ", " -> ") || "FairFares ride";
 }
 
 function rideOwnerName(ride: RidePost | null) {

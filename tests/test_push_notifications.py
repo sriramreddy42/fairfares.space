@@ -945,7 +945,7 @@ class PushNotificationTest(unittest.TestCase):
         self.add_token(first)
         self.add_token(second)
         with patch.object(app.threading, "Thread", DeferredThread), patch.object(app, "send_expo_push", return_value={}) as send:
-            app.enqueue_mobile_pushes([(self.user_id, first), (self.user_id, second)], "Your driver is about 5 minutes away",
+            app.enqueue_mobile_pushes([(self.user_id, first), (self.user_id, second)], "Your driver is less than 5 minutes away",
                 "Pickup details", {"type":"CARPOOL_ETA","rideId":"r","etaMinutes":5})
             with app.db() as con:
                 con.execute("UPDATE mobile_push_tokens SET push_language='te' WHERE token=?", (first,))
@@ -953,7 +953,7 @@ class PushNotificationTest(unittest.TestCase):
             sent = {c.args[0][0]: c.args for c in send.call_args_list}
             self.assertIn("5 నిమిషాల్లో", sent[first][1])
             self.assertEqual(sent[first][3]["rideId"], "r")
-            self.assertEqual(sent[second][1], "Your driver is about 5 minutes away")
+            self.assertEqual(sent[second][1], "Your driver is less than 5 minutes away")
             send.reset_mock()
             app.enqueue_mobile_pushes([(self.user_id, first)], "Test", "Testing", {"type":"NOTIFICATION_TEST"}, deliver_now=True)
             self.assertIn("నోటిఫికేషన్", send.call_args.args[1])

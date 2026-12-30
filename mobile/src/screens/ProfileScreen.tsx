@@ -18,6 +18,7 @@ import { pickCompressedImages } from "../utils/imageUpload";
 import { syncChatIdentityRecovery } from "../utils/chatRecovery";
 import { avatarInitials } from "../utils/text";
 import { useLanguage } from "../i18n";
+import { compactRideRoute } from "../utils/rideLabels";
 
 type Props = {
   data: BootstrapPayload | null;
@@ -274,7 +275,7 @@ export function ProfileScreen({
       return {
         id: `${ride.activityRole || "ride"}-${ride.id}`,
         sourceId: ride.id,
-        title: `${ride.origin || "Pickup"} → ${ride.destination || "Destination"}`,
+        title: compactRideRoute(ride.origin, ride.destination),
         meta: [carpoolHistoryView === "requests" ? requestType : "Seat listing", ride.pickupDate || ride.startDate, ride.pickupTime].filter(Boolean).join(" · ") || "Timing open",
         status,
         current: !PAST_RIDE_STATUSES.has(status.toUpperCase()) && !ride.isExpired,

@@ -249,6 +249,11 @@ function cleanRoutePoint(value?: string) {
   const raw = (value || "").replace(/\s+/g, " ").trim();
   if (!raw || isCoordinateOnly(raw)) return "";
   if (/^current location$/i.test(raw)) return "Current location";
+  // Older rides may contain a provider-formatted city label such as
+  // "Colorado Springs, CO, El Paso County, United States of America".
+  // Keep the saved label readable without shortening real street addresses.
+  const cityState = raw.match(/^(.+?,\s*[A-Z]{2})(?:,\s*[^,]+ County)?(?:,\s*United States(?: of America)?)?$/i);
+  if (cityState) return cityState[1].trim();
   return raw;
 }
 

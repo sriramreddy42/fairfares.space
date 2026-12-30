@@ -348,14 +348,14 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         app.notify_ride_driver_proximity(dispatch_id, 39.75, -104.99)
         self.assertEqual(mock_push.call_count, 1)
         self.assertEqual(mock_push.call_args.args[0], [self.rider_id])
-        self.assertEqual(mock_push.call_args.args[1], "Your driver is about 10 minutes away")
+        self.assertEqual(mock_push.call_args.args[1], "Your driver is less than 10 minutes away")
         self.assertEqual(mock_push.call_args.args[3]["event"], "DRIVER_10_MINUTES_AWAY")
 
         mock_summary.return_value = {"distanceMiles": 1.8, "etaMinutes": 5, "source": "TEST"}
         app.notify_ride_driver_proximity(dispatch_id, 39.76, -104.98)
         app.notify_ride_driver_proximity(dispatch_id, 39.76, -104.98)
         self.assertEqual(mock_push.call_count, 2)
-        self.assertEqual(mock_push.call_args.args[1], "Your driver is about 5 minutes away")
+        self.assertEqual(mock_push.call_args.args[1], "Your driver is less than 5 minutes away")
         self.assertEqual(mock_push.call_args.args[3]["event"], "DRIVER_5_MINUTES_AWAY")
 
         with app.db() as con:
@@ -2044,7 +2044,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(first_dispatch["status"], "IN_PROGRESS")
         self.assertEqual(second_dispatch["status"], "EN_ROUTE")
         self.assertTrue(any(
-            call.args[0] == [rider_two_id] and call.args[1] == "Your carpool driver is on the way"
+            call.args[0] == [rider_two_id] and call.args[1] == "You’re next"
             for call in mock_push.call_args_list
         ))
 
@@ -2478,7 +2478,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(rows[int(second["id"])]["status"], "EN_ROUTE")
         self.assertEqual(rows[int(second["id"])]["stop_order"], 1)
         self.assertTrue(any(
-            call.args[0] == [rider_two_id] and call.args[1] == "Your carpool driver is on the way"
+            call.args[0] == [rider_two_id] and call.args[1] == "You’re next"
             for call in mock_push.call_args_list
         ))
 
@@ -2758,7 +2758,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(rows[second["id"]]["status"], "EN_ROUTE")
         self.assertEqual(rows[second["id"]]["journey_phase"], "PICKUP")
         self.assertEqual(rows[second["id"]]["stop_order"], 1)
-        self.assertTrue(any(call.args[0] == [rider_two_id] and call.args[1] == "Your carpool driver is on the way" for call in mock_push.call_args_list))
+        self.assertTrue(any(call.args[0] == [rider_two_id] and call.args[1] == "You’re next" for call in mock_push.call_args_list))
 
     @patch.object(app, "send_mobile_push_for_users")
     def test_rider_cannot_report_missing_driver_before_pickup_grace(self, _mock_push):
@@ -2855,7 +2855,7 @@ class RideCarpoolMatchingTest(unittest.TestCase):
         self.assertEqual(rows[second["id"]]["stop_order"], 1)
         self.assertTrue(any(
             call.args[0] == [second_rider_id]
-            and call.args[1] == "Your carpool driver is on the way"
+            and call.args[1] == "You’re next"
             for call in mock_push.call_args_list
         ))
 

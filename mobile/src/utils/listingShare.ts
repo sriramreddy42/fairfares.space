@@ -1,5 +1,6 @@
 import { Platform, Share } from "react-native";
 import { Community, HousingActivityPost, HousingPost, RidePost } from "../types";
+import { compactRideRoute } from "./rideLabels";
 
 const PUBLIC_SITE_URL = "https://www.fairfare.space";
 const SHARE_PREVIEW_VERSION = "3";
@@ -36,7 +37,7 @@ export async function shareCarpoolListing(ride: RidePost) {
   const params = new URLSearchParams();
   params.set("rideId", ride.id);
   const url = versionedShareUrl(`${PUBLIC_SITE_URL}/carpool/open?${params.toString()}`);
-  const route = `${compact(ride.origin, "Pickup area")} → ${compact(ride.destination, "Destination")}`;
+  const route = compactRideRoute(ride.origin, ride.destination);
   const timing = [ride.pickupDate, ride.pickupTime].filter(Boolean).join(" · ");
   const seats = Number(ride.seats || 1);
   const contribution = Number(ride.contributionPerSeat || 0);

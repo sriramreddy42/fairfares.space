@@ -1721,6 +1721,20 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     return driverActive || riderActive || null;
   }, [activeRideActivity, driverPickupSequence]);
   const activeAskRideIsDriver = activeAskRide?.activityRole === "DRIVER_NOTIFICATION";
+  const [preStartDriverPoint, setPreStartDriverPoint] = useState<{ latitude: number; longitude: number } | null>(null);
+  useEffect(() => {
+    if (!activeAskRideIsDriver || String(activeAskRide?.dispatchStatus || activeAskRide?.status || "").toUpperCase() !== "ACCEPTED") {
+      setPreStartDriverPoint(null);
+      return undefined;
+    }
+    let cancelled = false;
+    void Location.getForegroundPermissionsAsync().then(async (permission) => {
+      if (cancelled || !permission.granted) return;
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null);
+      if (!cancelled && position) setPreStartDriverPoint({ latitude: position.coords.latitude, longitude: position.coords.longitude });
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [activeAskRideIsDriver, activeAskRide?.id, activeAskRide?.dispatchStatus, activeAskRide?.status]);
   const hydratedRideDetails = useRef(new Set<string>());
   useEffect(() => {
     const ride = activeAskRide;
@@ -1843,7 +1857,18 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
           setWaitingEta(eta ? {id: activeAskRide.id, ...eta} : null);
         }
         if (!response.available || !response.location) {
-          setActiveRideDriverLocation(null);
+          // Keep the last real driver coordinate during a temporary API/GPS
+          // gap. The map can show the car with a stale/last-known state; only
+          // use the saved driver start when no GPS coordinate has ever arrived.
+          setActiveRideDriverLocation(current => {
+            if (!current || current.rideId !== activeAskRide.id) return null;
+            return {
+              ...current,
+              ageSeconds: current.fixTime == null ? undefined : Math.max(0, (Date.now() - current.fixTime) / 1000),
+              stale: true,
+              etaMinutes: null,
+            };
+          });
           return;
         }
         const nextLocation = {
@@ -3869,17 +3894,18 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         latitude: pickup.pickupLatitude,
         longitude: pickup.pickupLongitude,
         label: `${tr("Rider", "రైడర్")} ${pickup.order} ${tr("pickup", "పికప్")}`,
-        navigationLabel: `${tr("Rider", "రైడర్")} ${pickup.order} ${tr("pickup", "పికప్")}`,
+        navigationLabel: pickup.pickupLabel || `${tr("Rider", "రైడర్")} ${pickup.order} ${tr("pickup", "పికప్")}`,
         rideId: pickup.rideId,
       }));
     // The pickup sequence is loaded independently. Keep the active rider on
     // the map during the short interval before that request completes.
     if (activeRidePickup && !pickups.some((pickup) => pickup.rideId === activeAskRide?.id)) {
+      const pickupLabel = activeAskRide?.origin || `${tr("Rider", "రైడర్")} 1 ${tr("pickup", "పికప్")}`;
       pickups.unshift({
         latitude: activeRidePickup.latitude,
         longitude: activeRidePickup.longitude,
-        label: `${tr("Rider", "రైడర్")} 1 ${tr("pickup", "పికప్")}`,
-        navigationLabel: `${tr("Rider", "రైడర్")} 1 ${tr("pickup", "పికప్")}`,
+        label: pickupLabel,
+        navigationLabel: pickupLabel,
         rideId: activeAskRide?.id || "",
       });
     }
@@ -3904,8 +3930,8 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         return point ? {
           latitude: point.latitude,
           longitude: point.longitude,
-          label: "",
-          navigationLabel: `${tr("Rider", "రైడర్")} ${ride.dispatchDropoffOrder || 1} ${tr("drop-off", "డ్రాప్-ఆఫ్")}`,
+          label: ride.destination || `${tr("Rider", "రైడర్")} ${ride.dispatchDropoffOrder || 1} ${tr("drop-off", "డ్రాప్-ఆఫ్")}`,
+          navigationLabel: ride.destination || `${tr("Rider", "రైడర్")} ${ride.dispatchDropoffOrder || 1} ${tr("drop-off", "డ్రాప్-ఆఫ్")}`,
           rideId: ride.id,
           phase: String(ride.dispatchPhase || "PICKUP").toUpperCase(),
           order: Number(ride.dispatchDropoffOrder || 0),
@@ -3984,10 +4010,12 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     activeRideDriverStart, hasActiveRideDriverLocation ? activeRideLiveDriverPoint : null
   );
   const routeOrigin = activeAskRideIsDriver
-    ? (hasActiveRideDriverLocation ? activeRideLiveDriverPoint : activeRideDriverStart)
+    ? (hasActiveRideDriverLocation ? activeRideLiveDriverPoint : preStartDriverPoint ?? activeRideDriverStart)
     : riderRoute?.origin;
   const mapOriginLabel = hasActiveRideDriverLocation
     ? activeDriverLocationFresh ? tr("Driver live location", "డ్రైవర్ ప్రత్యక్ష స్థానం") : tr("Last driver location", "డ్రైవర్ చివరి స్థానం")
+    : activeAskRideIsDriver && preStartDriverPoint
+      ? tr("Your current location", "మీ ప్రస్తుత స్థానం")
     : riderRoute?.kind === "pickup" ? tr("Your pickup", "మీ పికప్") : tr("Driver start", "డ్రైవర్ ప్రారంభ స్థలం");
   const activeRideMapDestination = activeAskRideIsDriver
     ? activeRideRemainingStops[0] || activeRidePickup
@@ -4002,8 +4030,15 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   // other passenger's stop.
   const showPlannedRoute = !liveTrip && !activeAskRideIsDriver && (!riderRoute || riderRoute.kind === "stop" ||
     (riderRoute.kind === "start" && activeRidePickup && rideMapDistanceMiles(riderRoute.origin, activeRidePickup) < 0.05));
-  const mapStart = showPlannedRoute ? plannedMap?.origin : routeOrigin ?? plannedMap?.origin ?? activeRideMapDestination;
-  const mapEnd = showPlannedRoute ? plannedMap?.destination : activeRideMapDestination ?? plannedMap?.destination ?? mapStart;
+  // Before the driver starts, preview the operational leg (driver start to
+  // this rider's pickup), rather than drawing the rider's full trip and then
+  // placing a car at the pickup pin.
+  const mapStart = showPlannedRoute
+    ? (activeRideDriverStart ?? plannedMap?.origin)
+    : routeOrigin ?? plannedMap?.origin ?? activeRideMapDestination;
+  const mapEnd = showPlannedRoute
+    ? (activeRidePickup ?? plannedMap?.destination)
+    : activeRideMapDestination ?? plannedMap?.destination ?? mapStart;
   const activeRideCanRenderMap = Boolean(activeAskRide
     && (!activeAskRide.isExpired || rideNoShowEligible(activeAskRide))
     && (!["EXPIRED", "CANCELLED", "RIDER_CANCELLED", "NO_SHOW", "DELETED", "DECLINED", "COMPLETED"].includes(activeRideStatus)
@@ -4057,9 +4092,9 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         });
         if (!cancelled && result.ok && result.coordinates?.length) setActiveRideRouteCoordinates(result.coordinates);
       } catch {
-        // Keep the last successful road geometry during transient route,
-        // provider, or driver-location failures. Clearing it here makes the
-        // map visibly jump back to a misleading straight-line fallback.
+        // Keep the coordinate pins visible during a transient route-provider
+        // failure. The polyline may fall back to the dashed coordinate line;
+        // retaining an old polyline here could point to a different stop.
       }
     };
     void refresh();
@@ -4067,9 +4102,8 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   }, [activeAskRide?.id, routeRideId, routePhase, routeActive, routeDriverPoint?.latitude, routeDriverPoint?.longitude, routeTarget?.latitude, routeTarget?.longitude, activeRideCanRenderMap, locationRefreshKey]);
   const activeRidePickupWaypoints = useMemo(() => {
     // The active map ends at the current operational stop. Do not also pass
-    // that same stop as a waypoint; doing so made one rider appear as two
-    // identical pickup stops in external Maps. Future stops are handled by
-    // the explicit next-pickup navigation action.
+    // that same stop as a waypoint; future stops remain in the itinerary and
+    // are loaded when the current stop is completed.
     return [] as Array<{ latitude: number; longitude: number; label?: string; navigationLabel?: string }>;
   }, []);
   const activeRideEtaLabel = activeDriverLocationFresh && activeRideMapDriverLocation?.etaMinutes != null && activeRideMapDriverLocation.source !== "STRAIGHT_LINE"
@@ -4141,7 +4175,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     : tr("Start to destination 1", "గమ్యం 1కి బయలుదేరండి");
   const openActiveRideMap = () => {
     if (!activeRideMapDestination) { onOpenRides("activity", activeAskRide?.id); return; }
-    const pointText = (point: { latitude: number; longitude: number; navigationLabel?: string }) => point.navigationLabel?.trim() || `${point.latitude},${point.longitude}`;
+    // Always navigate to the stored coordinate. Passing a display label to
+    // Apple/Google Maps lets their geocoder reinterpret it and can send the
+    // driver to a different place than the agreed pickup.
+    const pointText = (point: { latitude: number; longitude: number; navigationLabel?: string }) => `${point.latitude},${point.longitude}`;
     // Google Maps accepts a full waypoint route on iOS and Android. This is
     // intentionally a universal link: with Google Maps installed it opens the
     // native app; otherwise it opens a usable directions page. Apple Maps only
@@ -4168,7 +4205,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       openActiveRideMap();
       return;
     }
-    const pointText = (point: { latitude: number; longitude: number; navigationLabel?: string }) => point.navigationLabel?.trim() || `${point.latitude},${point.longitude}`;
+    const pointText = (point: { latitude: number; longitude: number; navigationLabel?: string }) => `${point.latitude},${point.longitude}`;
     // Start from the driver's current/shared point and include every future
     // agreed stop. Completed stops are excluded, so Maps never routes the
     // driver backwards to a rider who is already onboard or dropped off.
@@ -4492,11 +4529,26 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
         {activeRideCanRenderMap ? <View style={styles.activeRideAskMapShell}><TouchableOpacity style={styles.activeRideAskMap} onPress={openActiveRideMap} activeOpacity={0.9} accessibilityRole="button" accessibilityLabel={tr("Open route in Maps", "మ్యాప్‌లో దారి చూడండి")} accessibilityHint={startHint || undefined}>
           <EmbeddedRideMap key={`active-ride-map:${activeAskRide.id}:${showPlannedRoute}:${activeAskRide.dispatchPhase}:${activeRidePickupWaypoints.length}:${activeAskRideIsDriver ? "driver" : "rider"}`} origin={mapStart!} destination={mapEnd!} preview={!hasActiveRideDriverLocation}
             routeCoordinates={activeRideRouteCoordinates}
-            originLabel={showPlannedRoute || !routeOrigin ? tr("Pickup", "పికప్") : mapOriginLabel}
-            destinationLabel={showPlannedRoute ? (agreedDestination ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")) : activeAskRideIsDriver ? (activeRideRemainingStops[0]?.label || tr("Route destination", "గమ్యం")) : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")}
+            originLabel={showPlannedRoute
+              ? (activeRideDriverStart ? tr("Driver start", "డ్రైవర్ ప్రారంభ స్థలం") : tr("Pickup", "పికప్"))
+              : !routeOrigin ? tr("Pickup", "పికప్") : mapOriginLabel}
+            destinationLabel={showPlannedRoute
+              ? tr("Your pickup", "మీ పికప్")
+              : activeAskRideIsDriver
+                ? (activeRideRemainingStops[0]?.label || tr("Route destination", "గమ్యం"))
+                : activeRideIsDropoff ? tr("Your destination", "మీ గమ్యం") : tr("Your pickup", "మీ పికప్")}
             originPhotoUrl={!activeAskRideIsDriver && !showPlannedRoute ? activeAskRide.ownerPhotoUrl : undefined}
             destinationPhotoUrl={activeAskRideIsDriver ? activeMapRider?.ownerPhotoUrl : undefined}
-            originMarker="driver" destinationMarker={activeAskRideIsDriver ? "pin" : "you"} waypoints={activeRidePickupWaypoints} tight interactive={false} headingUp={activeAskRideIsDriver && routeActive} />
+            // Before live GPS starts, or during a temporary GPS gap, keep the
+            // car marker at the driver's saved start point. Once GPS arrives
+            // it moves to the live coordinate. Never use the rider's pickup
+            // pin as the car fallback.
+            originMarker={activeAskRideIsDriver || hasActiveRideDriverLocation || (!activeRideIsDropoff && Boolean(activeRideDriverStart)) ? "driver" : "pin"}
+            // The rider's agreed pickup must remain a fixed pin. The driver's
+            // live car is a separate origin marker; never replace the pickup
+            // pin with the rider/device marker when live GPS is available.
+            destinationMarker="pin"
+            waypoints={activeRidePickupWaypoints} tight interactive={false} headingUp={activeAskRideIsDriver && routeActive} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,.72)", "rgba(0,0,0,.20)", "rgba(0,0,0,0)"]} style={styles.activeRideAskMapTopFade} />
           <LinearGradient pointerEvents="none" colors={["rgba(0,0,0,0)", "rgba(0,0,0,.18)", "rgba(0,0,0,.78)"]} style={styles.activeRideAskMapBottomFade} />
           <View pointerEvents="box-none" style={styles.activeRideMapHeader}>
@@ -4522,6 +4574,21 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
             </View>
           </View>
           {activeRideStatus === "ARRIVED" && !activeAskRideIsDriver && activeRidePhase === "PICKUP" && activeAskRide.pickupPin ? <View pointerEvents="none" style={styles.activeRideAskPickupPin}><Text style={styles.activeRideAskPickupPinLabel}>{tr("PICKUP PIN", "పికప్ పిన్")}</Text><Text style={styles.activeRideAskPickupPinValue}>{activeAskRide.pickupPin}</Text></View> : null}
+          {!activeAskRideIsDriver && !['COMPLETED', 'CANCELLED', 'RIDER_CANCELLED', 'NO_SHOW', 'EXPIRED'].includes(activeRideStatus) ? <View pointerEvents="none" style={styles.activeRideAskDriverBadge}>
+            <UserAvatar
+              photoUrl={activeAskRideIsDriver ? user?.profilePhotoUrl : activeAskRide.ownerPhotoUrl}
+              style={styles.activeRideAskDriverAvatar}
+              imageStyle={styles.activeRideAskDriverAvatarImage}
+              fallback={<Text style={styles.activeRideAskDriverInitials}>{avatarInitials(activeAskRideIsDriver ? user?.name || "You" : activeAskRide.acceptedDriverName || activeAskRide.ownerName || "Driver", activeAskRideIsDriver ? "Y" : "D")}</Text>}
+            />
+            <View style={styles.activeRideAskPlate}>
+              <View style={[styles.activeRideAskPlateBolt, styles.activeRideAskPlateBoltLeft]} />
+              <View style={[styles.activeRideAskPlateBolt, styles.activeRideAskPlateBoltRight]} />
+              <Text style={styles.activeRideAskPlateLabel}>{activeAskRideIsDriver ? "RIDER" : activeAskRide.acceptedVehicleState || "VEHICLE"}</Text>
+              <View style={styles.activeRideAskPlateRule} />
+              <Text style={styles.activeRideAskPlateText} numberOfLines={1}>{activeAskRideIsDriver ? activeAskRide.ownerName || "Your rider" : activeAskRide.acceptedVehiclePlate || activeAskRide.acceptedVehicleNumber || "Not listed"}</Text>
+            </View>
+          </View> : null}
           <View pointerEvents="none" style={[styles.activeRideAskMapMetaRow, activeAskRideIsDriver && styles.driverMapStop]}>
             <View style={activeAskRideIsDriver ? styles.driverMapStopBadge : styles.riderMapRoute}>
               <Text style={styles.activeRideAskDistance} numberOfLines={1} adjustsFontSizeToFit>{activeDriverPickupLabel || (progress && activeRideIsDropoff && stopName.trim()

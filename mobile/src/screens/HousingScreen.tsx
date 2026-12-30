@@ -19,6 +19,7 @@ import { HousingCard } from "../components/HousingCard";
 import { DateTimeField } from "../components/DateTimeField";
 import { EmbeddedRideMap, RideMapPoint } from "../components/RideMap";
 import { nextRideQueueChoice } from "../utils/rideQueue";
+import { compactRideRoute } from "../utils/rideLabels";
 import { SectionHeader } from "../components/SectionHeader";
 import { UserAvatar } from "../components/UserAvatar";
 import { MemberRatingsSheet } from "../components/MemberRatingsSheet";
@@ -2021,10 +2022,12 @@ export function HousingScreen({
       setExtraPlace(null);
       return;
     }
-    // Keep the member's visible label exactly as entered. Provider results
-    // supply coordinates and resolution metadata only; their formatted label
-    // must not replace the label that appears in Activity, maps, or receipts.
-    const displayValue = typedValue || place.label;
+    // A real suggestion selection must replace the partially typed query with
+    // the selected label. Only text-only/manual resolution results keep the
+    // member's wording; otherwise the input, Activity, maps, and receipts can
+    // disagree about which place was selected.
+    const keepsTypedLabel = ["entered-address", "geocoded", "previous-selection"].includes(place.source);
+    const displayValue = keepsTypedLabel ? (typedValue || place.label) : place.label;
     const stop = personalStop(place, rideForm[selectedField]);
     if (stop && stop.lat != null && stop.lng != null && place.source !== "personal") personal.change(stop, "use");
     if (place.source === "google-place-search" && hasCoordinates) {
@@ -2918,6 +2921,8 @@ export function HousingScreen({
     const raw = String(value || "").replace(/\s+/g, " ").trim();
     if (!raw || /^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(raw)) return "";
     if (/^current location$/i.test(raw)) return "Current location";
+    const cityState = raw.match(/^(.+?,\s*[A-Z]{2})(?:,\s*[^,]+ County)?(?:,\s*United States(?: of America)?)?$/i);
+    if (cityState) return cityState[1].trim();
     return raw;
   }
 
@@ -3102,7 +3107,7 @@ export function HousingScreen({
                     };
                     return <View key={repeatGroup} style={styles.rideOwnerRequestCard}>
                       <Text style={styles.rideOwnerRequestTitle}>{ride.ownerName} · {days.length} {language === "te" ? "తేదీలు" : "dates"}</Text>
-                      <Text style={styles.rideOwnerRequestRoute}>{ride.origin} → {ride.destination} · {ride.pickupTime}</Text>
+                      <Text style={styles.rideOwnerRequestRoute}>{cleanRideRoutePoint(ride.origin)} → {cleanRideRoutePoint(ride.destination)} · {ride.pickupTime}</Text>
                       <Text style={styles.rideOwnerRequestFact}>{ride.seats} {language === "te" ? (ride.seats === 1 ? "సీటు" : "సీట్లు") : (ride.seats === 1 ? "seat" : "seats")}</Text>
                       <RepeatDates days={days} initial={days.map(d => d.id)} busy={rideActivityBusy}
                         confirm={language === "te" ? "అంగీకరించండి" : "Accept selected"}
@@ -3128,7 +3133,7 @@ export function HousingScreen({
                             : ride.isExpired ? "Expired" : isIncoming || isRiderTrip ? statusLabel : "Listed"}
                         </Text>
                       </View>
-                      <Text style={styles.rideOwnerRequestRoute}>{ride.origin} → {ride.destination}</Text>
+                      <Text style={styles.rideOwnerRequestRoute}>{cleanRideRoutePoint(ride.origin)} → {cleanRideRoutePoint(ride.destination)}</Text>
                       <View style={styles.rideOwnerRequestFacts}>
                         <Text style={styles.rideOwnerRequestFact}>{formatRidePickupDropDetail(ride) || "Pickup/drop-off calculating"}</Text>
                         <Text style={styles.rideOwnerRequestFact}>{formatRideTotalDetour(ride)}</Text>
@@ -3257,16 +3262,16 @@ export function HousingScreen({
                           <Text style={styles.rideOwnerChatText}>{sentRideIds.includes(ride.id) ? "✓ Sent" : "Message"}</Text>
                         </TouchableOpacity>
                         {!isIncoming ? (
-                          <TouchableOpacity style={styles.rideOwnerChatButton} onPress={() => void shareCarpoolListing(ride)} accessibilityRole="button" accessibilityLabel={`Share carpool from ${ride.origin} to ${ride.destination}`}>
+                          <TouchableOpacity style={styles.rideOwnerChatButton} onPress={() => void shareCarpoolListing(ride)} accessibilityRole="button" accessibilityLabel={`Share carpool ${compactRideRoute(ride.origin, ride.destination)}`}>
                             <Text style={styles.rideOwnerChatText}>↗ Share</Text>
                           </TouchableOpacity>
                         ) : null}
                         {ownerTarget === "listings" && !ride.isExpired && status === "LISTED" && !rideActivityRows.some(item => item.matchedRideId === ride.id && ["ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(item.dispatchStatus || "")) ? (
                           <View style={styles.rideOwnerRequestActionRow}>
-                            <TouchableOpacity style={styles.rideOwnerChatButton} onPress={() => editListedRide(ride)} disabled={rideActivityBusy} accessibilityRole="button" accessibilityLabel={`Edit ride listing from ${ride.origin} to ${ride.destination}`}>
+                            <TouchableOpacity style={styles.rideOwnerChatButton} onPress={() => editListedRide(ride)} disabled={rideActivityBusy} accessibilityRole="button" accessibilityLabel={`Edit ride listing ${compactRideRoute(ride.origin, ride.destination)}`}>
                               <Text style={styles.rideOwnerChatText}>Edit listing</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => confirmRideListingDeletion(ride)} disabled={rideActivityBusy} accessibilityRole="button" accessibilityLabel={`Delete ride listing from ${ride.origin} to ${ride.destination}`}>
+                            <TouchableOpacity style={styles.rideOwnerDeclineButton} onPress={() => confirmRideListingDeletion(ride)} disabled={rideActivityBusy} accessibilityRole="button" accessibilityLabel={`Delete ride listing ${compactRideRoute(ride.origin, ride.destination)}`}>
                               <Text style={styles.rideOwnerActionText}>Delete listing</Text>
                             </TouchableOpacity>
                           </View>
@@ -4910,7 +4915,7 @@ export function HousingScreen({
             <Text style={styles.rideListingSuccessEyebrow}>{te ? "విజయవంతంగా పోస్ట్ చేశారు" : "Successfully listed"}</Text>
             <Text style={styles.rideListingSuccessTitle}>{te ? "మీ కార్‌పూల్ రైడ్ అందుబాటులో ఉంది" : "Your carpool ride is live"}</Text>
             <Text style={styles.rideListingSuccessRoute}>
-              {ride ? `${ride.origin} → ${ride.destination}` : ""}
+              {ride ? compactRideRoute(ride.origin, ride.destination) : ""}
             </Text>
             <View style={styles.rideListingSuccessFacts}>
               <Text style={styles.rideListingSuccessFact}>{ride?.pickupDate || (te ? "తేదీ నిర్ణయించలేదు" : "Date open")}</Text>
