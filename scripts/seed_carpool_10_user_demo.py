@@ -12,13 +12,14 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--db", default="/private/tmp/fairfares-carpool-demo.sqlite3")
+    parser.add_argument("--same-day", action="store_true", help="seed Arjun's accepted ride for today, 11 minutes before now, for map/no-show UI testing")
     args = parser.parse_args()
     db_path = Path(args.db).expanduser().resolve()
     if "carpool-demo" not in db_path.name:
@@ -41,7 +42,8 @@ def main() -> None:
     app.init_db()
     password = "FairFaresDemo!2026"
     password_hash = app.hash_password(password)
-    trip_day = (date.today() + timedelta(days=2)).isoformat()
+    trip_day = date.today().isoformat() if args.same_day else (date.today() + timedelta(days=2)).isoformat()
+    trip_time = (datetime.now().astimezone() - timedelta(minutes=11)).strftime("%-I:%M %p") if args.same_day else "8:00 AM"
     drivers = [
         ("Arjun Reddy", "arjun.driver@carpool-demo.fairfares.test", "Kamareddy Bus Stand", 18.3208, 78.3370, "Secunderabad Railway Station", 17.4399, 78.4983),
         ("Meera Naidu", "meera.driver@carpool-demo.fairfares.test", "Nizamabad Bus Stand", 18.6732, 78.0988, "Hitech City", 17.4435, 78.3772),
@@ -140,7 +142,7 @@ def main() -> None:
                 # Driver one accepts ordinary bookings instantly. A negotiated
                 # request must still wait for the driver, which makes this a
                 # useful control case for the demo.
-                (offer_public_id, driver_id, "CARPOOL_OFFER", "DRIVER", f"Ride offered by {driver_name}", origin, origin_lat, origin_lng, destination, destination_lat, destination_lng, "Kamareddy, TG, India", trip_day, "8:00 AM", trip_day, 4, "1 small bag", 25, 18, 240 + index * 10, 0 if index == 1 else 1, "Maruti Swift", "2024", "White", f"TS09DE{index:02d}", "TG"),
+                (offer_public_id, driver_id, "CARPOOL_OFFER", "DRIVER", f"Ride offered by {driver_name}", origin, origin_lat, origin_lng, destination, destination_lat, destination_lng, "Kamareddy, TG, India", trip_day, trip_time, trip_day, 4, "1 small bag", 25, 18, 240 + index * 10, 0 if index == 1 else 1, "Maruti Swift", "2024", "White", f"TS09DE{index:02d}", "TG"),
             )
             offer_ids.append(int(cursor.lastrowid))
             negotiated = index % 2 == 1
@@ -150,7 +152,7 @@ def main() -> None:
                 """INSERT INTO ride_posts
                 (public_id,user_id,ride_type,rider_role,title,origin_label,origin_lat,origin_lng,destination_label,destination_lat,destination_lng,city_label,pickup_date,pickup_time,start_date,seats,luggage,max_detour_minutes,max_pickup_distance_miles,contribution_per_seat,approval_required,notes,status)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'ACTIVE')""",
-                (request_public_id, rider_ids[index - 1], "CARPOOL_REQUEST", "RIDER", f"Ride request from {riders[index - 1][0]}", request_origin, request_origin_lat, request_origin_lng, request_destination, request_destination_lat, request_destination_lng, "Kamareddy, TG, India", trip_day, "8:00 AM", trip_day, 1, "1 small bag", 25, 18, 200 + index * 10, 1, notes),
+                (request_public_id, rider_ids[index - 1], "CARPOOL_REQUEST", "RIDER", f"Ride request from {riders[index - 1][0]}", request_origin, request_origin_lat, request_origin_lng, request_destination, request_destination_lat, request_destination_lng, "Kamareddy, TG, India", trip_day, trip_time, trip_day, 1, "1 small bag", 25, 18, 200 + index * 10, 1, notes),
             )
             request_ids.append(int(cursor.lastrowid))
 
@@ -188,7 +190,7 @@ def main() -> None:
 
     print(f"Seeded 10 drivers + 10 riders + 10 matched requests in {db_path}")
     print("Arjun's route has four confirmed riders with ordered fixed pickup points.")
-    print(f"Trip date: {trip_day}")
+    print(f"Trip date/time: {trip_day} {trip_time}")
     print(f"Driver sign-in: arjun.driver@carpool-demo.fairfares.test / {password}")
     print(f"Rider sign-in: sriram.rider@carpool-demo.fairfares.test / {password}")
     print("Odd-numbered requests are negotiated offers; even-numbered requests are standard bookings.")
