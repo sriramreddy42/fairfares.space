@@ -49473,6 +49473,22 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                           (SELECT responded_at FROM ride_dispatch_notifications
                            WHERE request_ride_post_id=ride_posts.id
                            ORDER BY id DESC LIMIT 1) AS dispatch_responded_at,
+                          (SELECT driver_posts.origin_lat FROM ride_dispatch_notifications
+                           JOIN ride_posts driver_posts ON driver_posts.id=ride_dispatch_notifications.driver_ride_post_id
+                           WHERE request_ride_post_id=ride_posts.id
+                           ORDER BY ride_dispatch_notifications.id DESC LIMIT 1) AS matched_route_origin_lat,
+                          (SELECT driver_posts.origin_lng FROM ride_dispatch_notifications
+                           JOIN ride_posts driver_posts ON driver_posts.id=ride_dispatch_notifications.driver_ride_post_id
+                           WHERE request_ride_post_id=ride_posts.id
+                           ORDER BY ride_dispatch_notifications.id DESC LIMIT 1) AS matched_route_origin_lng,
+                          (SELECT driver_posts.destination_lat FROM ride_dispatch_notifications
+                           JOIN ride_posts driver_posts ON driver_posts.id=ride_dispatch_notifications.driver_ride_post_id
+                           WHERE request_ride_post_id=ride_posts.id
+                           ORDER BY ride_dispatch_notifications.id DESC LIMIT 1) AS matched_route_destination_lat,
+                          (SELECT driver_posts.destination_lng FROM ride_dispatch_notifications
+                           JOIN ride_posts driver_posts ON driver_posts.id=ride_dispatch_notifications.driver_ride_post_id
+                           WHERE request_ride_post_id=ride_posts.id
+                           ORDER BY ride_dispatch_notifications.id DESC LIMIT 1) AS matched_route_destination_lng,
                           (SELECT driver_user_id FROM ride_dispatch_notifications
                            WHERE request_ride_post_id=ride_posts.id
                            ORDER BY id DESC LIMIT 1) AS accepted_driver_user_id,
@@ -49524,10 +49540,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "originLng": float(row_value(row, "origin_lng") or 0) or None,
             "destinationLat": float(row_value(row, "destination_lat") or 0) or None,
             "destinationLng": float(row_value(row, "destination_lng") or 0) or None,
-            "matchedRouteOriginLat": None,
-            "matchedRouteOriginLng": None,
-            "matchedRouteDestinationLat": None,
-            "matchedRouteDestinationLng": None,
+            "matchedRouteOriginLat": float(row_value(row, "matched_route_origin_lat") or 0) or None,
+            "matchedRouteOriginLng": float(row_value(row, "matched_route_origin_lng") or 0) or None,
+            "matchedRouteDestinationLat": float(row_value(row, "matched_route_destination_lat") or 0) or None,
+            "matchedRouteDestinationLng": float(row_value(row, "matched_route_destination_lng") or 0) or None,
             "ownerName": row_value(row, "owner_name") or "Driver",
             # Rider Activity renders the accepted driver from this explicit
             # field. Keep ownerName for compatibility with older consumers,
