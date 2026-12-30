@@ -56,6 +56,18 @@ class ActivityApiTest(RideCarpoolMatchingTest):
         self.assertEqual(rider["ride"]["dispatchStatus"], "ACCEPTED")
         self.assertEqual(driver["ride"]["dispatchStatus"], "ACCEPTED")
 
+    def test_rider_activity_summary_exposes_accepted_driver_name(self):
+        with app.db() as con:
+            con.execute("INSERT INTO sessions(token,user_id) VALUES (?,?)", ("summary-rider", self.rider_id))
+            offer = self.insert_ride(con, self.driver_id, "CARPOOL_OFFER", "Denver, CO", "Boulder, CO")
+            request = self.insert_ride(con, self.rider_id, "CARPOOL_REQUEST", "Littleton, CO", "Boulder, CO")
+            app.create_ride_dispatch_notifications(con, request, self.rider_id)
+        self.assertEqual(app.apply_ride_dispatch_action(self.driver_id, request["public_id"], "ACCEPT")[0], 200)
+        status, payload = self.request_json(self.server, "GET", "/api/mobile/rides/activity/summary", "summary-rider")
+        self.assertEqual(status, 200)
+        ride = next(row for row in payload["rides"] if row["id"] == request["public_id"])
+        self.assertEqual(ride["acceptedDriverName"], "Driver One")
+
     def test_active_state_returns_only_active_dispatches(self):
         with app.db() as con:
             con.execute("INSERT INTO sessions(token,user_id) VALUES (?,?)", ("active-driver", self.driver_id))
@@ -80,6 +92,7 @@ def load_tests(loader, _standard_tests, _pattern):
     for name in (
         "test_activity_summary_paginates_without_duplicate_rows",
         "test_detail_requires_matched_participant_and_returns_dispatch_state",
+        "test_rider_activity_summary_exposes_accepted_driver_name",
         "test_active_state_returns_only_active_dispatches",
     ):
         suite.addTest(ActivityApiTest(name))

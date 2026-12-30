@@ -49508,6 +49508,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             "pickupDate": row_value(row, "pickup_date"), "pickupTime": row_value(row, "pickup_time"),
             "createdAt": row_value(row, "created_at"),
             "ownerName": row_value(row, "owner_name") or "Driver",
+            # Rider Activity renders the accepted driver from this explicit
+            # field. Keep ownerName for compatibility with older consumers,
+            # but do not force the mobile card to guess which person it is.
+            "acceptedDriverName": row_value(row, "owner_name") or "Driver",
             "ownerUserId": int(row_value(row, "accepted_driver_user_id") or 0) or None,
             "ownerPhotoUrl": avatar_delivery_path(row_value(row, "owner_photo"), int(row_value(row, "accepted_driver_user_id") or 0)),
         } for row in own]
