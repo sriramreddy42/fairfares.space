@@ -67,6 +67,10 @@ class ActivityApiTest(RideCarpoolMatchingTest):
         self.assertEqual(status, 200)
         ride = next(row for row in payload["rides"] if row["id"] == request["public_id"])
         self.assertEqual(ride["acceptedDriverName"], "Driver One")
+        self.assertEqual(ride["dispatchStatus"], "ACCEPTED")
+        self.assertEqual(ride["dispatchPhase"], "PICKUP")
+        self.assertIsNotNone(ride["originLat"])
+        self.assertIsNotNone(ride["destinationLng"])
 
     def test_active_state_returns_only_active_dispatches(self):
         with app.db() as con:
