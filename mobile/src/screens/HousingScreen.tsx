@@ -31,7 +31,7 @@ import { mapDirectionsUrl, mapSearchUrl, nativeMapProviderName } from "../utils/
 import { shareCarpoolListing } from "../utils/listingShare";
 import { deviceAddressCityLabel, explicitUsState, locationCountryCodeFromLabel } from "../utils/locationRegion";
 import { requestUserLocationPermission } from "../utils/locationPermission";
-import { driverWatchOptions, explainAndroidNotificationSetup, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, ensureActiveTripLocationReady, explainAndroidNotificationSetup, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { pickCompressedImages, takeCompressedCameraImage } from "../utils/imageUpload";
 import { canReviewTrip } from "../utils/completedRide";
 import { useLanguage } from "../i18n";
@@ -2711,6 +2711,7 @@ export function HousingScreen({
     try {
       let backgroundAllowed = false;
       if (action === "EN_ROUTE") {
+        if (!(await ensureActiveTripLocationReady())) return;
         const permission = await requestActiveTripLocationPermission();
         if (!permission.foreground) return;
         backgroundAllowed = permission.background;
@@ -3121,8 +3122,10 @@ export function HousingScreen({
                     <View key={ride.id} style={styles.rideOwnerRequestCard}>
                       <View style={styles.rideOwnerRequestTop}>
                         <Text style={styles.rideOwnerRequestTitle} numberOfLines={2}>{ride.title || ride.typeLabel}</Text>
-                        <Text style={[styles.rideOwnerRequestBadge, ride.isExpired && styles.rideOwnerRequestBadgeExpired]}>
-                          {ride.isExpired ? "Expired" : isIncoming || isRiderTrip ? statusLabel : "Listed"}
+                        <Text style={[styles.rideOwnerRequestBadge, ride.isExpired && status !== "NO_SHOW" && styles.rideOwnerRequestBadgeExpired]}>
+                          {status === "NO_SHOW" || status === "COMPLETED" || status === "CANCELLED" || status === "RIDER_CANCELLED"
+                            ? statusLabel
+                            : ride.isExpired ? "Expired" : isIncoming || isRiderTrip ? statusLabel : "Listed"}
                         </Text>
                       </View>
                       <Text style={styles.rideOwnerRequestRoute}>{ride.origin} → {ride.destination}</Text>

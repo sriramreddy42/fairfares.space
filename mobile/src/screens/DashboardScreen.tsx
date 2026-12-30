@@ -14,12 +14,11 @@ import * as Location from "expo-location";
 import { ActivityIndicator, AppState, Alert, Linking, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, useColorScheme, useWindowDimensions, View } from "react-native";
 import { completeHousingConnection, getHousingActivity, getRentalBookings, getRideActivitySummary, getRideDriverLocation, rateCompletedRide, reportMobileRideIssue, respondToRideDispatch, updateRideDriverLocation } from "../api/client";
 import { UserAvatar } from "../components/UserAvatar";
-import { EmbeddedRideMap } from "../components/RideMap";
 import { isLightAppearance, theme } from "../theme";
 import { useResponsiveLayout } from "../utils/layout";
 import { shareHousingListing } from "../utils/listingShare";
 import { requestUserLocationPermission } from "../utils/locationPermission";
-import { driverWatchOptions, explainAndroidNotificationSetup, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, ensureActiveTripLocationReady, explainAndroidNotificationSetup, explainBackgroundLocationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { avatarInitials } from "../utils/text";
 import { formatRideDistance, formatRideRadius } from "../utils/rideDistance";
 import { BootstrapPayload, HousingActivityPost, RentalServiceBooking, RidePost } from "../types";
@@ -654,6 +653,7 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
     try {
       let backgroundAllowed = false;
       if (action === "EN_ROUTE") {
+        if (!(await ensureActiveTripLocationReady())) return;
         const permission = await requestActiveTripLocationPermission();
         if (!permission.foreground) return;
         backgroundAllowed = permission.background;
@@ -930,46 +930,6 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
     return statusCopy(ride);
   }
 
-  function renderArrivedDriverMap(ride: RidePost) {
-    const location = riderDriverLocations[ride.id];
-    const hasDriverPosition = Boolean(location?.available && Number.isFinite(location.latitude) && Number.isFinite(location.longitude));
-    const ageMinutes = location?.ageSeconds === undefined ? null : Math.max(1, Math.round(location.ageSeconds / 60));
-    const updateLabel = location?.ageSeconds === undefined
-      ? "Waiting for driver location"
-      : location.ageSeconds < 15 ? "Updated just now" : `Last shared ${ageMinutes} min ago`;
-    // A stale coordinate is useful as context, but must never look like an
-    // ETA or an actively moving driver. Keep the full map for a recent share
-    // and collapse older positions into a clear, compact action.
-    const locationIsFresh = Boolean(location?.ageSeconds !== undefined && location.ageSeconds <= 90);
-    return (
-      <TouchableOpacity style={styles.arrivedDriverMapFallback} onPress={() => void openDriverLocation(ride)} accessibilityRole="button" accessibilityLabel="Open driver's last shared location in Maps">
-        <View>
-          <Text style={styles.arrivedDriverMapFallbackTitle}>Driver location</Text>
-          <Text style={styles.arrivedDriverMapFallbackText}>{updateLabel}</Text>
-        </View>
-        <Text style={styles.arrivedDriverMapFallbackAction}>Open map ↗</Text>
-      </TouchableOpacity>
-    );
-  }
-
-  function renderPlannedRiderMap(ride: RidePost, driver: boolean) {
-    if (driver) return null;
-    const values = [ride.originLat, ride.originLng, ride.destinationLat, ride.destinationLng];
-    if (!values.every((value) => typeof value === "number" && Number.isFinite(value))) return null;
-    return (
-      <View style={{ height: 180, borderRadius: 18, overflow: "hidden", marginTop: 12 }} accessibilityLabel="Planned pickup and destination map">
-        <EmbeddedRideMap
-          origin={{ latitude: Number(ride.originLat), longitude: Number(ride.originLng) }}
-          destination={{ latitude: Number(ride.destinationLat), longitude: Number(ride.destinationLng) }}
-          originLabel={ride.origin}
-          destinationLabel={ride.destination}
-          tight
-          preview
-        />
-      </View>
-    );
-  }
-
   function renderPendingRequest(ride: RidePost, grouped: boolean) {
     const group = ride.requestGroup && pendingGroups.get(ride.requestGroup);
     if (group && group.length > 1 && ride.requestGroup) {
@@ -1041,7 +1001,6 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
           {driver && !grouped && matchedListingLabel(ride) ? <Text style={styles.matchedListingText}>{matchedListingLabel(ride)}</Text> : null}
           <Text style={styles.carpoolMiniMeta}>{t("passengers")} · {ride.seats || 1}{contribution ? `   ·   ${money(contribution, ride.currencySymbol || "")} ${t("tripPerSeat")}` : ""}</Text>
           {vehicle ? <Text style={styles.requestRouteTitle}>{t("tripVehicle")} · {vehicle}</Text> : null}
-          {renderPlannedRiderMap(ride, driver)}
           {renderLiveDriverPreview(ride)}
           {["EN_ROUTE", "ARRIVED", "IN_PROGRESS"].includes(status) && <TripSafety rideId={ride.id} />}
           {!driver && ride.pickupPin && status === "ARRIVED" && ride.dispatchPhase === "PICKUP" ? <Text style={styles.metricPill}>PIN {ride.pickupPin}</Text> : null}
@@ -1272,18 +1231,6 @@ export function DashboardScreen({ blockStoreReview, data, onReserveRide, onRideM
         </View>
         {rideDetailsRide ? (
           <ScrollView contentContainerStyle={styles.rideDetailsContent} showsVerticalScrollIndicator={false}>
-            {Number.isFinite(rideDetailsRide.originLat) && Number.isFinite(rideDetailsRide.originLng) && Number.isFinite(rideDetailsRide.destinationLat) && Number.isFinite(rideDetailsRide.destinationLng) ? (
-              <View style={styles.rideDetailsMap}>
-                <EmbeddedRideMap
-                  origin={{ latitude: Number(rideDetailsRide.originLat), longitude: Number(rideDetailsRide.originLng) }}
-                  destination={{ latitude: Number(rideDetailsRide.destinationLat), longitude: Number(rideDetailsRide.destinationLng) }}
-                  originLabel="Pickup"
-                  destinationLabel="Drop-off"
-                />
-              </View>
-            ) : (
-              <View style={styles.rideDetailsMapFallback}><Text style={styles.rideDetailsMapFallbackText}>Route map unavailable</Text></View>
-            )}
             <View style={styles.rideDetailsSummary}>
               <View style={styles.rideDetailsTitleRow}>
                 <View style={styles.rideDetailsTitleCopy}><Text style={styles.rideDetailsEyebrow}>{te ? "పూర్తయిన ప్రయాణం" : "Completed carpool"}</Text><Text style={styles.rideDetailsTitle}>Ride with {ratingTargetName(rideDetailsRide)}</Text></View>
@@ -1378,9 +1325,6 @@ const styles = StyleSheet.create({
   driverLiveStaleCopy: { color: theme.colors.muted, fontSize: 12, lineHeight: 17, fontWeight: "600" },
   // The rider needs enough map context to recognise the driver's approach;
   // keep it dominant without turning the upcoming-trip card into a full map.
-  driverLiveMap: { height: 190, borderRadius: 11, overflow: "hidden", backgroundColor: "#16231e" },
-  driverLiveMapCaption: { position: "absolute", left: 8, bottom: 8, backgroundColor: "rgba(4,18,12,0.82)", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5 },
-  driverLiveMapCaptionText: { color: "#E9FFF2", fontSize: 11, fontWeight: "800" },
   arrivedVehicleCard: { backgroundColor: "rgba(34,197,94,0.14)", borderWidth: 1, borderColor: "rgba(34,197,94,0.48)", borderRadius: 14, paddingHorizontal: 14, paddingVertical: 13, gap: 12 },
   arrivedVehicleLabel: { color: "#84E8B0", fontSize: 11, fontWeight: "900", textTransform: "uppercase", letterSpacing: 0.8 },
   arrivedMapSection: { gap: 6 },
@@ -1515,9 +1459,6 @@ const styles = StyleSheet.create({
   rideDetailsHeaderTitle: { color: "#F6F8F7", fontSize: 21, fontWeight: "800" },
   rideDetailsHeaderSpacer: { width: 42 },
   rideDetailsContent: { paddingBottom: 42 },
-  rideDetailsMap: { height: 205, overflow: "hidden", backgroundColor: "#263033" },
-  rideDetailsMapFallback: { height: 150, alignItems: "center", justifyContent: "center", backgroundColor: "#222624" },
-  rideDetailsMapFallbackText: { color: "#AAB3AD", fontSize: 14, fontWeight: "700" },
   rideDetailsSummary: { paddingHorizontal: 20, paddingTop: 24, paddingBottom: 22, borderBottomWidth: 1, borderColor: "#303330" },
   rideDetailsTitleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 18 },
   rideDetailsTitleCopy: { flex: 1 },

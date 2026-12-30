@@ -136,6 +136,26 @@ export async function requestActiveTripLocationPermission(): Promise<{ foregroun
   return { foreground: true, background: Boolean(background.granted), notifications: true };
 }
 
+export async function ensureActiveTripLocationReady(): Promise<boolean> {
+  const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => false);
+  if (!servicesEnabled) {
+    Alert.alert("Turn on Location Services", "FairFares needs device location services enabled to share your live position with the rider.", [
+      { text: "Not now", style: "cancel" },
+      { text: "Open Settings", onPress: () => void Linking.openSettings().catch(() => undefined) },
+    ]);
+    return false;
+  }
+  const permission = await requestActiveTripLocationPermission();
+  if (!permission.foreground) return false;
+  if (Platform.OS === "ios" && !permission.background) {
+    Alert.alert("Background tracking is off", "Select Always and turn on Precise Location in iPhone Settings so your rider can continue seeing your precise live location when FairFares is in the background.", [
+      { text: "Not now", style: "cancel" },
+      { text: "Open Settings", onPress: () => void Linking.openSettings().catch(() => undefined) },
+    ]);
+  }
+  return true;
+}
+
 export async function startActiveRideLocationSharing(rideId: string): Promise<{ backgroundAvailable: boolean }> {
   // Foreground watchPositionAsync remains active in the calling screen. This
   // branch is only for legacy dev clients that have not been rebuilt yet.

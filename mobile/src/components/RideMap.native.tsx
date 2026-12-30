@@ -24,6 +24,9 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
   const framedRef = useRef<"preview" | "route" | null>(null);
   const headingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const singleStop = !waypoints.length && origin.latitude === destination.latitude && origin.longitude === destination.longitude;
+  // A driver who has arrived shares the pickup coordinate with the rider.
+  // Keep both role markers visible instead of hiding the car as a duplicate.
+  const hideOriginMarker = singleStop && originMarker === destinationMarker;
 
   // Frame the saved route immediately and allow one adjustment for the
   // first driver fix. Subsequent GPS polls must not reset the camera.
@@ -93,7 +96,7 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
       rotateEnabled={interactive || headingUp}
       pitchEnabled={interactive}
     >
-      {!singleStop && <RideMarker coordinate={origin} title={originLabel} kind={originMarker} color="#14c98b" heading={routeHeading(routeCoordinates, origin, destination)} photoUrl={originPhotoUrl} />}
+      {!hideOriginMarker && <RideMarker coordinate={origin} title={originLabel} kind={originMarker} color="#14c98b" heading={routeHeading(routeCoordinates, origin, destination)} photoUrl={originPhotoUrl} />}
       {waypoints.map((waypoint, index) => <Marker key={`${waypoint.latitude}:${waypoint.longitude}:${index}`} coordinate={waypoint} title={waypoint.label || `Pickup ${index + 1}`} pinColor="#b184ff" />)}
       <RideMarker coordinate={destination} title={destinationLabel} kind={destinationMarker} color="#4d7cff" photoUrl={destinationPhotoUrl} />
       {!singleStop && <Polyline coordinates={routeCoordinates?.length ? routeCoordinates : [origin, ...waypoints, destination]} strokeColor="#171717" strokeWidth={5} lineDashPattern={routeCoordinates?.length ? undefined : [12, 8]} />}
@@ -102,16 +105,16 @@ export function EmbeddedRideMap({ origin, destination, routeCoordinates, originL
 }
 
 function RideMarker({ coordinate, title, kind, color, heading, photoUrl }: { coordinate: RideMapPoint; title: string; kind: RideMapMarkerKind; color: string; heading?: number; photoUrl?: string }) {
-  if (kind === "pin") return <Marker coordinate={coordinate} title={title} pinColor={color} />;
+  if (kind === "pin") return <Marker coordinate={coordinate} title={title} pinColor={color} zIndex={1} />;
   if (kind === "driver") {
     return (
-      <Marker coordinate={coordinate} title={title} anchor={{ x: 0.5, y: 0.5 }} rotation={heading || 0} flat>
+      <Marker coordinate={coordinate} title={title} zIndex={10} anchor={{ x: 0.5, y: 0.5 }} rotation={heading || 0} flat>
         <Image source={require("../../assets/fairfares-driver-car.png")} style={styles.driverCarIcon} resizeMode="contain" />
       </Marker>
     );
   }
   return (
-    <Marker coordinate={coordinate} title={title}>
+    <Marker coordinate={coordinate} title={title} zIndex={5}>
       <View style={[styles.roleMarker, { backgroundColor: "#ffffff", borderColor: "#111111" }]}>
         {photoUrl ? <Image source={{ uri: photoUrl }} style={styles.roleMarkerPhoto} /> : <Text style={[styles.roleMarkerGlyph, { color: "#111111" }]}>●</Text>}
       </View>

@@ -23652,13 +23652,10 @@ def ride_post_expired(
     row: sqlite3.Row | dict[str, object],
     now: datetime | None = None,
 ) -> bool:
-    """Expire an active ride only after its scheduled calendar day ends.
+    """Close new ride search and booking at the scheduled pickup moment.
 
-    A pickup time is useful for ordering and ETA, but it is not a hard
-    inventory cutoff. Members can still find or act on a same-day ride after
-    the displayed time has passed; the ride becomes expired after midnight in
-    the route's operating timezone. Accepted trips remain protected by their
-    dispatch state independently of this search/activity rule.
+    Accepted trips are protected separately by dispatch-state checks, so this
+    cutoff only prevents a stale listing from being found or newly booked.
     """
     current = now or datetime.now(FAIRFARES_TZ)
     if current.tzinfo is None:
@@ -23668,10 +23665,9 @@ def ride_post_expired(
 
     pickup_at = ride_post_pickup_at(row)
     if pickup_at:
-        # Compare calendar days in the ride's pickup timezone.  A UTC request
-        # can otherwise cross midnight in India while still being the same
-        # local ride day (or miss the expiry when the server is in Denver).
-        return current.astimezone(pickup_at.tzinfo).date() > pickup_at.date()
+        # Compare the actual local pickup instant. A ride scheduled for 11:00
+        # must not remain bookable at 12:00 on the same day.
+        return current.astimezone(pickup_at.tzinfo) >= pickup_at
 
     trip_date = ride_effective_trip_date(row)
     return bool(trip_date and trip_date < current.date())
@@ -23680,62 +23676,14 @@ def ride_post_expired(
 def driver_no_show_deadline(con, request_row, offer_id, status, phase, notification=None):
     """Allow a rider to report a missing driver ten minutes after pickup.
 
-    Keep the same grace period whether the driver has started sharing or is
-    still marked ACCEPTED.  The rider needs a fair chance to wait at pickup;
-    the UI can keep the map visible during this window and expose the report
-    action only after the deadline.
+    Anchor this to the rider's scheduled pickup time. GPS and route ETA may
+    update the map, but must not move no-show eligibility later.
     """
     if phase != "PICKUP" or status not in ("ACCEPTED", "EN_ROUTE", "ARRIVED"):
         return None
     pickup = ride_post_pickup_at(request_row)
     if pickup is None:
         return None
-    # A live ETA is calculated independently for every dispatch.  Never use
-    # an old estimate: if the driver stopped sharing, fall back to the
-    # request's scheduled pickup rather than moving the deadline indefinitely.
-    # Activity keeps the rider post and dispatch notification as separate
-    # rows, while the scheduler query combines them. Accept either shape.
-    eta_source = notification or request_row
-    eta_raw = row_value(eta_source, "pickup_eta_at")
-    location_raw = row_value(eta_source, "driver_location_updated_at")
-    fresh_eta = False
-    # An ACCEPTED driver has not started the trip. A location fix captured
-    # before EN_ROUTE is only a pre-trip position and must not move the
-    # rider's no-show clock forward or backward.
-    if status != "ACCEPTED" and eta_raw and location_raw:
-        try:
-            eta = datetime.fromisoformat(str(eta_raw).replace("Z", "+00:00").replace(" ", "T"))
-            updated = datetime.fromisoformat(str(location_raw).replace("Z", "+00:00").replace(" ", "T"))
-            if eta.tzinfo is None:
-                eta = eta.replace(tzinfo=UTC)
-            if updated.tzinfo is None:
-                updated = updated.replace(tzinfo=UTC)
-            # GPS is considered live for five minutes.  The next location
-            # update refreshes this rider's ETA and deadline.
-            if datetime.now(UTC) - updated.astimezone(UTC) <= timedelta(minutes=5):
-                pickup = max(pickup, eta.astimezone(pickup.tzinfo))
-                fresh_eta = True
-        except (TypeError, ValueError, OverflowError):
-            pass
-    if not fresh_eta:
-        # Never let a later rider be marked no-show while an earlier pickup
-        # is still unresolved and we have no current route estimate. Once the
-        # earlier stop is resolved, replan_active_ride_stops renumbers the
-        # next rider and the normal scheduled-time fallback is safe again.
-        stop_order = int(row_value(eta_source, "stop_order") or 0)
-        if stop_order > 1:
-            prior = con.execute(
-                """
-                SELECT 1 FROM ride_dispatch_notifications
-                WHERE driver_ride_post_id = ? AND stop_order > 0 AND stop_order < ?
-                  AND status IN ('ACCEPTED', 'EN_ROUTE', 'ARRIVED', 'IN_PROGRESS')
-                  AND COALESCE(journey_phase, 'PICKUP') = 'PICKUP'
-                LIMIT 1
-                """,
-                (offer_id, stop_order),
-            ).fetchone()
-            if prior:
-                return None
     return pickup + timedelta(minutes=10)
 
 

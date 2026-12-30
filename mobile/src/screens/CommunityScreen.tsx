@@ -46,7 +46,7 @@ import { avatarInitials } from "../utils/text";
 import { contactDiscoveryHash, contactDiscoveryVariants } from "../utils/chatCrypto";
 import { readGasCache } from "../utils/gasPriceCache";
 import { locationCountryCodeFromLabel } from "../utils/locationRegion";
-import { driverWatchOptions, explainAndroidNotificationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
+import { driverWatchOptions, ensureActiveTripLocationReady, explainAndroidNotificationSetup, publishDriverPosition, requestActiveTripLocationPermission, startActiveRideLocationSharing, stopActiveRideLocationSharing } from "../utils/activeRideLocation";
 import { selectActiveRideRoute } from "../utils/rideRoute";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLanguage } from "../i18n";
@@ -146,7 +146,10 @@ function isPendingDriverRequest(ride: RidePost) {
 function nextDriverListing(rides: RidePost[], language: string) {
   const pending = rides.filter(isPendingDriverRequest);
   const listings = rides.filter(ride => ride.activityRole === "MINE" && ride.role === "DRIVER"
-    && ride.type === "CARPOOL_OFFER" && ride.status === "ACTIVE" && !ride.isExpired)
+    && ride.type === "CARPOOL_OFFER" && ride.status === "ACTIVE" && !ride.isExpired
+    // Protect the home card from a stale Activity response. A past listing
+    // must not remain visible just because an old payload omitted isExpired.
+    && rideDepartureTime(ride) > Date.now())
     .sort((a, b) => rideDepartureTime(a) - rideDepartureTime(b));
   const ride = listings.find(item => pending.some(request => request.matchedRideId === item.id)) || listings[0];
   if (!ride) return null;
@@ -4419,8 +4422,9 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     }
   };
 
-  const confirmStartPickup = () => {
+  const confirmStartPickup = async () => {
     if (!activeAskRide || !activeAskRideIsDriver || driverTripActionBusy) return;
+    if (!(await ensureActiveTripLocationReady())) return;
     Alert.alert(
       tr("Start pickup?", "పికప్‌కు బయలుదేరాలా?"),
       tr(`You’ll get directions to ${activeDriverPickup?.riderName || "rider 1"}. Your rider will be notified and live location sharing will begin.`, "పికప్‌కు దారి చూపిస్తాం. ప్రయాణికుడికి సమాచారం పంపి మీ లైవ్ లొకేషన్ పంచుకుంటాం."),

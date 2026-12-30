@@ -253,10 +253,11 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             "Chennai, Tamil Nadu, India",
         )
 
-    def test_ride_remains_active_through_its_pickup_day(self):
+    def test_ride_expires_at_pickup_time(self):
         ride = {"pickup_date": "2026-12-17", "pickup_time": "8:00 AM", "status": "ACTIVE"}
         timezone = app.FAIRFARES_TZ
-        self.assertFalse(app.ride_post_expired(ride, datetime(2026, 12, 17, 23, 59, tzinfo=timezone)))
+        self.assertFalse(app.ride_post_expired(ride, datetime(2026, 12, 17, 7, 59, tzinfo=timezone)))
+        self.assertTrue(app.ride_post_expired(ride, datetime(2026, 12, 17, 8, 0, tzinfo=timezone)))
         self.assertTrue(app.ride_post_expired(ride, datetime(2026, 12, 18, 0, 0, tzinfo=timezone)))
 
     def test_india_ride_expires_in_india_time_not_server_time(self):
@@ -267,9 +268,8 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             "destination_label": "Hyderabad, Telangana, India",
             "status": "ACTIVE",
         }
-        # The route remains active through its local calendar day, even after
-        # the displayed pickup time has passed.
-        self.assertFalse(app.ride_post_expired(ride, datetime(2026, 12, 17, 17, 59, tzinfo=app.UTC)))
+        # 17:59 UTC is 23:29 in India, well after the 8:00 AM pickup.
+        self.assertTrue(app.ride_post_expired(ride, datetime(2026, 12, 17, 17, 59, tzinfo=app.UTC)))
         self.assertTrue(app.ride_post_expired(ride, datetime(2026, 12, 17, 18, 30, tzinfo=app.UTC)))
 
     def test_expired_pickup_does_not_close_arrived_dispatch(self):
@@ -2635,6 +2635,13 @@ class RideCarpoolMatchingTest(unittest.TestCase):
             def deadline(status, phase="PICKUP"):
                 return app.driver_no_show_deadline(con, request, offer["id"], status, phase)
             self.assertEqual(deadline("ACCEPTED"), pickup + timedelta(minutes=10))
+            later_eta = (pickup + timedelta(minutes=40)).strftime("%Y-%m-%d %H:%M:%S")
+            fresh_location = (pickup + timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
+            notification = {"pickup_eta_at": later_eta, "driver_location_updated_at": fresh_location}
+            self.assertEqual(
+                app.driver_no_show_deadline(con, request, offer["id"], "EN_ROUTE", "PICKUP", notification),
+                pickup + timedelta(minutes=10),
+            )
             for status in ("EN_ROUTE", "ARRIVED"):
                 self.assertEqual(deadline(status), pickup + timedelta(minutes=10))
                 self.assertIsNone(deadline(status, "DROPOFF"))
