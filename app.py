@@ -50128,6 +50128,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.send_json({"ok": True, "score": score, "summary": summary})
 
     def api_mobile_ride_route(self) -> None:
+        route_timing_enabled = os.environ.get("FAIRFARES_ROUTE_TIMING", "").strip() == "1"
+        route_started = time.perf_counter() if route_timing_enabled else 0.0
         user = self.current_user()
         if not user:
             self.send_json({"ok": False, "login_required": True, "error": "Login is required to view a ride route."}, 401)
@@ -50145,6 +50147,18 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         if not (-90 <= driver_lat <= 90 and -180 <= driver_lng <= 180 and -90 <= target_lat <= 90 and -180 <= target_lng <= 180):
             self.send_json({"ok": False, "error": "Invalid route coordinates."}, 400)
             return
+        if route_timing_enabled:
+            # Diagnostic only: enough to compare duplicate requests without
+            # logging credentials, names, or full-precision locations.
+            print(json.dumps({
+                "event": "ride_route_request",
+                "ride_id": ride_id,
+                "phase": phase,
+                "target": [round(target_lat, 5), round(target_lng, 5)],
+                "driver": [round(driver_lat, 5), round(driver_lng, 5)],
+                "user_id": int(row_value(user, "id") or 0),
+                "client": str(self.client_address[0]) if self.client_address else "",
+            }, separators=(",", ":"), sort_keys=True), flush=True)
         with db() as con:
             row = con.execute("""SELECT r.*, d.driver_user_id, d.status, d.journey_phase, d.driver_ride_post_id,
                 d.request_ride_post_id
@@ -50179,8 +50193,25 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             [{"lat": driver_lat, "lng": driver_lng}, {"lat": target_lat, "lng": target_lng}],
         )
         if not geometry:
+            if route_timing_enabled:
+                print(json.dumps({
+                    "event": "ride_route_result",
+                    "ride_id": ride_id,
+                    "phase": server_phase,
+                    "ok": False,
+                    "duration_ms": round((time.perf_counter() - route_started) * 1000),
+                }, separators=(",", ":"), sort_keys=True), flush=True)
             self.send_json({"ok": False, "error": "Road route is temporarily unavailable."}, 503)
             return
+        if route_timing_enabled:
+            print(json.dumps({
+                "event": "ride_route_result",
+                "ride_id": ride_id,
+                "phase": server_phase,
+                "ok": True,
+                "coordinates": len(geometry),
+                "duration_ms": round((time.perf_counter() - route_started) * 1000),
+            }, separators=(",", ":"), sort_keys=True), flush=True)
         self.send_json({"ok": True, "coordinates": geometry, "phase": server_phase})
 
     def api_mobile_update_ride_driver_location(self) -> None:
