@@ -302,6 +302,7 @@ _RIDE_ROUTE_PROVIDER_CACHE: OrderedDict[tuple[tuple[float, float], ...], tuple[f
 _RIDE_ROUTE_PROVIDER_CACHE_LOCK = threading.Lock()
 _RIDE_ROUTE_GEOMETRY_CACHE: OrderedDict[tuple[str, str, tuple[float, float], tuple[float, float]], tuple[float, list[dict[str, float]]]] = OrderedDict()
 _RIDE_ROUTE_GEOMETRY_CACHE_LOCK = threading.Lock()
+_RIDE_ROUTE_GEOMETRY_INFLIGHT: dict[tuple[str, str, tuple[float, float], tuple[float, float]], threading.Event] = {}
 _RIDE_REVERSE_GEOCODE_CACHE: OrderedDict[tuple[int, int], tuple[float, str]] = OrderedDict()
 _RIDE_REVERSE_GEOCODE_CACHE_LOCK = threading.Lock()
 _APPLICATION_SECRET_LOCK = threading.Lock()
@@ -19620,22 +19621,46 @@ def cached_ride_route_geometry(ride_id: str, phase: str, points: list[dict[str, 
         return None
     key = (ride_id, phase, (round(clean_points[0]["lat"], 5), round(clean_points[0]["lng"], 5)),
            (round(clean_points[-1]["lat"], 5), round(clean_points[-1]["lng"], 5)))
-    now = time.monotonic()
-    with _RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
-        cached = _RIDE_ROUTE_GEOMETRY_CACHE.get(key)
-        if cached and cached[0] > now:
-            _RIDE_ROUTE_GEOMETRY_CACHE.move_to_end(key)
-            return cached[1]
-        if cached:
-            _RIDE_ROUTE_GEOMETRY_CACHE.pop(key, None)
-    geometry = geoapify_route_geometry(clean_points)
-    if geometry:
+    diagnostics = os.environ.get("FAIRFARES_ROUTE_TIMING", "").strip() == "1"
+    while True:
+        now = time.monotonic()
         with _RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
-            _RIDE_ROUTE_GEOMETRY_CACHE[key] = (now + RIDE_ROUTE_GEOMETRY_CACHE_SECONDS, geometry)
-            _RIDE_ROUTE_GEOMETRY_CACHE.move_to_end(key)
-            while len(_RIDE_ROUTE_GEOMETRY_CACHE) > RIDE_ROUTE_GEOMETRY_CACHE_MAX_ENTRIES:
-                _RIDE_ROUTE_GEOMETRY_CACHE.popitem(last=False)
-    return geometry
+            cached = _RIDE_ROUTE_GEOMETRY_CACHE.get(key)
+            if cached and cached[0] > now:
+                _RIDE_ROUTE_GEOMETRY_CACHE.move_to_end(key)
+                if diagnostics:
+                    print(json.dumps({"event": "ride_route_cache", "kind": "hit", "ride_id": ride_id, "phase": phase}, separators=(",", ":"), sort_keys=True), flush=True)
+                return cached[1]
+            if cached:
+                _RIDE_ROUTE_GEOMETRY_CACHE.pop(key, None)
+            event = _RIDE_ROUTE_GEOMETRY_INFLIGHT.get(key)
+            if event is None:
+                event = threading.Event()
+                _RIDE_ROUTE_GEOMETRY_INFLIGHT[key] = event
+                owner = True
+            else:
+                owner = False
+        if owner:
+            break
+        if diagnostics:
+            print(json.dumps({"event": "ride_route_cache", "kind": "inflight_wait", "ride_id": ride_id, "phase": phase}, separators=(",", ":"), sort_keys=True), flush=True)
+        event.wait(timeout=30)
+
+    if diagnostics:
+        print(json.dumps({"event": "ride_route_cache", "kind": "provider_call", "ride_id": ride_id, "phase": phase}, separators=(",", ":"), sort_keys=True), flush=True)
+    try:
+        geometry = geoapify_route_geometry(clean_points)
+        if geometry:
+            with _RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
+                _RIDE_ROUTE_GEOMETRY_CACHE[key] = (time.monotonic() + RIDE_ROUTE_GEOMETRY_CACHE_SECONDS, geometry)
+                _RIDE_ROUTE_GEOMETRY_CACHE.move_to_end(key)
+                while len(_RIDE_ROUTE_GEOMETRY_CACHE) > RIDE_ROUTE_GEOMETRY_CACHE_MAX_ENTRIES:
+                    _RIDE_ROUTE_GEOMETRY_CACHE.popitem(last=False)
+        return geometry
+    finally:
+        with _RIDE_ROUTE_GEOMETRY_CACHE_LOCK:
+            _RIDE_ROUTE_GEOMETRY_INFLIGHT.pop(key, None)
+            event.set()
 
 
 def geoapify_route_totals(points: list[dict[str, float]]) -> tuple[float, int] | None:
