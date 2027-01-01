@@ -50539,7 +50539,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         headers = {"Cache-Control": "no-store"}
         with db() as con:
             row = con.execute("""
-                SELECT d.id,d.request_ride_post_id,d.driver_ride_post_id,d.status,d.journey_phase,d.driver_lat,d.driver_lng,d.driver_location_updated_at,
+                SELECT d.id,d.request_ride_post_id,d.driver_ride_post_id,d.driver_user_id,d.status,d.journey_phase,d.driver_lat,d.driver_lng,d.driver_location_updated_at,
                        d.driver_user_id=s.owner_id AS driver,
                        strftime('%s','now') - strftime('%s',d.driver_location_updated_at) AS age
                 FROM trip_shares s JOIN ride_dispatch_notifications d ON s.dispatch_id=d.id
@@ -50550,6 +50550,27 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             if row and not live_dispatch_current(con, row):
                 row = None
             plan = trip_push.rider_plan(con, row["id"]) if row and not row["driver"] else None
+            shared_name = ""
+            if row:
+                if row["driver"]:
+                    next_rider = con.execute("""
+                        SELECT u.name
+                        FROM ride_dispatch_notifications d
+                        JOIN ride_posts r ON r.id=d.request_ride_post_id
+                        JOIN users u ON u.id=r.user_id
+                        WHERE d.driver_user_id=? AND d.driver_ride_post_id=?
+                          AND d.status IN ('ACCEPTED','EN_ROUTE','ARRIVED','IN_PROGRESS')
+                        ORDER BY CASE d.status WHEN 'ARRIVED' THEN 0 WHEN 'EN_ROUTE' THEN 1 ELSE 2 END,
+                                 COALESCE(d.stop_order, 999999), d.id
+                        LIMIT 1
+                    """, (row["driver_user_id"], row["driver_ride_post_id"])).fetchone()
+                    shared_name = clean_text_value(row_value(next_rider, "name"), 100) if next_rider else ""
+                else:
+                    rider = con.execute("""
+                        SELECT u.name FROM ride_posts r JOIN users u ON u.id=r.user_id
+                        WHERE r.id=? LIMIT 1
+                    """, (row["request_ride_post_id"],)).fetchone()
+                    shared_name = clean_text_value(row_value(rider, "name"), 100) if rider else ""
         if not row:
             self.send_json({"ok": False}, 404, headers=headers)
             return
@@ -50564,7 +50585,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 trip = planned_trip(plan, row["id"], row["driver_lat"], row["driver_lng"])
                 if trip and trip.get("etaMinutes"):
                     label += f" · {trip['etaMinutes']} min"
-        result = {"ok": True, "status": label}
+        result = {"ok": True, "status": label, "sharedByRole": "driver" if row["driver"] else "rider", "stopName": shared_name}
         if (row["driver"] or phase in ("DROPOFF", "ONBOARD")) and row["age"] is not None and 0 <= row["age"]:
             if row["driver_lat"] is not None and row["driver_lng"] is not None:
                 result["point"] = [round(float(row[key]), 3) for key in ("driver_lat", "driver_lng")]

@@ -2,30 +2,27 @@
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Follow a trip · FairFares</title>
 <style>
-body{background:#091410;color:#f6fff9;font:17px system-ui;margin:0;padding:12vh 6vw}
-main{max-width:420px;margin:auto;background:#15251e;border:1px solid #315949;border-radius:24px;padding:28px}
-strong,a{color:#77e4b9} h1{font-size:30px;margin:32px 0 8px}p{color:#c2ceca;line-height:1.5}
-a{display:block;padding:16px 0;font-weight:bold}a[hidden]{display:none}
+:root{color-scheme:dark}*{box-sizing:border-box}body{background:radial-gradient(circle at 50% 8%,#173d32 0,#091d17 38%,#06120f 100%);color:#f6fff9;font:17px system-ui,-apple-system,sans-serif;margin:0;min-height:100vh;padding:42px 18px}main{max-width:520px;margin:auto}.brand{display:flex;align-items:center;gap:14px;padding:8px 12px 28px;font-weight:800;font-size:28px}.brand-mark{color:#69e6ba;font-size:40px;line-height:1}.brand-divider{height:34px;width:2px;background:#317963}.brand small{color:#69e6ba;font-size:20px}.card{background:linear-gradient(155deg,#123d30,#0b211b);border:2px solid #216b54;border-radius:30px;padding:30px 28px 28px;box-shadow:0 18px 45px #0005}.route-art{height:130px;display:flex;align-items:center;justify-content:center;color:#70edc0;font-size:62px;letter-spacing:18px}.route-art span{font-size:42px;letter-spacing:0}.route-art .dots{font-size:26px;letter-spacing:12px}.card h1{font-size:38px;line-height:1.1;margin:18px 0 24px;letter-spacing:-1px}.delay{display:inline-flex;align-items:center;gap:10px;background:#634b16aa;color:#ffd879;border-radius:28px;padding:12px 18px;font-weight:750;margin-bottom:28px}.facts{display:grid;gap:18px;margin:4px 0 30px}.fact{display:flex;align-items:center;gap:16px;color:#f3fff9;font-size:20px}.fact .icon{width:30px;text-align:center;color:#c9d9d4;font-size:27px}.fact.muted{color:#b7c7c1}.action{display:block;background:#70edc0;color:#06140f;text-align:center;border-radius:20px;padding:20px 16px;font-weight:850;font-size:21px;text-decoration:none}.action[hidden]{display:none}.sub{color:#a9bcb5;text-align:center;margin:22px 0 0;font-size:14px}
 </style>
-<main><strong>FairFares · Shared trip</strong><h1 aria-live="polite">Checking trip…</h1>
-<p></p><a hidden target="_blank" rel="noopener noreferrer">Open approximate location ↗</a></main>
+<main><header class="brand"><span class="brand-mark">⌁</span><span>FairFares</span><i class="brand-divider"></i><small>Shared trip</small></header><section class="card"><div class="route-art" aria-hidden="true"><span>🚗</span><b class="dots">·····</b><span>⌖</span></div><h1 aria-live="polite">Checking trip…</h1><div class="delay" hidden>⚠ <span>Location may be delayed</span></div><div class="facts"><div class="fact location"><span class="icon">⌖</span><span></span></div><div class="fact muted updated"><span class="icon">◷</span><span></span></div><div class="fact muted checking"><span class="icon">⟳</span><span>Checking every 15 seconds</span></div></div><a class="action" hidden target="_blank" rel="noopener noreferrer"></a></section><p class="sub">Shared trip location is approximate.</p></main>
 <script>
-const token=location.hash.slice(1), title=document.querySelector('h1'), info=document.querySelector('p'), map=document.querySelector('a');
+const token=location.hash.slice(1), title=document.querySelector('h1'), locationFact=document.querySelector('.location span:last-child'), updatedFact=document.querySelector('.updated span:last-child'), delay=document.querySelector('.delay'), map=document.querySelector('a');
 async function refresh(){
   try {
     const response=await fetch('/api/trip-status',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({token}),signal:AbortSignal.timeout(10000)});
     map.hidden=true;
-    if(response.status===404){title.textContent='Sharing has ended';info.textContent='This trip link is no longer active.';return}
+    if(response.status===404){title.textContent='Sharing has ended';locationFact.textContent='This trip link is no longer active';updatedFact.textContent='';delay.hidden=true;return}
     if(!response.ok)throw Error();
     const trip=await response.json();
-    title.textContent=trip.status;
+    title.textContent=trip.sharedByRole==='driver'&&trip.stopName?('Next stop: '+trip.stopName):trip.sharedByRole==='rider'&&trip.stopName?('Rider: '+trip.stopName):trip.status;
     const delayed=trip.age>90;
     const age=trip.age<60?trip.age+' seconds':Math.floor(trip.age/60)+' min';
-    info.textContent=trip.point?(delayed?'Last known approximate location':'Approximate location')+' · Updated '+age+' ago.':'No location shared yet.';
+    delay.hidden=!delayed;
+    locationFact.textContent=trip.point?(delayed?'Last known approximate location':'Approximate location'):'No location shared yet.';
+    updatedFact.textContent=trip.point?'Updated '+age+' ago':'Waiting for the first location update';
     map.textContent=delayed?'Open last known location ↗':'Open approximate location ↗';
-    info.textContent+=' Checking every 15 seconds.';
     if(trip.point){map.href='https://maps.google.com/?q='+trip.point.join(',');map.hidden=false}
-  }catch{map.hidden=true;title.textContent='Reconnecting…';info.textContent='Checking for an update shortly.'}
+  }catch{map.hidden=true;delay.hidden=true;title.textContent='Reconnecting…';locationFact.textContent='Checking for a location update';updatedFact.textContent='We will try again shortly'}
   setTimeout(refresh,15000);
 }
 refresh();
