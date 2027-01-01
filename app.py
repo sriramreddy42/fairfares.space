@@ -14811,7 +14811,7 @@ def user_rating_summary(user_id: int) -> dict[str, object]:
     }
 
 
-def driver_trust_summary(user_id: int) -> dict[str, object]:
+def driver_trust_summary(user_id: int, connection=None) -> dict[str, object]:
     """Return only earned, non-sensitive driver trust labels.
 
     A rider can report a serious concern, but a single unreviewed report must
@@ -14824,7 +14824,7 @@ def driver_trust_summary(user_id: int) -> dict[str, object]:
     if user_id <= 0:
         return empty
     try:
-        with db() as con:
+        with (nullcontext(connection) if connection is not None else db()) as con:
             status_rows = con.execute(
                 """
                 SELECT status, COUNT(*) AS count
@@ -24021,6 +24021,9 @@ def mobile_ride_payload(
     owner_profile_loaded: bool = False,
     ride_currency: tuple[str, str] | None = None,
     share_points: bool = False,
+    connection=None,
+    driver_verification_cache: dict[int, tuple[bool, str]] | None = None,
+    driver_trust_cache: dict[int, dict[str, object]] | None = None,
 ) -> dict[str, object]:
     origin_point = origin_point or {}
     destination_point = destination_point or {}
@@ -24034,17 +24037,23 @@ def mobile_ride_payload(
     driver_verified = False
     driver_verification_status = "NONE"
     if owner_user_id and row_value(row, "ride_type") == "CARPOOL_OFFER":
-        try:
-            with db() as con:
-                verification = con.execute(
-                    "SELECT status FROM carpool_driver_verifications WHERE user_id = ? LIMIT 1",
-                    (owner_user_id,),
-                ).fetchone()
-            driver_verification_status = str(row_value(verification, "status") or "PENDING").upper() if verification else "NONE"
-            driver_verified = driver_verification_status == "VERIFIED"
-        except sqlite3.Error:
-            driver_verified = False
-            driver_verification_status = "NONE"
+        cached_verification = driver_verification_cache.get(owner_user_id) if driver_verification_cache is not None else None
+        if cached_verification is not None:
+            driver_verified, driver_verification_status = cached_verification
+        else:
+            try:
+                with (nullcontext(connection) if connection is not None else db()) as con:
+                    verification = con.execute(
+                        "SELECT status FROM carpool_driver_verifications WHERE user_id = ? LIMIT 1",
+                        (owner_user_id,),
+                    ).fetchone()
+                driver_verification_status = str(row_value(verification, "status") or "PENDING").upper() if verification else "NONE"
+                driver_verified = driver_verification_status == "VERIFIED"
+            except sqlite3.Error:
+                driver_verified = False
+                driver_verification_status = "NONE"
+            if driver_verification_cache is not None:
+                driver_verification_cache[owner_user_id] = (driver_verified, driver_verification_status)
     # Search and activity queries join the owner fields. An empty avatar is a
     # valid loaded value, not a reason to reopen SQLite once per ride.
     if owner_user_id and not owner_profile_loaded and (not owner_name or not owner_photo):
@@ -24059,6 +24068,15 @@ def mobile_ride_payload(
     ride_currency_code, ride_currency_symbol = ride_currency or accommodation_currency(
         row_value(row, "city_label") or row_value(row, "origin_label")
     )
+    if row_value(row, "ride_type") == "CARPOOL_OFFER":
+        if driver_trust_cache is not None and owner_user_id in driver_trust_cache:
+            driver_trust = driver_trust_cache[owner_user_id]
+        else:
+            driver_trust = driver_trust_summary(owner_user_id, connection)
+            if driver_trust_cache is not None:
+                driver_trust_cache[owner_user_id] = driver_trust
+    else:
+        driver_trust = {"completedRides": 0, "cancelledRides": 0, "missedPickups": 0, "labels": []}
     payload = {
         "id": row_value(row, "public_id"),
         "type": row_value(row, "ride_type"),
@@ -24069,7 +24087,7 @@ def mobile_ride_payload(
         "ownerPhotoUrl": avatar_delivery_path(owner_photo, owner_user_id),
         "driverVerified": driver_verified,
         "driverVerificationStatus": driver_verification_status,
-        "driverTrust": driver_trust_summary(owner_user_id) if row_value(row, "ride_type") == "CARPOOL_OFFER" else {"completedRides": 0, "cancelledRides": 0, "missedPickups": 0, "labels": []},
+        "driverTrust": driver_trust,
         "riderTrust": rider_trust_summary(owner_user_id) if not owner_profile_loaded and row_value(row, "ride_type") == "CARPOOL_REQUEST" else {"completedRides": 0, "cancelledRides": 0, "missedPickups": 0, "labels": []},
         "ownerRatingSummary": owner_rating_summary if owner_rating_summary is not None else user_rating_summary(owner_user_id),
         "title": row_value(row, "title"),
@@ -49497,6 +49515,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             rides: list[dict[str, object]] = []
             seen: set[str] = set()
             currencies_by_location: dict[str, tuple[str, str]] = {}
+            driver_verification_cache: dict[int, tuple[bool, str]] = {}
+            driver_trust_cache: dict[int, dict[str, object]] = {}
 
             def ride_currency_for_activity(row: sqlite3.Row) -> tuple[str, str]:
                 location = str(row_value(row, "city_label") or row_value(row, "origin_label") or "").strip()
@@ -49512,6 +49532,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     owner_rating_summary=owner_ratings.get(int(row_value(row, "user_id") or 0)),
                     owner_profile_loaded=True,
                     ride_currency=ride_currency_for_activity(row),
+                    connection=con,
+                    driver_verification_cache=driver_verification_cache,
+                    driver_trust_cache=driver_trust_cache,
                 )
                 payload["activityRole"] = "MINE"
                 payload["requestGroup"] = row["pending_group"]
@@ -49591,6 +49614,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     owner_rating_summary=owner_ratings.get(int(row_value(row, "user_id") or 0)),
                     owner_profile_loaded=True,
                     ride_currency=ride_currency_for_activity(row),
+                    connection=con,
+                    driver_verification_cache=driver_verification_cache,
+                    driver_trust_cache=driver_trust_cache,
                 )
                 public_id = str(payload.get("id") or "")
                 dispatch_status = str(row_value(row, "dispatch_status") or "PENDING").upper()
