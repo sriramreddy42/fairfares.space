@@ -995,7 +995,8 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   } | null>(null);
   const [activeRideRouteCoordinates, setActiveRideRouteCoordinates] = useState<Array<{ latitude: number; longitude: number }>>([]);
   const activeRideRouteIdentityRef = useRef("");
-  const activeRideRouteResumeRef = useRef(0);
+  const activeRideRouteRetryRef = useRef("");
+  const [activeRideRouteRetryKey, setActiveRideRouteRetryKey] = useState(0);
   const activeRideJourneyRef = useRef<ScrollView>(null);
   const [activeRideJourneyFocusIndex, setActiveRideJourneyFocusIndex] = useState(0);
   const [driverPinEntry, setDriverPinEntry] = useState("");
@@ -4013,14 +4014,11 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       return undefined;
     }
     const routeIdentity = `${routeRideId}:${routePhase}:${routeTarget.latitude}:${routeTarget.longitude}`;
-    if (activeRideRouteResumeRef.current !== locationRefreshKey) {
-      activeRideRouteResumeRef.current = locationRefreshKey;
-      activeRideRouteIdentityRef.current = "";
-    }
     if (activeRideRouteIdentityRef.current === routeIdentity) return undefined;
     activeRideRouteIdentityRef.current = routeIdentity;
     setActiveRideRouteCoordinates([]);
     let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
       try {
         const result = await getActiveRideRoute({
@@ -4030,16 +4028,24 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
           driverLatitude: routeDriverPoint.latitude,
           driverLongitude: routeDriverPoint.longitude,
         });
-        if (!cancelled && result.ok && result.coordinates?.length) setActiveRideRouteCoordinates(result.coordinates);
+        if (!cancelled && result.ok && result.coordinates?.length) {
+          activeRideRouteRetryRef.current = "";
+          setActiveRideRouteCoordinates(result.coordinates);
+        }
       } catch {
-        // Keep the last successful road geometry during transient route,
-        // provider, or driver-location failures. Clearing it here makes the
-        // map visibly jump back to a misleading straight-line fallback.
+        // Clear the route identity and retry once for a transient route,
+        // provider, or driver-location failure. A failed request must not
+        // leave this identity permanently marked as loaded.
+        if (!cancelled && activeRideRouteRetryRef.current !== routeIdentity) {
+          activeRideRouteRetryRef.current = routeIdentity;
+          activeRideRouteIdentityRef.current = "";
+          retryTimer = setTimeout(() => setActiveRideRouteRetryKey((current) => current + 1), 5000);
+        }
       }
     };
     void refresh();
-    return () => { cancelled = true; };
-  }, [activeAskRide?.id, routeRideId, routePhase, activeRideCanRenderMap, routeActive, routeTarget?.latitude, routeTarget?.longitude, locationRefreshKey]);
+    return () => { cancelled = true; if (retryTimer) clearTimeout(retryTimer); };
+  }, [activeAskRide?.id, routeRideId, routePhase, activeRideCanRenderMap, routeActive, routeTarget?.latitude, routeTarget?.longitude, activeRideRouteRetryKey]);
   const activeRidePickupWaypoints = useMemo(() => {
     // The active map ends at the current operational stop. Do not also pass
     // that same stop as a waypoint; doing so made one rider appear as two

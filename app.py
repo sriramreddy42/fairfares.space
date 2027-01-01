@@ -30481,6 +30481,13 @@ def start_mobile_push_scheduler() -> None:
         while True:
             _PUSH_OUTBOX_WAKE_EVENT.clear()
             try:
+                # Keep stale-dispatch reconciliation off interactive mobile
+                # reads. The scheduler preserves the same expiry behavior
+                # without making rider/driver activity wait on SQLite writes.
+                with db() as con:
+                    expired_dispatches = expire_stale_ride_dispatches(con)
+                if expired_dispatches:
+                    invalidate_mobile_search_cache("rides")
                 process_mobile_push_outbox(250)
                 check_expo_push_receipts(500)
                 notify_driver_arrival_fallbacks()
@@ -49322,12 +49329,9 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         # active dispatches, may send pushes, and can auto-report stale rides.
         # Running it here caused concurrent mobile clients to queue behind
         # SQLite and made Activity take 8-15 seconds during a busy trip.
-        # Reconcile time-sensitive dispatches before using the short activity
-        # cache. Listing expiry never closes an accepted trip.
-        with db() as con:
-            expired_dispatches = expire_stale_ride_dispatches(con)
-        if expired_dispatches:
-            invalidate_mobile_search_cache("rides")
+        # Expiry/no-show reconciliation runs in the push worker. Keep it out
+        # of interactive activity reads so concurrent rider/driver polling
+        # does not queue behind SQLite writes.
         with db() as con:
             own_rows = con.execute(
                 """
