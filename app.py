@@ -3457,10 +3457,11 @@ def cached_mobile_value(cache_key: tuple[object, ...]) -> object | None:
     return None
 
 
-def cache_mobile_value(cache_key: tuple[object, ...], value: object) -> None:
+def cache_mobile_value(cache_key: tuple[object, ...], value: object, ttl_seconds: int | None = None) -> None:
     """Store a short-lived user response; marketplace writes clear its prefix."""
     with _MOBILE_SEARCH_CACHE_LOCK:
-        _MOBILE_SEARCH_CACHE[cache_key] = (time.monotonic() + MOBILE_SEARCH_CACHE_SECONDS, value)
+        ttl = MOBILE_SEARCH_CACHE_SECONDS if ttl_seconds is None else max(0, int(ttl_seconds))
+        _MOBILE_SEARCH_CACHE[cache_key] = (time.monotonic() + ttl, value)
         if len(_MOBILE_SEARCH_CACHE) > MOBILE_SEARCH_CACHE_MAX_ENTRIES:
             now = time.monotonic()
             expired = [key for key, entry in _MOBILE_SEARCH_CACHE.items() if entry[0] <= now]
@@ -49671,7 +49672,10 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 item["isExpired"] = False
         rides.sort(key=lambda item: str(item.get("createdAt") or item.get("dispatchNotifiedAt") or ""), reverse=True)
         response = {"ok": True, "rides": rides[:100]}
-        cache_mobile_value(cache_key, response)
+        # Active ride state is polled every 10 seconds. Keep this cache short
+        # so a new dispatch/arrival cannot remain hidden behind the generic
+        # marketplace cache window.
+        cache_mobile_value(cache_key, response, ttl_seconds=2)
         self.send_json(response, headers={"X-FairFares-Cache": "MISS"})
 
     def api_mobile_ride_dispatch_action(self) -> None:
