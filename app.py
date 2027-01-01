@@ -49312,6 +49312,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         )
 
     def api_mobile_ride_activity(self) -> None:
+        activity_started = time.perf_counter()
+        activity_marks: dict[str, float] = {}
+
+        def mark_activity_stage(name: str) -> None:
+            activity_marks[name] = round((time.perf_counter() - activity_started) * 1000, 1)
+
         user = self.current_user()
         if not user:
             self.send_json({"ok": False, "login_required": True, "error": "Login is required to view ride activity."}, 401)
@@ -49373,6 +49379,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 """,
                 (user_id,),
             ).fetchall()
+            mark_activity_stage("own_rows")
             incoming_rows = con.execute(
                 """
                 SELECT requests.*,
@@ -49417,6 +49424,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 """,
                 (user_id,),
             ).fetchall()
+            mark_activity_stage("incoming_rows")
 
             owner_ratings = user_rating_summaries(
                 con,
@@ -49461,6 +49469,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     """,
                     rider_request_ids,
                 ).fetchall()
+                mark_activity_stage("accepted_rows")
                 for accepted in accepted_rows:
                     accepted_by_request.setdefault(int(row_value(accepted, "request_ride_post_id") or 0), accepted)
                 owner_ratings.update(user_rating_summaries(
@@ -49661,6 +49670,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 payload["matchedContributionPerSeat"] = float(row_value(row, "matched_contribution_per_seat") or 0)
                 payload["myRating"] = ratings_by_notification.get(int(row_value(row, "dispatch_notification_id") or 0), 0)
                 rides.append(payload)
+            mark_activity_stage("payloads")
         for item in rides:
             if item.get("dispatchStatus") == "COMPLETED" and item.get("type") == "CARPOOL_REQUEST":
                 # Incoming requests also carry role=RIDER on the driver's copy.
@@ -49676,6 +49686,16 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         # so a new dispatch/arrival cannot remain hidden behind the generic
         # marketplace cache window.
         cache_mobile_value(cache_key, response, ttl_seconds=2)
+        if (time.perf_counter() - activity_started) >= 2:
+            print(json.dumps({
+                "event": "ride_activity_stage_timing",
+                "user_id": user_id,
+                "own_rows": len(own_rows),
+                "incoming_rows": len(incoming_rows),
+                "ride_count": len(rides),
+                "stages_ms": activity_marks,
+                "total_ms": round((time.perf_counter() - activity_started) * 1000, 1),
+            }, separators=(",", ":")), flush=True)
         self.send_json(response, headers={"X-FairFares-Cache": "MISS"})
 
     def api_mobile_ride_dispatch_action(self) -> None:
