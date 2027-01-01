@@ -1253,6 +1253,13 @@ export async function getRideDriverLocation(rideId: string) {
     location?: { latitude: number; longitude: number; updatedAt: string; ageSeconds: number };
     trip?: { distanceMiles: number; etaMinutes: number | null; source: "GEOAPIFY" | "GOOGLE_DIRECTIONS" | "ROUTED" | "STRAIGHT_LINE" } | null;
   }>(`/api/mobile/rides/driver-location?rideId=${encodeURIComponent(rideId)}`);
+  if (__DEV__) console.info("[FairFares location] rider_poll", {
+    rideId,
+    available: result.available,
+    stale: result.stale,
+    ageSeconds: result.location?.ageSeconds,
+    source: result.trip?.source,
+  });
   if (current && current === lockTrip && current.id === rideId && current.status !== "ARRIVED"
       && started >= (current.fetched || 0)) {
     const eta = tripEta(current.status, current.phase, result, started);

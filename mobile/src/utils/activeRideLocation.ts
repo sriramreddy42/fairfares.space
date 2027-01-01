@@ -82,7 +82,10 @@ let lastBackgroundStatus = 0;
 // background sharing.
 if (TaskManager && !TaskManager.isTaskDefined(ACTIVE_RIDE_LOCATION_TASK)) {
   TaskManager.defineTask(ACTIVE_RIDE_LOCATION_TASK, async ({ data, error }) => {
-    if (error) return;
+    if (error) {
+      if (__DEV__) console.info("[FairFares location] background_task_error", { error: String(error) });
+      return;
+    }
     const active = await readActiveRideLocation();
     if (!active) {
       await clearActiveRideLocation();
@@ -91,6 +94,7 @@ if (TaskManager && !TaskManager.isTaskDefined(ACTIVE_RIDE_LOCATION_TASK)) {
     const locations = (data as { locations?: Location.LocationObject[] } | undefined)?.locations || [];
     const latest = locations[locations.length - 1];
     if (!latest || Date.now() - latest.timestamp > 60_000) return;
+    if (__DEV__) console.info("[FairFares location] background_fix", { rideId: active.rideId, ageMs: Date.now() - latest.timestamp });
     try {
       await hydrateAuthToken();
       await publishDriverPosition(active.rideId, latest);
@@ -157,6 +161,7 @@ export async function startActiveRideLocationSharing(rideId: string): Promise<{ 
     await clearActiveRideLocation(rideId);
     throw error;
   }
+  if (__DEV__) console.info("[FairFares location] background_started", { rideId });
   return { backgroundAvailable: true };
 }
 

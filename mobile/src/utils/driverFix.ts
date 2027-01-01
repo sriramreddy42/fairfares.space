@@ -3,6 +3,10 @@ export const driverLocationOptions = {
   distanceInterval: 0,
 };
 
+function locationDiagnostic(event: string, details: Record<string, unknown> = {}) {
+  if (__DEV__) console.info(`[FairFares location] ${event}`, details);
+}
+
 type Fix = { timestamp: number; coords: { latitude: number; longitude: number } };
 
 // Keep native readings enabled at stops. Apply the 25 m threshold to uploads
@@ -22,17 +26,24 @@ export function createDriverPublisher(send: (id: string, lat: number, lng: numbe
   let last: { id: string; time: number; coords: Fix["coords"] } | undefined;
   return async (id: string, fix: Fix) => {
     const now = Date.now();
-    if (!Number.isFinite(fix.timestamp) || now - fix.timestamp > 30_000 || fix.timestamp > now + 5000) return;
+    if (!Number.isFinite(fix.timestamp) || now - fix.timestamp > 30_000 || fix.timestamp > now + 5000) {
+      locationDiagnostic("fix_ignored_timestamp", { rideId: id, ageMs: now - fix.timestamp });
+      return;
+    }
     if (last?.id === id && now >= last.time) {
       const elapsed = now - last.time;
-      if (elapsed < driverLocationOptions.timeInterval || (elapsed < 60_000 && !moved(last.coords, fix.coords))) return;
+      if (elapsed < driverLocationOptions.timeInterval || (elapsed < 60_000 && !moved(last.coords, fix.coords))) {
+        return;
+      }
     }
     const attempt = { id, time: now, coords: fix.coords };
     last = attempt;
     try {
-      await send(id, fix.coords.latitude, fix.coords.longitude, fix.timestamp);
+      const result = await send(id, fix.coords.latitude, fix.coords.longitude, fix.timestamp);
+      locationDiagnostic("upload_result", { rideId: id, result });
     } catch (error) {
       if (last === attempt) last = undefined;
+      locationDiagnostic("upload_failed", { rideId: id, error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
   };
