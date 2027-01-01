@@ -239,6 +239,12 @@ export async function hydrateAuthToken() {
   let storedToken: string | null = null;
   try {
     storedToken = await SecureStore.getItemAsync(AUTH_TOKEN_STORAGE_KEY);
+    // Development clients can have a token in the AsyncStorage fallback when
+    // Keychain access was unavailable during sign-in. A successful empty
+    // SecureStore read is still a miss, so check the fallback explicitly.
+    if (!storedToken && __DEV__) {
+      storedToken = await AsyncStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    }
   } catch (error) {
     if (!__DEV__) throw error;
     storedToken = await AsyncStorage.getItem(AUTH_TOKEN_STORAGE_KEY);

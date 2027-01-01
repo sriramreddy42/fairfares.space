@@ -96,7 +96,8 @@ if (TaskManager && !TaskManager.isTaskDefined(ACTIVE_RIDE_LOCATION_TASK)) {
     if (!latest || Date.now() - latest.timestamp > 60_000) return;
     if (__DEV__) console.info("[FairFares location] background_fix", { rideId: active.rideId, ageMs: Date.now() - latest.timestamp });
     try {
-      await hydrateAuthToken();
+      const token = await hydrateAuthToken();
+      if (__DEV__) console.info("[FairFares location] background_auth", { rideId: active.rideId, tokenPresent: Boolean(token) });
       await publishDriverPosition(active.rideId, latest);
       if (Platform.OS === "ios" && AppState.currentState !== "active" && Date.now() - lastBackgroundStatus >= 45000) {
         lastBackgroundStatus = Date.now();
@@ -121,8 +122,9 @@ export async function requestActiveTripLocationPermission(): Promise<{ foregroun
   });
   if (!foreground) return { foreground: false, background: false, notifications: false };
 
-  // Android starts a visible location foreground service while the driver is
-  // in the app. Only iOS needs a separate background permission request.
+  // Android uses a visible location foreground service, but the OS still
+  // requires background location permission for updates after the app leaves
+  // the foreground. Request both the notification and location permissions.
   if (Platform.OS === "android") {
     // Android 13+ requires runtime notification permission. The foreground
     // location service can otherwise run without a visible status notification
@@ -131,7 +133,9 @@ export async function requestActiveTripLocationPermission(): Promise<{ foregroun
     const requested = !notificationPermission.granted && notificationPermission.canAskAgain
       ? await Notifications.requestPermissionsAsync()
       : notificationPermission;
-    return { foreground: true, background: true, notifications: Boolean(requested.granted) };
+    let background = await Location.getBackgroundPermissionsAsync();
+    if (!background.granted && background.canAskAgain) background = await Location.requestBackgroundPermissionsAsync();
+    return { foreground: true, background: Boolean(background.granted), notifications: Boolean(requested.granted) };
   }
   let background = await Location.getBackgroundPermissionsAsync();
   if (!background.granted && background.canAskAgain) background = await Location.requestBackgroundPermissionsAsync();

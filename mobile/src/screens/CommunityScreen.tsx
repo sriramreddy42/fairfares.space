@@ -4255,6 +4255,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
 
   const beginActiveRideLocationSharing = async (rideId: string) => {
     const permission = await requestActiveTripLocationPermission();
+    if (__DEV__) console.info("[FairFares location] permission_result", { rideId, ...permission });
     if (!permission.foreground) return;
     if (!permission.notifications) void explainAndroidNotificationSetup(rideId);
 
@@ -4267,7 +4268,8 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       if (lastKnown) {
         await updateRideDriverLocation(rideId, lastKnown.coords.latitude, lastKnown.coords.longitude, lastKnown.timestamp);
       }
-    } catch {
+    } catch (error) {
+      if (__DEV__) console.info("[FairFares location] last_known_upload_failed", { rideId, error: error instanceof Error ? error.message : String(error) });
       // The background task or fresh reading below can still provide a point.
     }
 
@@ -4278,7 +4280,8 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       if (!sharing.backgroundAvailable) {
         void explainBackgroundLocationSetupWithCooldown(rideId);
       }
-    } catch {
+    } catch (error) {
+      if (__DEV__) console.info("[FairFares location] background_start_failed", { rideId, error: error instanceof Error ? error.message : String(error) });
       // Foreground sharing continues below; the one-time setup explanation
       // tells the driver how to enable reliable sharing outside the app.
       void explainBackgroundLocationSetupWithCooldown(rideId);
@@ -4286,7 +4289,9 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
 
     void Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
       .then((position) => updateRideDriverLocation(rideId, position.coords.latitude, position.coords.longitude, position.timestamp))
-      .catch(() => undefined);
+      .catch((error) => {
+        if (__DEV__) console.info("[FairFares location] current_fix_failed", { rideId, error: error instanceof Error ? error.message : String(error) });
+      });
   };
 
   const updateDriverAskTrip = async (
@@ -4512,6 +4517,24 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
               <Text style={styles.activeRideAskOpenMaps} numberOfLines={1} adjustsFontSizeToFit>{tr("Open route map ↗", "మ్యాప్ తెరవండి ↗")}</Text>
             </View>
           </View>
+          {!activeAskRideIsDriver ? (() => {
+            const driverName = activeAskRide.acceptedDriverName || activeAskRide.ownerName || tr("Driver", "డ్రైవర్");
+            const vehicle = [activeAskRide.acceptedVehicleColor, activeAskRide.acceptedVehicleMakeModel].filter(Boolean).join(" · ");
+            const plate = activeAskRide.acceptedVehiclePlate || activeAskRide.acceptedVehicleNumber || "";
+            return <View pointerEvents="none" style={styles.activeRideAskDriverBadge}>
+              <View style={styles.activeRideAskDriverIdentity}>
+                <UserAvatar photoUrl={activeAskRide.ownerPhotoUrl} style={styles.activeRideAskDriverAvatar} imageStyle={styles.activeRideAskDriverAvatarImage} fallback={<Text style={styles.activeRideAskDriverInitials}>{avatarInitials(driverName, "D")}</Text>} />
+                <Text style={styles.activeRideAskDriverName} numberOfLines={1}>{driverName}</Text>
+              </View>
+              <View style={styles.activeRideAskPlate}>
+                <View style={[styles.activeRideAskPlateBolt, styles.activeRideAskPlateBoltLeft]} />
+                <View style={[styles.activeRideAskPlateBolt, styles.activeRideAskPlateBoltRight]} />
+                <Text style={styles.activeRideAskPlateLabel} numberOfLines={1}>{vehicle || tr("VEHICLE", "వాహనం")}</Text>
+                <View style={styles.activeRideAskPlateRule} />
+                <Text style={styles.activeRideAskPlateText} numberOfLines={1}>{plate || tr("Not listed", "లిస్ట్ కాలేదు")}</Text>
+              </View>
+            </View>;
+          })() : null}
           {activeRideStatus === "ARRIVED" && !activeAskRideIsDriver && activeRidePhase === "PICKUP" && activeAskRide.pickupPin ? <View pointerEvents="none" style={styles.activeRideAskPickupPin}><Text style={styles.activeRideAskPickupPinLabel}>{tr("PICKUP PIN", "పికప్ పిన్")}</Text><Text style={styles.activeRideAskPickupPinValue}>{activeAskRide.pickupPin}</Text></View> : null}
           <View pointerEvents="none" style={[styles.activeRideAskMapMetaRow, activeAskRideIsDriver && styles.driverMapStop]}>
             <View style={activeAskRideIsDriver ? styles.driverMapStopBadge : styles.riderMapRoute}>
@@ -5234,9 +5257,11 @@ const styles = StyleSheet.create({
   activeRideAskPickupPinValue: { color: "#ffffff", fontSize: 20, lineHeight: 24, letterSpacing: 3, fontWeight: "900", textShadowColor: "rgba(0,0,0,.82)", textShadowRadius: 5 },
   activeRideAskMapOpen: { maxWidth: "46%", borderRadius: 14, backgroundColor: "rgba(5,18,13,.84)", paddingHorizontal: 8, paddingVertical: 6 },
   activeRideAskDriverBadge: { position: "absolute", zIndex: 3, right: 10, bottom: 10, flexDirection: "row", alignItems: "center", gap: 7, borderRadius: 18, backgroundColor: "rgba(5,18,13,.90)", paddingLeft: 4, paddingRight: 4, paddingVertical: 4, shadowColor: "#000", shadowOpacity: .46, shadowRadius: 10, shadowOffset: { width: 0, height: 5 }, elevation: 7 },
+  activeRideAskDriverIdentity: { alignItems: "center", maxWidth: 92 },
   activeRideAskDriverAvatar: { width: 32, height: 32, borderRadius: 16, backgroundColor: "#bdebd8", borderWidth: 1.5, borderColor: "#eafff5" },
   activeRideAskDriverAvatarImage: { borderRadius: 15 },
   activeRideAskDriverInitials: { color: "#075638", fontSize: 11, lineHeight: 30, fontWeight: "900", textAlign: "center" },
+  activeRideAskDriverName: { maxWidth: 92, color: "#edfff5", fontSize: 10, fontWeight: "800", marginTop: 2, textAlign: "center" },
   activeRideAskPlate: { position: "relative", minWidth: 82, maxWidth: 116, minHeight: 34, overflow: "hidden", alignItems: "center", justifyContent: "center", borderRadius: 7, borderWidth: 1.25, borderColor: "#183B76", backgroundColor: "#FDFEFC", paddingHorizontal: 11, paddingTop: 4, paddingBottom: 3, shadowColor: "#000", shadowOpacity: .24, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 3 },
   activeRideAskPlateBolt: { position: "absolute", top: 4, width: 5, height: 3, borderRadius: 2, backgroundColor: "#D7D9D6", borderWidth: .5, borderColor: "#A9ACA8" },
   activeRideAskPlateBoltLeft: { left: 8 },

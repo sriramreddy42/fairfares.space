@@ -20,6 +20,15 @@ function moved(a: Fix["coords"], b: Fix["coords"]) {
   return h >= Math.sin(25 / (2 * 6371000)) ** 2;
 }
 
+function distanceMeters(a: Fix["coords"], b: Fix["coords"]) {
+  const radians = Math.PI / 180;
+  const halfLat = (a.latitude - b.latitude) * radians / 2;
+  const halfLon = (a.longitude - b.longitude) * radians / 2;
+  const h = Math.sin(halfLat) ** 2 + Math.cos(a.latitude * radians) *
+    Math.cos(b.latitude * radians) * Math.sin(halfLon) ** 2;
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
 // The foreground watcher and the native location task can both receive the
 // same fix. Limit sends, not GPS delivery, so a stoplight doesn't stop sharing.
 export function createDriverPublisher(send: (id: string, lat: number, lng: number, timestamp: number) => Promise<unknown>) {
@@ -32,7 +41,13 @@ export function createDriverPublisher(send: (id: string, lat: number, lng: numbe
     }
     if (last?.id === id && now >= last.time) {
       const elapsed = now - last.time;
-      if (elapsed < driverLocationOptions.timeInterval || (elapsed < 60_000 && !moved(last.coords, fix.coords))) {
+      const distance = distanceMeters(last.coords, fix.coords);
+      if (elapsed < driverLocationOptions.timeInterval) {
+        locationDiagnostic("upload_suppressed", { rideId: id, reason: "too_soon", elapsedMs: elapsed, distanceMeters: Math.round(distance) });
+        return;
+      }
+      if (elapsed < 60_000 && !moved(last.coords, fix.coords)) {
+        locationDiagnostic("upload_suppressed", { rideId: id, reason: "stationary", elapsedMs: elapsed, distanceMeters: Math.round(distance) });
         return;
       }
     }
