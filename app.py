@@ -50240,8 +50240,14 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.send_json({"ok": True, "coordinates": geometry, "phase": server_phase})
 
     def api_mobile_update_ride_driver_location(self) -> None:
+        location_timing = os.environ.get("FAIRFARES_LOCATION_TIMING", "").strip() == "1"
+        location_request_id = secrets.token_hex(6)
+        def location_log(event: str, **details: object) -> None:
+            if location_timing:
+                print(json.dumps({"event": event, "request_id": location_request_id, **details}, separators=(",", ":"), sort_keys=True), flush=True)
         user = self.current_user(tracking=True)
         if not user:
+            location_log("driver_location_rejected", reason="unauthenticated")
             self.send_json({"ok": False, "login_required": True, "error": "Login is required to share driver location."}, 401)
             return
         payload = self.read_json_body()
@@ -50250,9 +50256,11 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             latitude = float(payload.get("latitude"))
             longitude = float(payload.get("longitude"))
         except (TypeError, ValueError):
+            location_log("driver_location_rejected", reason="invalid_coordinates")
             self.send_json({"ok": False, "error": "A valid driver location is required."}, 400)
             return
         if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            location_log("driver_location_rejected", reason="out_of_range")
             self.send_json({"ok": False, "error": "The driver location is outside the supported range."}, 400)
             return
         # Legacy clients omit capture time. New clients can deliver delayed
@@ -50260,10 +50268,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         now = time.time()
         captured_ms = payload.get("capturedAtMs", now * 1000)
         if not isinstance(captured_ms, (int, float)) or not (now - 90) * 1000 <= captured_ms <= (now + 30) * 1000:
+            location_log("driver_location_rejected", reason="invalid_capture_time")
             self.send_json({"ok": False, "error": "A recent GPS reading is required."}, 400)
             return
         captured_at = datetime.fromtimestamp(min(now, captured_ms / 1000), timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         user_id = int(row_value(user, "id") or 0)
+        location_log("driver_location_upload", ride_id=ride_public_id, user_id=user_id, captured_age_ms=round(now * 1000 - float(captured_ms)))
         with tracking_db() as con:
             dispatch = con.execute(
                 """
@@ -50276,10 +50286,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 (ride_public_id, user_id),
             ).fetchone()
             if not dispatch:
+                location_log("driver_location_rejected", ride_id=ride_public_id, reason="not_assigned")
                 self.send_json({"ok": False, "error": "This ride is not assigned to your driver account."}, 403)
                 return
             status = str(row_value(dispatch, "status") or "").upper()
             if status not in {"ACCEPTED", "EN_ROUTE", "ARRIVED", "IN_PROGRESS"} or not live_dispatch_current(con, dispatch):
+                location_log("driver_location_rejected", ride_id=ride_public_id, reason="inactive_ride", status=status)
                 self.send_json({"ok": False, "error": "Live location is available only during an accepted active trip."}, 409)
                 return
             # One driver position belongs to the driver's offered route, not
@@ -50298,6 +50310,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 (latitude, longitude, captured_at, user_id, captured_at, int(row_value(dispatch, "driver_ride_post_id") or 0)),
             )
             if changed.rowcount == 0:
+                location_log("driver_location_result", ride_id=ride_public_id, accepted=False, ignored=True)
                 self.send_json({"ok": True, "ignored": True})
                 return
             # The driver may be reporting from the previous pickup after it
@@ -50331,6 +50344,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         # Calculate each rider's arrival independently from the latest GPS fix.
         # This is intentionally after the tracking transaction.
         refresh_pickup_eta_plan(user_id, offer_id, latitude, longitude, captured_at)
+        location_log("driver_location_result", ride_id=ride_public_id, accepted=True, ignored=False, status=status)
         self.send_json({"ok": True, "location": {"latitude": latitude, "longitude": longitude, "status": status}})
 
     def api_mobile_ride_pickup_sequence(self, parsed: urllib.parse.ParseResult) -> None:
@@ -50558,8 +50572,14 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         self.send_json(result, headers=headers)
 
     def api_mobile_ride_driver_location(self, parsed: urllib.parse.ParseResult) -> None:
+        location_timing = os.environ.get("FAIRFARES_LOCATION_TIMING", "").strip() == "1"
+        location_request_id = secrets.token_hex(6)
+        def location_log(event: str, **details: object) -> None:
+            if location_timing:
+                print(json.dumps({"event": event, "request_id": location_request_id, **details}, separators=(",", ":"), sort_keys=True), flush=True)
         user = self.current_user(tracking=True)
         if not user:
+            location_log("rider_location_rejected", reason="unauthenticated")
             self.send_json({"ok": False, "login_required": True, "error": "Login is required to view driver location."}, 401)
             return
         query = urllib.parse.parse_qs(parsed.query)
@@ -50587,6 +50607,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 dispatch = None
             plan = trip_push.rider_plan(con, dispatch["id"]) if dispatch and dispatch["rider_user_id"] == user_id else None
         if not dispatch:
+            location_log("rider_location_rejected", ride_id=ride_public_id, reason="not_participant")
             self.send_json({"ok": False, "error": "Driver location is available only to the matched rider and driver."}, 404)
             return
         if row_value(dispatch, "status") == "ACCEPTED" and not plan:
@@ -50596,6 +50617,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         longitude = row_value(dispatch, "driver_lng")
         updated_at = str(row_value(dispatch, "driver_location_updated_at") or "")
         if latitude is None or longitude is None or not updated_at:
+            location_log("rider_location_result", ride_id=ride_public_id, available=False, reason="no_location")
             self.send_json({"ok": True, "available": False, "status": row_value(dispatch, "status") or "ACCEPTED"})
             return
         try:
@@ -50622,10 +50644,12 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 rider_longitude,
             )
         if dispatch["status"] == "ACCEPTED":
+            location_log("rider_location_result", ride_id=ride_public_id, available=False, age_seconds=age_seconds, stale=age_seconds > 90, reason="accepted_before_trip")
             self.send_json({"ok": True, "available": False, "status": "ACCEPTED", "phase": "PICKUP",
                             "stopsBefore": plan["before"], "ageSeconds": age_seconds,
                             "trip": {"etaMinutes": trip["etaMinutes"], "source": trip["source"]} if trip else None})
             return
+        location_log("rider_location_result", ride_id=ride_public_id, available=True, age_seconds=age_seconds, stale=age_seconds > 90, phase=phase)
         self.send_json({
             "ok": True,
             "available": True,
