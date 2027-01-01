@@ -3990,6 +3990,13 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
   // onboard/drop-off legs are covered by liveTrip.
   const routeActive = liveTrip || activeRideStatus === "ACCEPTED";
   const routeDriverPoint = activeRideLiveDriverIsRelevant ? activeRideLiveDriverPoint : activeRideDriverStart;
+  // Keep the displayed road geometry stable during small GPS updates. A new
+  // route is requested only after the driver crosses an approximately
+  // 100-meter coordinate bucket; phase and target changes still refresh it
+  // immediately.
+  const routeDriverRefreshKey = routeDriverPoint
+    ? `${Math.round(routeDriverPoint.latitude * 1000)}:${Math.round(routeDriverPoint.longitude * 1000)}`
+    : "";
   const nextRouteStop = activeRideRemainingStops[0];
   const selectedRoute = selectActiveRideRoute({
     driver: activeAskRideIsDriver,
@@ -4013,7 +4020,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       activeRideRouteIdentityRef.current = "";
       return undefined;
     }
-    const routeIdentity = `${routeRideId}:${routePhase}:${routeTarget.latitude}:${routeTarget.longitude}`;
+    const routeIdentity = `${routeRideId}:${routePhase}:${routeTarget.latitude}:${routeTarget.longitude}:${routeDriverRefreshKey}`;
     if (activeRideRouteIdentityRef.current === routeIdentity) return undefined;
     activeRideRouteIdentityRef.current = routeIdentity;
     setActiveRideRouteCoordinates([]);
@@ -4045,7 +4052,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     };
     void refresh();
     return () => { cancelled = true; if (retryTimer) clearTimeout(retryTimer); };
-  }, [activeAskRide?.id, routeRideId, routePhase, activeRideCanRenderMap, routeActive, routeTarget?.latitude, routeTarget?.longitude, activeRideRouteRetryKey]);
+  }, [activeAskRide?.id, routeRideId, routePhase, activeRideCanRenderMap, routeActive, routeTarget?.latitude, routeTarget?.longitude, routeDriverRefreshKey, activeRideRouteRetryKey]);
   const activeRidePickupWaypoints = useMemo(() => {
     // The active map ends at the current operational stop. Do not also pass
     // that same stop as a waypoint; doing so made one rider appear as two
