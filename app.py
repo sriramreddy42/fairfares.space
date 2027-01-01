@@ -24036,32 +24036,20 @@ def mobile_ride_payload(
     connection=None,
     driver_verification_cache: dict[int, tuple[bool, str]] | None = None,
     driver_trust_cache: dict[int, dict[str, object]] | None = None,
-    timing: dict[str, float] | None = None,
     location_country_cache: dict[str, str] | None = None,
 ) -> dict[str, object]:
-    payload_started = time.perf_counter()
-
-    def mark_payload_stage(name: str, started: float) -> None:
-        if timing is not None:
-            timing[name] = timing.get(name, 0.0) + (time.perf_counter() - started) * 1000
-
     origin_point = origin_point or {}
     destination_point = destination_point or {}
-    stage_started = time.perf_counter()
     route_metrics = ride_route_match_metrics(row, origin_point, destination_point, allow_google=allow_google_routes)
-    mark_payload_stage("route_metrics", stage_started)
-    stage_started = time.perf_counter()
     expired = ride_post_expired(row, location_country_cache=location_country_cache)
     pickup_at = ride_post_pickup_at(row, location_country_cache)
     status = ride_effective_status(row, expired=expired, location_country_cache=location_country_cache)
-    mark_payload_stage("status_expiry", stage_started)
     owner_user_id = int(row_value(row, "user_id") or 0)
     owner_name = row_value(row, "owner_name")
     owner_photo = row_value(row, "owner_photo")
     driver_verified = False
     driver_verification_status = "NONE"
     if owner_user_id and row_value(row, "ride_type") == "CARPOOL_OFFER":
-        stage_started = time.perf_counter()
         cached_verification = driver_verification_cache.get(owner_user_id) if driver_verification_cache is not None else None
         if cached_verification is not None:
             driver_verified, driver_verification_status = cached_verification
@@ -24079,7 +24067,6 @@ def mobile_ride_payload(
                 driver_verification_status = "NONE"
             if driver_verification_cache is not None:
                 driver_verification_cache[owner_user_id] = (driver_verified, driver_verification_status)
-        mark_payload_stage("verification", stage_started)
     # Search and activity queries join the owner fields. An empty avatar is a
     # valid loaded value, not a reason to reopen SQLite once per ride.
     if owner_user_id and not owner_profile_loaded and (not owner_name or not owner_photo):
@@ -24095,17 +24082,14 @@ def mobile_ride_payload(
         row_value(row, "city_label") or row_value(row, "origin_label")
     )
     if row_value(row, "ride_type") == "CARPOOL_OFFER":
-        stage_started = time.perf_counter()
         if driver_trust_cache is not None and owner_user_id in driver_trust_cache:
             driver_trust = driver_trust_cache[owner_user_id]
         else:
             driver_trust = driver_trust_summary(owner_user_id, connection)
             if driver_trust_cache is not None:
                 driver_trust_cache[owner_user_id] = driver_trust
-        mark_payload_stage("driver_trust", stage_started)
     else:
         driver_trust = {"completedRides": 0, "cancelledRides": 0, "missedPickups": 0, "labels": []}
-    stage_started = time.perf_counter()
     payload = {
         "id": row_value(row, "public_id"),
         "type": row_value(row, "ride_type"),
@@ -24173,10 +24157,6 @@ def mobile_ride_payload(
         ),
         "createdAt": row_value(row, "created_at"),
     }
-    mark_payload_stage("payload_and_score", stage_started)
-    if timing is not None:
-        timing["rows"] = timing.get("rows", 0.0) + 1
-        timing["payload_total"] = timing.get("payload_total", 0.0) + (time.perf_counter() - payload_started) * 1000
     private_points = int(row_value(row, "private_points") or 0)
     for bit, endpoint in ((1, "origin"), (2, "destination")):
         if ride_address_is_private(payload[endpoint]):
@@ -49363,12 +49343,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         )
 
     def api_mobile_ride_activity(self) -> None:
-        activity_started = time.perf_counter()
-        activity_marks: dict[str, float] = {}
-
-        def mark_activity_stage(name: str) -> None:
-            activity_marks[name] = round((time.perf_counter() - activity_started) * 1000, 1)
-
         user = self.current_user()
         if not user:
             self.send_json({"ok": False, "login_required": True, "error": "Login is required to view ride activity."}, 401)
@@ -49430,7 +49404,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 """,
                 (user_id,),
             ).fetchall()
-            mark_activity_stage("own_rows")
             incoming_rows = con.execute(
                 """
                 SELECT requests.*,
@@ -49475,7 +49448,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 """,
                 (user_id,),
             ).fetchall()
-            mark_activity_stage("incoming_rows")
 
             owner_ratings = user_rating_summaries(
                 con,
@@ -49520,7 +49492,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     """,
                     rider_request_ids,
                 ).fetchall()
-                mark_activity_stage("accepted_rows")
                 for accepted in accepted_rows:
                     accepted_by_request.setdefault(int(row_value(accepted, "request_ride_post_id") or 0), accepted)
                 owner_ratings.update(user_rating_summaries(
@@ -49550,7 +49521,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             currencies_by_location: dict[str, tuple[str, str]] = {}
             driver_verification_cache: dict[int, tuple[bool, str]] = {}
             driver_trust_cache: dict[int, dict[str, object]] = {}
-            payload_timing: dict[str, float] = {}
             location_country_cache: dict[str, str] = {}
 
             def ride_currency_for_activity(row: sqlite3.Row) -> tuple[str, str]:
@@ -49570,7 +49540,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     connection=con,
                     driver_verification_cache=driver_verification_cache,
                     driver_trust_cache=driver_trust_cache,
-                    timing=payload_timing,
                     location_country_cache=location_country_cache,
                 )
                 payload["activityRole"] = "MINE"
@@ -49654,7 +49623,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     connection=con,
                     driver_verification_cache=driver_verification_cache,
                     driver_trust_cache=driver_trust_cache,
-                    timing=payload_timing,
                     location_country_cache=location_country_cache,
                 )
                 public_id = str(payload.get("id") or "")
@@ -49735,7 +49703,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                 payload["matchedContributionPerSeat"] = float(row_value(row, "matched_contribution_per_seat") or 0)
                 payload["myRating"] = ratings_by_notification.get(int(row_value(row, "dispatch_notification_id") or 0), 0)
                 rides.append(payload)
-            mark_activity_stage("payloads")
         for item in rides:
             if item.get("dispatchStatus") == "COMPLETED" and item.get("type") == "CARPOOL_REQUEST":
                 # Incoming requests also carry role=RIDER on the driver's copy.
@@ -49751,17 +49718,6 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
         # so a new dispatch/arrival cannot remain hidden behind the generic
         # marketplace cache window.
         cache_mobile_value(cache_key, response, ttl_seconds=2)
-        if (time.perf_counter() - activity_started) >= 2:
-            print(json.dumps({
-                "event": "ride_activity_stage_timing",
-                "user_id": user_id,
-                "own_rows": len(own_rows),
-                "incoming_rows": len(incoming_rows),
-                "ride_count": len(rides),
-                "stages_ms": activity_marks,
-                "payload_detail_ms": {key: round(value, 1) for key, value in payload_timing.items()},
-                "total_ms": round((time.perf_counter() - activity_started) * 1000, 1),
-            }, separators=(",", ":")), flush=True)
         self.send_json(response, headers={"X-FairFares-Cache": "MISS"})
 
     def api_mobile_ride_dispatch_action(self) -> None:
