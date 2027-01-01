@@ -23485,7 +23485,7 @@ def ride_effective_trip_date(row: sqlite3.Row | dict[str, object]) -> date | Non
         return None
 
 
-def ride_post_pickup_at(row: sqlite3.Row | dict[str, object]) -> datetime | None:
+def ride_post_pickup_at(row: sqlite3.Row | dict[str, object], location_country_cache: dict[str, str] | None = None) -> datetime | None:
     """Return the scheduled local pickup moment when the ride has a valid time."""
     trip_date = ride_effective_trip_date(row)
     pickup_time = str(row_value(row, "pickup_time") or "").strip()
@@ -23496,10 +23496,10 @@ def ride_post_pickup_at(row: sqlite3.Row | dict[str, object]) -> datetime | None
     except ValueError:
         # Older or flexible-time records retain the prior date-only expiry.
         return None
-    return datetime.combine(trip_date, parsed_time, tzinfo=ride_post_timezone(row))
+    return datetime.combine(trip_date, parsed_time, tzinfo=ride_post_timezone(row, location_country_cache))
 
 
-def ride_post_timezone(row: sqlite3.Row | dict[str, object]) -> ZoneInfo:
+def ride_post_timezone(row: sqlite3.Row | dict[str, object], location_country_cache: dict[str, str] | None = None) -> ZoneInfo:
     """Return the pickup timezone represented by a ride's saved location.
 
     Pickup dates and times are entered as local wall-clock times.  Treating an
@@ -23512,7 +23512,13 @@ def ride_post_timezone(row: sqlite3.Row | dict[str, object]) -> ZoneInfo:
         str(row_value(row, field) or "")
         for field in ("origin_label", "destination_label", "city_label", "country")
     )
-    if inferred_location_country(place) == "IN":
+    cache_key = normalize_accommodation_place_label(place).lower()
+    country = location_country_cache.get(cache_key) if location_country_cache is not None else None
+    if country is None:
+        country = inferred_location_country(place)
+        if location_country_cache is not None:
+            location_country_cache[cache_key] = country
+    if country == "IN":
         return ZoneInfo("Asia/Kolkata")
     return FAIRFARES_TZ
 
@@ -23539,6 +23545,7 @@ def pickup_points_match(first: object, second: object, tolerance_miles: float = 
 def ride_post_expired(
     row: sqlite3.Row | dict[str, object],
     now: datetime | None = None,
+    location_country_cache: dict[str, str] | None = None,
 ) -> bool:
     """Hide active rides shortly after their real pickup time, retaining history."""
     current = now or datetime.now(FAIRFARES_TZ)
@@ -23547,7 +23554,7 @@ def ride_post_expired(
     else:
         current = current.astimezone(FAIRFARES_TZ)
 
-    pickup_at = ride_post_pickup_at(row)
+    pickup_at = ride_post_pickup_at(row, location_country_cache)
     if pickup_at:
         # Keep a brief window for a driver or rider running a little late.
         grace_minutes = positive_int_env("FAIRFARES_RIDE_PICKUP_GRACE_MINUTES", 30)
@@ -23717,9 +23724,14 @@ def rider_no_show_deadline(notification, status, phase):
     return arrived + timedelta(minutes=10)
 
 
-def ride_effective_status(row: sqlite3.Row | dict[str, object]) -> str:
+def ride_effective_status(
+    row: sqlite3.Row | dict[str, object],
+    *,
+    expired: bool | None = None,
+    location_country_cache: dict[str, str] | None = None,
+) -> str:
     status = (row_value(row, "status") or "ACTIVE").strip().upper()
-    if ride_post_expired(row) and status in {"ACTIVE", "OPEN", "PENDING", "LISTED"}:
+    if (ride_post_expired(row, location_country_cache=location_country_cache) if expired is None else expired) and status in {"ACTIVE", "OPEN", "PENDING", "LISTED"}:
         return "EXPIRED"
     return status
 
@@ -24025,6 +24037,7 @@ def mobile_ride_payload(
     driver_verification_cache: dict[int, tuple[bool, str]] | None = None,
     driver_trust_cache: dict[int, dict[str, object]] | None = None,
     timing: dict[str, float] | None = None,
+    location_country_cache: dict[str, str] | None = None,
 ) -> dict[str, object]:
     payload_started = time.perf_counter()
 
@@ -24038,9 +24051,9 @@ def mobile_ride_payload(
     route_metrics = ride_route_match_metrics(row, origin_point, destination_point, allow_google=allow_google_routes)
     mark_payload_stage("route_metrics", stage_started)
     stage_started = time.perf_counter()
-    expired = ride_post_expired(row)
-    pickup_at = ride_post_pickup_at(row)
-    status = ride_effective_status(row)
+    expired = ride_post_expired(row, location_country_cache=location_country_cache)
+    pickup_at = ride_post_pickup_at(row, location_country_cache)
+    status = ride_effective_status(row, expired=expired, location_country_cache=location_country_cache)
     mark_payload_stage("status_expiry", stage_started)
     owner_user_id = int(row_value(row, "user_id") or 0)
     owner_name = row_value(row, "owner_name")
@@ -49538,6 +49551,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
             driver_verification_cache: dict[int, tuple[bool, str]] = {}
             driver_trust_cache: dict[int, dict[str, object]] = {}
             payload_timing: dict[str, float] = {}
+            location_country_cache: dict[str, str] = {}
 
             def ride_currency_for_activity(row: sqlite3.Row) -> tuple[str, str]:
                 location = str(row_value(row, "city_label") or row_value(row, "origin_label") or "").strip()
@@ -49557,6 +49571,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     driver_verification_cache=driver_verification_cache,
                     driver_trust_cache=driver_trust_cache,
                     timing=payload_timing,
+                    location_country_cache=location_country_cache,
                 )
                 payload["activityRole"] = "MINE"
                 payload["requestGroup"] = row["pending_group"]
@@ -49640,6 +49655,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                     driver_verification_cache=driver_verification_cache,
                     driver_trust_cache=driver_trust_cache,
                     timing=payload_timing,
+                    location_country_cache=location_country_cache,
                 )
                 public_id = str(payload.get("id") or "")
                 dispatch_status = str(row_value(row, "dispatch_status") or "PENDING").upper()
