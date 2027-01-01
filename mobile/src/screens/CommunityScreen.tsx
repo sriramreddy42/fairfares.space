@@ -4116,7 +4116,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     : tr("Start to destination 1", "గమ్యం 1కి బయలుదేరండి");
   const openActiveRideMap = () => {
     if (!activeRideMapDestination) { onOpenRides("activity", activeAskRide?.id); return; }
-    const pointText = (point: { latitude: number; longitude: number; navigationLabel?: string }) => point.navigationLabel?.trim() || `${point.latitude},${point.longitude}`;
+    // External Maps must receive the exact operational coordinates. A human
+    // label such as "Rider 1 pickup" can be reverse-geocoded by Apple Maps
+    // into an unrelated place, producing a wrong route and ETA.
+    const pointText = (point: { latitude: number; longitude: number }) => `${point.latitude},${point.longitude}`;
     // Google Maps accepts a full waypoint route on iOS and Android. This is
     // intentionally a universal link: with Google Maps installed it opens the
     // native app; otherwise it opens a usable directions page. Apple Maps only
@@ -4133,8 +4136,10 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
     }
     // After boarding, route to the rider's destination even when the
     // driver's phone is reporting from inside the same vehicle.
-    const destination = !activeRideIsDropoff && activeRideStatus === "EN_ROUTE" && activeDriverLocationFresh
-      ? activeRideLiveDriverPoint || activeRideMapDestination : activeRideMapDestination;
+    // Rider navigation must always target the agreed pickup location during
+    // pickup. The driver's live point is displayed in FairFares, but it must
+    // never replace the rider's selected pickup as the external-map target.
+    const destination = activeRideMapDestination;
     const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(pointText(destination))}&travelmode=driving`;
     void Linking.openURL(url).catch(() => onOpenRides("activity", activeAskRide?.id));
   };
