@@ -3847,8 +3847,8 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       .map((pickup) => ({
         latitude: pickup.pickupLatitude,
         longitude: pickup.pickupLongitude,
-        label: `${tr("Rider", "రైడర్")} ${pickup.order} ${tr("pickup", "పికప్")}`,
-        navigationLabel: `${tr("Rider", "రైడర్")} ${pickup.order} ${tr("pickup", "పికప్")}`,
+        label: pickup.pickupLabel || `${tr("Rider", "రైడర్")} ${pickup.order} ${tr("pickup", "పికప్")}`,
+        navigationLabel: pickup.pickupLabel || `${tr("Rider", "రైడర్")} ${pickup.order} ${tr("pickup", "పికప్")}`,
         rideId: pickup.rideId,
       }));
     // The pickup sequence is loaded independently. Keep the active rider on
@@ -3884,7 +3884,7 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
           latitude: point.latitude,
           longitude: point.longitude,
           label: "",
-          navigationLabel: `${tr("Rider", "రైడర్")} ${ride.dispatchDropoffOrder || 1} ${tr("drop-off", "డ్రాప్-ఆఫ్")}`,
+          navigationLabel: ride.destination || `${tr("Rider", "రైడర్")} ${ride.dispatchDropoffOrder || 1} ${tr("drop-off", "డ్రాప్-ఆఫ్")}`,
           rideId: ride.id,
           phase: String(ride.dispatchPhase || "PICKUP").toUpperCase(),
           order: Number(ride.dispatchDropoffOrder || 0),
@@ -4161,7 +4161,9 @@ export function CommunityScreen({ blockStoreReview, user, city, testimonials = [
       openActiveRideMap();
       return;
     }
-    const pointText = (point: { latitude: number; longitude: number; navigationLabel?: string }) => point.navigationLabel?.trim() || `${point.latitude},${point.longitude}`;
+    // External navigation must always use coordinates. Display labels are
+    // user-facing text and must never be geocoded as destinations.
+    const pointText = (point: { latitude: number; longitude: number }) => `${point.latitude},${point.longitude}`;
     // Start from the driver's current/shared point and include every future
     // agreed stop. Completed stops are excluded, so Maps never routes the
     // driver backwards to a rider who is already onboard or dropped off.
