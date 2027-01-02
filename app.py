@@ -3609,8 +3609,9 @@ class FairFaresHTTPServer(ThreadingHTTPServer):
                 self.shutdown_request(request)
             return
         try:
+            accepted_at = time.perf_counter()
             request.settimeout(30)
-            job = self._pool.submit(self.process_request_thread, request, client_address)
+            job = self._pool.submit(self.process_request_thread, request, client_address, accepted_at)
         except Exception:
             self._capacity.release()
             raise
@@ -3619,6 +3620,13 @@ class FairFaresHTTPServer(ThreadingHTTPServer):
     def server_close(self):
         super().server_close()
         self._pool.shutdown(wait=True)
+
+    def process_request_thread(self, request, client_address, accepted_at=0.0):
+        _http_worker.accepted_at = accepted_at
+        try:
+            return super().process_request_thread(request, client_address)
+        finally:
+            _http_worker.accepted_at = 0.0
 
 
 def list_db_backups() -> list[Path]:
@@ -25017,10 +25025,10 @@ def apply_ride_dispatch_action(
         valid_transitions = {
             "PENDING": {"ACCEPTED", "DECLINED", "CANCELLED"},
             "ACCEPTED": {"EN_ROUTE", "CANCELLED", "NO_SHOW"},
-            # Pickup arrival is an explicit handoff. Drop-off can be completed
-            # directly from EN_ROUTE; there is no PIN or separate arrival
-            # decision for a rider who is already onboard.
-            "EN_ROUTE": ({"COMPLETED", "CANCELLED", "NO_SHOW"}
+            # Pickup arrival is an explicit handoff. Drop-off arrival is also
+            # explicit so the driver UI can show the destination-arrival state
+            # before completion; it never requires a pickup PIN.
+            "EN_ROUTE": ({"ARRIVED", "COMPLETED", "CANCELLED", "NO_SHOW"}
                           if current_phase == "DROPOFF"
                           else {"ARRIVED", "CANCELLED", "NO_SHOW"}),
             "ARRIVED": ({"COMPLETED", "NO_SHOW", "CANCELLED"} if current_phase == "DROPOFF" else {"IN_PROGRESS", "NO_SHOW", "CANCELLED"}),
@@ -33414,6 +33422,8 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
 
     def handle_one_request(self) -> None:
         self.request_started_at = time.perf_counter()
+        accepted_at = float(getattr(_http_worker, "accepted_at", 0.0) or 0.0)
+        self.queue_wait_ms = round(max(0.0, self.request_started_at - accepted_at) * 1000, 1) if accepted_at else 0.0
         self.response_ready_at = 0.0
         self.request_id = uuid.uuid4().hex[:12]
         self.response_status = 0
@@ -33522,6 +33532,7 @@ class FairFaresHandler(SimpleHTTPRequestHandler):
                         "path": path[:300],
                         "status": status,
                         "duration_ms": duration_ms,
+                        "queue_wait_ms": float(getattr(self, "queue_wait_ms", 0.0) or 0.0),
                         "backend_duration_ms": backend_duration_ms,
                         "response_transfer_ms": response_transfer_ms,
                     }, separators=(",", ":")), flush=True)
